@@ -27,7 +27,7 @@ SCHEMA = 1
 KEPT = 5
 OUTPUT_LINES = 20
 
-_CACHE_NAME = re.compile(r"baseline-[0-9a-f]+\.json")
+_CACHE_NAME = re.compile(r"baseline-[0-9a-f]+(?:-[0-9a-f]{12})?\.json")
 
 type _Record = Mapping[str, object]
 
@@ -106,8 +106,9 @@ def cache_dir(root: Path) -> Path:
     return git_ops.state_dir(root) / "cache"
 
 
-def cache_file(root: Path, base_sha: str) -> Path:
-    return cache_dir(root) / f"baseline-{base_sha}.json"
+def cache_file(root: Path, base_sha: str, config: str | None = None) -> Path:
+    suffix = f"-{config[:12]}" if config else ""
+    return cache_dir(root) / f"baseline-{base_sha}{suffix}.json"
 
 
 def config_hash(settings: Config) -> str:
@@ -425,8 +426,8 @@ def _prune(kept: Path) -> None:
             stale.with_suffix(".sha256").unlink()
 
 
-def _seal_file(root: Path, base_sha: str) -> Path:
-    return cache_dir(root) / f"baseline-{base_sha}.sha256"
+def _seal_file(path: Path) -> Path:
+    return path.with_suffix(".sha256")
 
 
 def _digest(baseline: Baseline, config: str) -> str:
@@ -435,16 +436,16 @@ def _digest(baseline: Baseline, config: str) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
-def _write_seal(root: Path, baseline: Baseline, config: str) -> None:
-    seal = _seal_file(root, baseline.sha)
+def _write_seal(path: Path, baseline: Baseline, config: str) -> None:
+    seal = _seal_file(path)
     with suppress(OSError):
         seal.parent.mkdir(parents=True, exist_ok=True)
         seal.write_text(_digest(baseline, config), encoding="utf-8")
 
 
-def _sealed(root: Path, baseline: Baseline, config: str) -> bool:
+def _sealed(path: Path, baseline: Baseline, config: str) -> bool:
     try:
-        stored = _seal_file(root, baseline.sha).read_text(encoding="utf-8").strip()
+        stored = _seal_file(path).read_text(encoding="utf-8").strip()
     except OSError:
         return False
     return stored == _digest(baseline, config)
@@ -458,10 +459,10 @@ def _tests_match(root: Path, settings: Config, base_sha: str, cached: BaseTests)
     return _tests(root, settings, files) == cached
 
 
-def _usable(root: Path, settings: Config, found: Baseline | None, config: str) -> bool:
+def _usable(root: Path, path: Path, settings: Config, found: Baseline | None, config: str) -> bool:
     return (
         found is not None
-        and _sealed(root, found, config)
+        and _sealed(path, found, config)
         and _tests_match(root, settings, found.sha, found.tests)
     )
 
@@ -471,10 +472,10 @@ def load(root: Path, settings: Config, base_sha: str, fresh: bool = False) -> Ba
     this commit with these settings by this version, else one measured now in a throwaway tree
     and cached. `fresh` measures in any case. A part that cannot be measured says why in its
     `unmeasured` and never stops the others. The cache keeps the `KEPT` baselines used last."""
-    path = cache_file(root, base_sha)
     config = config_hash(settings)
+    path = cache_file(root, base_sha, config)
     found = None if fresh else _read(path, base_sha, config)
-    if _usable(root, settings, found, config) and found is not None:
+    if _usable(root, path, settings, found, config) and found is not None:
         with suppress(OSError):
             os.utime(path)
         return found
@@ -483,6 +484,6 @@ def load(root: Path, settings: Config, base_sha: str, fresh: bool = False) -> Ba
     seconds = round(time.monotonic() - started, 3)
     measured = Baseline(base_sha, False, seconds, tests, types, imports)
     _save(root, path, measured, config)
-    _write_seal(root, measured, config)
+    _write_seal(path, measured, config)
     _prune(path)
     return measured

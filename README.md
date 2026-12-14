@@ -44,7 +44,7 @@ Gauntlet reads `.gauntlet.json` from the root of the repository it runs in. Ever
 
 Keys Gauntlet does not know are kept. A value of the wrong type stops the command with a message that names the key. A key named `model` or `models` is refused: a repository never pins a model.
 
-Local state such as statistics lives in `<git-common-dir>/gauntlet/`, so every worktree of a clone shares it. The local files Gauntlet writes under `.gauntlet/` in a checkout, such as the cached [baseline](#the-baseline) in `.gauntlet/cache/`, are listed in `<git-common-dir>/info/exclude`, never in `.gitignore`, so `git status` does not show them.
+Local state such as statistics and the cached [baseline](#the-baseline) lives in `<git-common-dir>/gauntlet/`, so every worktree of a clone shares it and nothing is written into the checkout. The local files Gauntlet reads under `.gauntlet/` in a checkout, such as `.gauntlet/plan.md`, are listed in `<git-common-dir>/info/exclude`, never in `.gitignore`, so `git status` does not show them.
 
 Throwaway trees live outside the repository, in `<cache>/gauntlet/trees/<repo-key>/<name>`. `<cache>` is `$XDG_CACHE_HOME` when it is set to an absolute path, else `~/.cache`, and `<repo-key>` is the first 12 characters of the SHA-256 of the clone's git directory path. They are not kept inside `.git`, because test runners such as Jest skip every file below a `.git` folder. A tool that looks in the folders above its working folder (for a configuration file, or for a `node_modules` that `depDirs` does not name) does not find the repository's own from inside a tree.
 
@@ -108,7 +108,7 @@ A part that cannot be measured never fails the gate. The baseline records the re
 - the throwaway tree cannot be created;
 - a file the imports depend on cannot be read at the base commit, such as a `tsconfig.json` that is not JSON.
 
-The baseline is cached in `.gauntlet/cache/baseline-<base-sha>.json` in the checkout, a local file that is never committed. A gate run reuses it when all of these still hold, and creates no tree then:
+The baseline is cached outside the checkout in `<git-common-dir>/gauntlet/cache/baseline-<base-sha>-<config-hash>.json`, alongside a `.sha256` digest seal for accident detection, so linters and formatters never see it and linked worktrees share it. A gate run reuses it when all of these still hold, and creates no tree then:
 
 - the base commit is the same;
 - the settings the measurement reads are the same: `commands`, `sourceExts`, `testGlobs`, `depDirs` and `linkPaths`;

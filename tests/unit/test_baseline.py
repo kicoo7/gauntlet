@@ -126,8 +126,13 @@ def cache(repo: Repo) -> list[str]:
     return sorted(name for name in os.listdir(folder) if not name.endswith(".sha256"))
 
 
-def stored(repo: Repo, commit: str) -> dict[str, object]:
-    text = baseline.cache_file(repo.root, commit).read_text(encoding="utf-8")
+def entry(repo: Repo, commit: str, chosen: Config | None = None) -> Path:
+    cfg = chosen if chosen is not None else config.load(repo.root)
+    return baseline.cache_file(repo.root, commit, baseline.config_hash(cfg))
+
+
+def stored(repo: Repo, commit: str, chosen: Config | None = None) -> dict[str, object]:
+    text = entry(repo, commit, chosen).read_text(encoding="utf-8")
     return json.loads(text)
 
 
@@ -157,7 +162,7 @@ def test_the_first_gate_run_measures_the_base_commit_and_the_second_reuses_it_wi
     second = run_cli("gate", cwd=repo.root)
 
     assert first.out.splitlines()[0].startswith(f"baseline {base[:12]}: measured in ")
-    assert after_first == ([created[0]], [f"baseline-{base}.json"])
+    assert after_first == ([created[0]], [entry(repo, base).name])
     assert created[0].startswith(f"baseline-{base[:12]}-")
     assert second.out.splitlines()[0] == f"baseline {base[:12]}: cached"
     assert len(created) == 1
@@ -215,7 +220,7 @@ def test_no_baseline_cache_measures_again(repo: Repo, run_cli: RunCli, created: 
     assert json.loads(as_json.out)["baseline"] == {"sha": base, "cached": False}
     assert cached.out.splitlines()[0] == f"baseline {base[:12]}: cached"
     assert len(created) == 3
-    assert cache(repo) == [f"baseline-{base}.json"]
+    assert cache(repo) == [entry(repo, base).name]
     assert "--no-baseline-cache" in run_cli("gate", "--help", cwd=repo.root).out
 
 
@@ -230,7 +235,7 @@ def test_the_gate_measures_the_commit_where_head_left_the_given_base(
     result = run_cli("gate", "--base", first, "--json", cwd=js_repo.root)
 
     assert json.loads(result.out)["baseline"] == {"sha": first, "cached": False}
-    assert cache(js_repo) == [f"baseline-{first}.json"]
+    assert cache(js_repo) == [entry(js_repo, first).name]
 
 
 def test_the_gate_measures_nothing_on_the_default_branch(repo: Repo, run_cli: RunCli) -> None:
@@ -736,8 +741,8 @@ def test_a_cache_of_other_settings_is_ignored_and_replaced(
     assert baseline.config_hash(after) != baseline.config_hash(before)
     assert (measured.cached, cached.cached) == (False, True)
     assert len(created) == 2
-    assert stored(repo, base)["configHash"] == baseline.config_hash(after)
-    assert cache(repo) == [f"baseline-{base}.json"]
+    assert stored(repo, base, after)["configHash"] == baseline.config_hash(after)
+    assert cache(repo) == sorted([entry(repo, base, before).name, entry(repo, base, after).name])
 
 
 def test_a_cache_of_another_version_of_the_tool_is_ignored_and_replaced(
@@ -779,7 +784,7 @@ def test_a_cache_file_that_holds_another_commit_is_ignored_and_replaced(repo: Re
     repo.write("README.md", "# Shop\n\nReworded.\n")
     second = repo.commit("Reword the README")
     baseline.load(repo.root, chosen, first)
-    shutil.copyfile(baseline.cache_file(repo.root, first), baseline.cache_file(repo.root, second))
+    shutil.copyfile(entry(repo, first, chosen), entry(repo, second, chosen))
 
     found = baseline.load(repo.root, chosen, second)
 
@@ -902,7 +907,7 @@ def test_a_corrupt_cache_file_is_ignored_and_replaced(
     base = publish(js_repo, JS_BASE)
     chosen = settings(js_repo, commands={"types": TYPES})
     measured = baseline.load(js_repo.root, chosen, base)
-    path = baseline.cache_file(js_repo.root, base)
+    path = entry(js_repo, base, chosen)
     path.write_bytes(damage(path.read_text(encoding="utf-8")))
 
     again = baseline.load(js_repo.root, chosen, base)
@@ -917,7 +922,7 @@ def test_a_corrupt_cache_file_is_ignored_and_replaced(
 def test_an_output_that_is_not_text_makes_a_cache_file_corrupt(repo: Repo) -> None:
     base, chosen = repo.head(), settings(repo, commands={"types": "echo boom; exit 3"})
     measured = baseline.load(repo.root, chosen, base)
-    path = baseline.cache_file(repo.root, base)
+    path = entry(repo, base, chosen)
     record = json.loads(path.read_text(encoding="utf-8"))
     record["types"]["output"] = ["boom"]
     path.write_text(json.dumps(record), encoding="utf-8")
@@ -929,16 +934,15 @@ def test_an_output_that_is_not_text_makes_a_cache_file_corrupt(repo: Repo) -> No
 
 def test_a_cache_file_that_is_a_folder_stops_the_command(repo: Repo, run_cli: RunCli) -> None:
     base = story(repo)
-    baseline.cache_file(repo.root, base).mkdir(parents=True)
+    target = entry(repo, base)
+    target.mkdir(parents=True)
 
     result = run_cli("gate", cwd=repo.root)
 
     assert result.code == 2
-    assert f"the baseline could not be saved as {baseline.cache_file(repo.root, base)}: " in (
-        result.err
-    )
+    assert f"the baseline could not be saved as {target}: " in result.err
     assert f"make {baseline.cache_dir(repo.root)} a folder you can write to" in result.next_lines[0]
-    assert cache(repo) == [f"baseline-{base}.json"]
+    assert cache(repo) == [target.name]
     assert trees(repo) == []
 
 
@@ -953,7 +957,7 @@ def test_the_cache_file_is_written_whole_and_then_moved_into_place(
     repo: Repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     base = repo.head()
-    path = baseline.cache_file(repo.root, base)
+    path = entry(repo, base, config.Config())
     moved: list[tuple[Path, bool, str]] = []
     names: list[str] = []
     move = os.replace
@@ -983,14 +987,15 @@ def test_a_write_that_fails_leaves_no_temporary_file_and_keeps_the_old_cache_fil
 
     base = repo.head()
     baseline.load(repo.root, config.Config(), base)
-    before = baseline.cache_file(repo.root, base).read_bytes()
+    target = entry(repo, base, config.Config())
+    before = target.read_bytes()
     monkeypatch.setattr(baseline.os, "replace", full)
 
     with pytest.raises(UsageError, match="could not be saved as .*No space left on device"):
         baseline.load(repo.root, config.Config(), base, fresh=True)
 
-    assert cache(repo) == [f"baseline-{base}.json"]
-    assert baseline.cache_file(repo.root, base).read_bytes() == before
+    assert cache(repo) == [target.name]
+    assert target.read_bytes() == before
 
 
 def aged(repo: Repo, name: str, age: int) -> Path:
@@ -1016,7 +1021,7 @@ def test_the_cache_keeps_the_5_baselines_used_last(repo: Repo) -> None:
 
     assert cache(repo) == sorted(
         [
-            f"baseline-{base}.json",
+            entry(repo, base, config.Config()).name,
             *[f"baseline-{age}{UNKNOWN[1:]}.json" for age in (1, 2, 3, 4)],
             "baseline-notes.txt",
             "baseline-report-1.json",
@@ -1032,7 +1037,9 @@ def test_a_baseline_that_was_just_measured_is_kept_whatever_its_time(repo: Repo)
 
     baseline.load(repo.root, config.Config(), base)
 
-    assert cache(repo) == sorted([f"baseline-{base}.json", *[path.name for path in future[2:]]])
+    assert cache(repo) == sorted(
+        [entry(repo, base, config.Config()).name, *[path.name for path in future[2:]]]
+    )
 
 
 def test_reading_a_cached_baseline_counts_as_using_it(repo: Repo) -> None:
@@ -1040,7 +1047,7 @@ def test_reading_a_cached_baseline_counts_as_using_it(repo: Repo) -> None:
     repo.write("README.md", "# Shop\n\nReworded.\n")
     second = repo.commit("Reword the README")
     baseline.load(repo.root, config.Config(), first)
-    path = baseline.cache_file(repo.root, first)
+    path = entry(repo, first, config.Config())
     os.utime(path, (1, 1))
     others = [aged(repo, f"baseline-{age}{UNKNOWN[1:]}.json", age) for age in (1, 2, 3, 4)]
 
@@ -1048,14 +1055,18 @@ def test_reading_a_cached_baseline_counts_as_using_it(repo: Repo) -> None:
     baseline.load(repo.root, config.Config(), second)
 
     assert cache(repo) == sorted(
-        [path.name, f"baseline-{second}.json", *[other.name for other in others[:3]]]
+        [
+            path.name,
+            entry(repo, second, config.Config()).name,
+            *[other.name for other in others[:3]],
+        ]
     )
 
 
 def test_fresh_measures_again_and_replaces_the_cache_file(repo: Repo, created: list[str]) -> None:
     base, chosen = repo.head(), settings(repo)
     baseline.load(repo.root, chosen, base)
-    path = baseline.cache_file(repo.root, base)
+    path = entry(repo, base, chosen)
     record = json.loads(path.read_text(encoding="utf-8"))
     path.write_text(json.dumps({**record, "seconds": 4000}), encoding="utf-8")
 
@@ -1064,7 +1075,7 @@ def test_fresh_measures_again_and_replaces_the_cache_file(repo: Repo, created: l
 
     assert (cached.cached, cached.seconds) == (True, 4000.0)
     assert (fresh.cached, fresh.seconds < 4000) == (False, True)
-    assert stored(repo, base)["seconds"] == fresh.seconds
+    assert stored(repo, base, chosen)["seconds"] == fresh.seconds
     assert len(created) == 2
 
 
@@ -1074,7 +1085,7 @@ def test_tampering_any_part_or_deleting_the_seal_forces_remeasure(
     base = publish(js_repo, JS_BASE)
     chosen = settings(js_repo, commands={"types": TYPES})
     measured = baseline.load(js_repo.root, chosen, base)
-    path = baseline.cache_file(js_repo.root, base)
+    path = entry(js_repo, base, chosen)
     seal = path.with_suffix(".sha256")
 
     # 1. Tamper types only -> seal mismatch forces re-measure.
@@ -1125,3 +1136,23 @@ def test_linked_worktrees_share_the_cached_baseline(js_repo: Repo, created: list
     assert (first.cached, second.cached) == (False, True)
     assert len(created) == 1
     assert not (linked / ".gauntlet" / "cache").exists()
+
+    other = replace(chosen, source_exts=(".ts",))
+    measured_other = baseline.load(linked, other, base)
+    assert measured_other.cached is False
+    assert baseline.load(js_repo.root, chosen, base).cached is True
+    assert baseline.load(linked, other, base).cached is True
+
+
+def test_a_type_error_in_a_linked_dependency_folder_keeps_its_checkout_fingerprint(
+    js_repo: Repo,
+) -> None:
+    bad = js_repo.root / "node_modules" / "badlib" / "index.d.ts"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text("export type X = Missing;\n", encoding="utf-8")
+    resolved = bad.resolve()
+    cmd = f"""echo "{resolved}(1,1): error TS2304: Cannot find name 'Missing'." && exit 1"""
+
+    found = baseline.load(js_repo.root, settings(js_repo, commands={"types": cmd}), js_repo.head())
+
+    assert found.types == BaseTypes(("node_modules/badlib/index.d.ts: TS2304",))
