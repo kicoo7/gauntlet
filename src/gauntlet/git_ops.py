@@ -418,7 +418,9 @@ def rewind_files(tree: Path, commit: str, gone: Sequence[str], wanted: Sequence[
         *gone,
         cwd=tree,
     )
-    listed = git("ls-tree", "-r", "-z", "--name-only", commit, "--", *wanted, cwd=tree).split("\0")
+    listed = git(
+        "--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", commit, "--", *wanted, cwd=tree
+    ).split("\0")
     found = [path for path in wanted if path in listed]
     if found:
         # No hooks, as in create_tree.

@@ -53,7 +53,7 @@ TOOLS = (
     Tool("oxlint", "npx oxlint --format json", "npm install --save-dev oxlint", _JS),
     Tool(
         "ruff",
-        "ruff check --output-format json --exit-zero",
+        "ruff check --no-fix --force-exclude --output-format json --exit-zero",
         "uv tool install ruff, or pip install ruff",
         (".py",),
     ),
@@ -197,11 +197,25 @@ def _is_ast_grep(program: str) -> bool:
     return done.returncode == 0 and any(line.startswith("ast-grep ") for line in lines)
 
 
-def ast_grep_binary() -> str | None:
-    """The name ast-grep is installed under, or None when it is not installed. `sg` counts only
-    when it says it is ast-grep: Linux has an unrelated command of that name."""
+def _local_binary(program: str, root: Path) -> str | None:
+    """Path to a project-local executable in `.venv/bin` or `node_modules/.bin`, or None."""
+    venv = root / ".venv" / "bin" / program
+    if venv.is_file() and os.access(venv, os.X_OK):
+        return str(venv)
+    for folder in (root, *root.parents):
+        candidate = folder / "node_modules" / ".bin" / program
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def ast_grep_binary(root: Path | None = None) -> str | None:
+    """The name or path ast-grep is installed under, or None when it is not installed. `sg`
+    counts only when it says it is ast-grep: Linux has an unrelated command of that name."""
     if shutil.which("ast-grep"):
         return "ast-grep"
+    if root is not None and (local := _local_binary("ast-grep", root)):
+        return local
     return "sg" if _is_ast_grep("sg") else None
 
 
@@ -232,9 +246,17 @@ class _New(NamedTuple):
     base_file: str
 
 
-def _default_line(tool: Tool) -> str:
-    if tool.name == "ast-grep" and ast_grep_binary() == "sg":
-        return "sg" + tool.command.removeprefix("ast-grep")
+def _default_line(tool: Tool, root: Path) -> str:
+    if tool.name == "ast-grep":
+        binary = ast_grep_binary(root)
+        if binary and binary != "ast-grep":
+            return f"{shlex.quote(binary)}{tool.command.removeprefix('ast-grep')}"
+    if (
+        tool.name == "ruff"
+        and not _resolves("ruff", root)
+        and (local := _local_binary("ruff", root))
+    ):
+        return f"{shlex.quote(local)}{tool.command.removeprefix('ruff')}"
     return tool.command
 
 
@@ -273,16 +295,18 @@ def _missing(tool: Tool, line: str, root: Path) -> str | None:
 
 
 def _measured(name: str, extensions: Sequence[str]) -> bool:
-    # A tool's own configuration file is left out: the base side could not hold both its old
-    # content, to count its hits, and its present content, to configure the tool.
+    # A tool's own configuration file at the repository root is left out: the base side could not
+    # hold both its old content, to count its hits, and its present content, to configure the tool.
     path = PurePosixPath(name)
-    return path.suffix in extensions and not _OWN_CONFIG.fullmatch(path.name)
+    return path.suffix in extensions and not (
+        len(path.parts) == 1 and bool(_OWN_CONFIG.fullmatch(path.name))
+    )
 
 
 def _job(tool: Tool, context: Context) -> _Job:
     extensions = context.settings.source_exts if tool.extensions is None else tool.extensions
     files = tuple(name for name in context.changed if _measured(name, extensions))
-    line = context.settings.linters[tool.name] or _default_line(tool)
+    line = context.settings.linters[tool.name] or _default_line(tool, context.root)
     return _Job(tool, line, files, _missing(tool, line, context.root) if files else None)
 
 

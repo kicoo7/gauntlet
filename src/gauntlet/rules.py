@@ -100,14 +100,28 @@ def _join(*parts: str) -> str:
     return posixpath.normpath(posixpath.join(*parts))
 
 
+def _inside_root(root: Path, name: str) -> str:
+    inside = root.resolve()
+    target = root / name
+    if not target.resolve().is_relative_to(inside):
+        raise UsageError(
+            f"{name} lies outside the repository root {root}",
+            f"keep ruleDirs and testConfigs inside the repository in {CONFIG_FILE}",
+        )
+    return name
+
+
 def _files(root: Path, rule_id: str) -> _Files:
     project = _project(root)
     rule_dirs = [_join(folder) for folder in _folders(project.get("ruleDirs"))] or ["rules"]
-    rules = [_join(folder, f"{rule_id}.yml") for folder in rule_dirs]
+    rules = [_inside_root(root, _join(folder, f"{rule_id}.yml")) for folder in rule_dirs]
     rule = next((name for name in rules if (root / name).is_file()), rules[0])
     beside = [(_join(posixpath.dirname(rule), "__tests__"), "__snapshots__")]
     tests = [
-        (_join(folder, f"{rule_id}-test.yml"), _join(folder, snapshots, f"{rule_id}-snapshot.yml"))
+        (
+            _inside_root(root, _join(folder, f"{rule_id}-test.yml")),
+            _inside_root(root, _join(folder, snapshots, f"{rule_id}-snapshot.yml")),
+        )
         for folder, snapshots in _test_folders(project.get("testConfigs")) or beside
     ]
     test, snapshot = next((pair for pair in tests if (root / pair[0]).is_file()), tests[0])
@@ -138,6 +152,9 @@ def _names_fix(message: object) -> bool:
 def _has_fix(fix: object) -> bool:
     if isinstance(fix, dict):
         return _has_text(cast(_Record, fix).get("template"))
+    if isinstance(fix, list):
+        items = cast(list[object], fix)
+        return bool(items) and all(_has_fix(item) for item in items)
     return _has_text(fix)
 
 
@@ -290,7 +307,7 @@ def verify(root: Path, rule_id: str) -> Verdict:
     file: they are shown and never fail the rule."""
     files = _files(root, _checked(rule_id))
     again = f"{_VERIFY} {rule_id}"
-    binary = linters.ast_grep_binary()
+    binary = linters.ast_grep_binary(root)
     problems = _problems(binary, root, files, rule_id)
     for problem in problems:
         print(f"FAIL {rule_id}: {problem}")

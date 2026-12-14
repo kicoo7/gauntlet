@@ -278,6 +278,7 @@ def test_verify_names_every_problem_of_a_rule_on_a_line_of_its_own(
         RULE,
         without(RULE, "note:") + "fix: request($$$ARGS)\n",
         without(RULE, "note:") + "fix:\n  template: request($$$ARGS)\n",
+        without(RULE, "note:") + "fix:\n  - request($$$ARGS)\n",
         without(RULE, "note:", "message:")
         + "message: |\n  Raw fetch is banned.\n  Fix: call request()\n",
         without(RULE, "note:", "message:")
@@ -706,6 +707,44 @@ def test_a_rule_command_outside_a_git_checkout_exits_2(tmp_path: Path, run_cli: 
 
     assert result.code == 2
     assert "is not inside a git checkout" in result.err
+
+
+@pytest.mark.parametrize("action", ["verify", "retire"])
+@pytest.mark.usefixtures("runs")
+def test_sgconfig_rule_dirs_outside_the_repository_are_refused(
+    js_repo: Repo, run_cli: RunCli, action: str
+) -> None:
+    outside = js_repo.root.parent / "outside-rules"
+    outside.mkdir(exist_ok=True)
+    victim = outside / "no-raw-fetch.yml"
+    victim.write_text(RULE, encoding="utf-8")
+    js_repo.write("sgconfig.yml", "ruleDirs:\n  - ../outside-rules\n")
+
+    result = run_cli("rule", action, "no-raw-fetch", cwd=js_repo.root)
+
+    assert result.code == 2
+    assert "lies outside the repository root" in result.err
+    assert victim.exists()
+
+
+def test_rule_verify_scrubs_inherited_git_env_vars(
+    js_repo: Repo, run_cli: RunCli, bin_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = js_repo.root.parent / "git-env.txt"
+    add_script(
+        bin_dir,
+        "ast-grep",
+        f'printf "%s:%s" "$GIT_DIR" "$GIT_INDEX_FILE" > {shlex.quote(str(seen))}\n'
+        'if [ "$1" = scan ]; then echo "[]"; fi\nexit 0',
+    )
+    write_rule(js_repo)
+    monkeypatch.setenv("GIT_DIR", "/tmp/bogus-git-dir")
+    monkeypatch.setenv("GIT_INDEX_FILE", "/tmp/bogus-index")
+
+    result = run_cli("rule", "verify", "no-raw-fetch", cwd=js_repo.root)
+
+    assert result.code == 0
+    assert seen.read_text(encoding="utf-8") == ":"
 
 
 def test_real_ast_grep_verifies_a_rule_and_counts_its_hits(js_repo: Repo, run_cli: RunCli) -> None:

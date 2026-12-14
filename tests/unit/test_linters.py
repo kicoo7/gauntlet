@@ -89,7 +89,7 @@ def test_the_gate_knows_the_tools_the_config_accepts_with_these_default_commands
     assert {tool.name: tool.command for tool in linters.TOOLS} == {
         "eslint": "npx eslint --format json",
         "oxlint": "npx oxlint --format json",
-        "ruff": "ruff check --output-format json --exit-zero",
+        "ruff": "ruff check --no-fix --force-exclude --output-format json --exit-zero",
         "ast-grep": "ast-grep scan --json",
     }
     assert gate.CHECKS.index("rules") == gate.CHECKS.index("lint") + 1
@@ -419,7 +419,7 @@ def test_the_configuration_file_of_a_tool_is_not_measured_itself(
 ) -> None:
     files = {
         "eslint.config.mjs": "debugger;\n",
-        "packages/web/eslint.config.ts": "debugger;\n",
+        "src/lib/oxlint.config.js": "debugger;\n",
         ".eslintrc.cjs": "debugger;\n",
         "oxlint.config.ts": "debugger;\n",
         "src/eslint.config.loader.ts": PADDING,
@@ -429,10 +429,15 @@ def test_the_configuration_file_of_a_tool_is_not_measured_itself(
 
     result = rules(run_cli, js_repo)
 
-    assert result.out == "PASS rules: 2 files, 0 existing hits kept, 0 new\n"
+    assert result.code == 1
+    assert result.out.splitlines()[0] == (
+        "FAIL rules: 3 files, 0 existing hits kept, 2 new: "
+        "src/lib/oxlint.config.js: 1 hit of no-debugger (eslint), 0 on the base commit; "
+        "src/lib/oxlint.config.js: 1 hit of no-debugger (ast-grep), 0 on the base commit"
+    )
     assert [arguments for _, arguments in recorded(runs)] == [
-        ["eslint", "src/config.ts", "src/eslint.config.loader.ts"],
-        ["ast-grep", "src/config.ts", "src/eslint.config.loader.ts"],
+        ["eslint", "src/config.ts", "src/eslint.config.loader.ts", "src/lib/oxlint.config.js"],
+        ["ast-grep", "src/config.ts", "src/eslint.config.loader.ts", "src/lib/oxlint.config.js"],
     ]
 
 
@@ -1092,6 +1097,60 @@ def test_real_ruff_run_without_json_output_fails_the_check(
         "FAIL rules: ruff printed no JSON diagnostics on HEAD (exit code 1): ruff check"
     )
     assert "F401" in result.out
+
+
+@pytest.mark.usefixtures("ruff_on_path")
+def test_real_ruff_does_not_rewrite_with_fix_true_and_honours_exclude(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(python_repo, {"ruff.toml": 'fix = true\nexclude = ["migrations/**"]\n'})
+    story(
+        python_repo,
+        {"ruff": True},
+        {
+            "src/shop/cart.py": "import os\n\nTOTAL = 0\n",
+            "migrations/0001_init.py": "import sys\n",
+        },
+    )
+
+    result = rules(run_cli, python_repo)
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        "FAIL rules: 2 files, 0 existing hits kept, 1 new: "
+        "src/shop/cart.py: 1 hit of F401 (ruff), 0 on the base commit",
+        "src/shop/cart.py:1: F401 (ruff): `os` imported but unused",
+    ]
+    assert (
+        (python_repo.root / "src/shop/cart.py")
+        .read_text(encoding="utf-8")
+        .startswith("import os\n")
+    )
+
+
+def test_project_local_ruff_and_ast_grep_binaries_are_found_without_path(
+    js_repo: Repo, run_cli: RunCli, bin_dir: Path
+) -> None:
+    venv_ruff = js_repo.root / ".venv" / "bin" / "ruff"
+    venv_ruff.parent.mkdir(parents=True, exist_ok=True)
+    venv_ruff.write_text(f'#!/bin/sh\nexec {fake("ruff")} "$@"\n', encoding="utf-8")
+    venv_ruff.chmod(0o755)
+    local_sg = js_repo.root / "node_modules" / ".bin" / "ast-grep"
+    local_sg.parent.mkdir(parents=True, exist_ok=True)
+    local_sg.write_text(f'#!/bin/sh\nexec {fake("ast-grep")} "$@"\n', encoding="utf-8")
+    local_sg.chmod(0o755)
+    story(
+        js_repo,
+        {"ruff": True, "ast-grep": True},
+        {"tools/build.py": 'console.log("x")\n'},
+    )
+
+    result = rules(run_cli, js_repo)
+
+    assert result.code == 1
+    assert "no-console (ruff)" in result.out
+    assert "no-console (ast-grep)" in result.out
+    assert linters.ast_grep_binary(js_repo.root) == str(local_sg)
 
 
 AST_GREP_RULE = """\
