@@ -383,3 +383,51 @@ def test_a_file_that_is_deleted_but_not_committed_yet_is_not_read(
     (js_repo.root / "src" / "link.ts").symlink_to("nowhere.ts")
 
     assert deps(run_cli, js_repo) == [f"PASS deps: 2 imports, {NO_IMPORTS}"]
+
+
+def test_type_only_imports_in_typescript_do_not_form_runtime_cycles(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(
+        js_repo,
+        {
+            A: 'import type { B } from "./b";\nexport type A = { b: B };\n',
+            B: 'import { type A } from "./a";\nexport type B = { a: A };\n',
+        },
+    )
+
+    assert deps(run_cli, js_repo) == [f"PASS deps: 1 import, {NO_IMPORTS}"]
+
+
+def test_type_only_imports_in_python_do_not_form_runtime_cycles(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    story(
+        python_repo,
+        {
+            "src/shop/tax.py": (
+                "from typing import TYPE_CHECKING\n"
+                "if TYPE_CHECKING:\n"
+                "    from . import rates\n"
+                "TAX = 1\n"
+            ),
+            "src/shop/rates.py": "from . import tax\nRATE = tax.TAX\n",
+        },
+    )
+
+    assert deps(run_cli, python_repo) == [f"PASS deps: 2 imports, {NO_IMPORTS}"]
+
+
+def test_a_non_test_file_that_imports_a_test_file_fails(js_repo: Repo, run_cli: RunCli) -> None:
+    story(
+        js_repo,
+        {
+            "src/sneaky.test.ts": "export const hidden = () => 42;\n",
+            "src/tax.ts": 'import { hidden } from "./sneaky.test";\nexport const tax = hidden();\n',
+        },
+    )
+
+    assert deps(run_cli, js_repo) == [
+        "FAIL deps: 1 new import not allowed: src/tax.ts:1 imports src/sneaky.test.ts: "
+        "a non-test file cannot import a test file"
+    ]

@@ -175,7 +175,7 @@ def _imports(tree: Path, settings: Config, paths: Sequence[str]) -> BaseImports:
         edges = ast_engine.resolve_imports(tree, [name for name in sources if name not in unparsed])
     except (UsageError, OSError) as error:
         return BaseImports(unmeasured=str(error))
-    pairs = sorted({(edge.source, edge.target) for edge in edges})
+    pairs = sorted({(edge.source, edge.target) for edge in edges if not edge.type_only})
     return BaseImports(tuple(pairs), tuple(unparsed))
 
 

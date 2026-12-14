@@ -169,11 +169,17 @@ _LOCKS: dict[str, tuple[str, Callable[[str], _Found]]] = {
 }
 
 
+def _in_requirements(path: PurePosixPath) -> bool:
+    return path.parent.name == "requirements" and path.suffix == ".txt"
+
+
 def _reader(
     path: str, readers: Mapping[str, tuple[str, Callable[[str], _Found]]]
 ) -> tuple[str, Callable[[str], _Found]] | None:
-    name = PurePosixPath(path).name
-    return next((found for glob, found in readers.items() if fnmatchcase(name, glob)), None)
+    pure = PurePosixPath(path)
+    if "requirements*.txt" in readers and _in_requirements(pure):
+        return readers["requirements*.txt"]
+    return next((found for glob, found in readers.items() if fnmatchcase(pure.name, glob)), None)
 
 
 def is_manifest(path: str) -> bool:

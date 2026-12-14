@@ -92,6 +92,8 @@ def test_a_python_name_is_lower_case_with_one_dash_for_each_separator(
         "requirements.txt",
         "requirements-dev.txt",
         "api/requirements_test.txt",
+        "requirements/base.txt",
+        "services/api/requirements/prod.txt",
     ],
 )
 def test_the_manifests_are_told_by_their_file_name_in_any_folder(path: str) -> None:

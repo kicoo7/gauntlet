@@ -1,5 +1,4 @@
 import json
-import os
 import posixpath
 import re
 import subprocess
@@ -11,9 +10,9 @@ from typing import NamedTuple, cast
 
 import yaml
 
-from gauntlet import git_ops, linters
+from gauntlet import linters
 from gauntlet.errors import UsageError
-from gauntlet.gate_checks import tail
+from gauntlet.gate_checks import child_env, tail
 
 CONFIG_FILE = "sgconfig.yml"
 SHOWN_FILES = 20
@@ -238,14 +237,11 @@ def _ignore_problems(root: Path, files: _Files) -> list[str]:
 
 
 def _run(binary: str, root: Path, *args: str) -> _Ran:
-    clean = {
-        name: value for name, value in os.environ.items() if name not in git_ops.SCRUBBED_GIT_ENV
-    }
     try:
         done = subprocess.run(
             [binary, *args],
             cwd=root,
-            env=clean,
+            env=child_env(()),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,

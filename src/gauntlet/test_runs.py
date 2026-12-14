@@ -2,6 +2,7 @@
 configured. When that run fails, each test file that failed is run once more, alone: a file
 that passes alone is flaky and does not fail the check."""
 
+from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
@@ -86,18 +87,29 @@ def _failed(found: Run, why: str = "", flaky: tuple[str, ...] = ()) -> Result:
     return Result(NAME, "fail", detail, gate_checks.tail(found.ran.output), facts=facts)
 
 
+def _why(own: Sequence[str], again: Sequence[str], flaky: Sequence[str]) -> str:
+    labelled = (
+        ("changed test file failed", own),
+        ("failed again when run alone", again),
+        ("flaky when run together", flaky),
+    )
+    return "".join(f"; {label}: {', '.join(files)}" for label, files in labelled if files)
+
+
 def _run_again(context: Context, found: Run, line: str, failed: list[str]) -> Result:
+    changed = set(context.changed)
+    own = [file for file in failed if file in changed]
+    unrelated = [file for file in failed if file not in changed]
     again = [
         file
-        for number, file in enumerate(failed, start=1)
+        for number, file in enumerate(unrelated, start=1)
         if not _passes_alone(context, line, file, number)
     ]
-    flaky = tuple(file for file in failed if file not in again)
-    together = f"flaky when run together: {', '.join(flaky)}"
-    if again:
-        why = f"; failed again when run alone: {', '.join(again)}"
-        return _failed(found, why + (f"; {together}" if flaky else ""), flaky)
-    return Result(NAME, "pass", f"passed; {together}", facts={"flaky": list(flaky)})
+    flaky = tuple(file for file in unrelated if file not in again)
+    why = _why(own, again, flaky)
+    if own or again:
+        return _failed(found, why, flaky)
+    return Result(NAME, "pass", f"passed{why}", facts={"flaky": list(flaky)})
 
 
 def check(context: Context, found: Run | str) -> Result:

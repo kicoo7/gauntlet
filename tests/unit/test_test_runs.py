@@ -91,6 +91,22 @@ def test_a_test_file_that_fails_again_alone_fails_the_check(
     assert "flaky" not in checks(only(run_cli, js_repo, "test", "--json"))["test"]
 
 
+def test_a_changed_test_file_that_fails_together_is_not_excused_as_flaky(
+    js_repo: Repo, run_cli: RunCli, runs: Path
+) -> None:
+    line = together(SPEC, MODAL)
+    publish(js_repo, {**commands(test=line, scenarioTest=ALONE), SPEC: PASSING, MODAL: PASSING})
+    story(js_repo, {MODAL: FLAKY})
+
+    result = run_test(run_cli, js_repo)
+
+    assert result.code == 1
+    assert result.out.splitlines()[0] == (
+        f"FAIL test: exit code 1: {line}; changed test file failed: {MODAL}"
+    )
+    assert recorded(runs) == [[SPEC, MODAL]]
+
+
 def test_a_flaky_file_beside_one_that_fails_again_is_named_and_the_check_fails(
     js_repo: Repo, run_cli: RunCli, runs: Path
 ) -> None:

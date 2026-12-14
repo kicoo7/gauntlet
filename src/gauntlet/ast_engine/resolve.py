@@ -24,12 +24,13 @@ _EXTENSIONS = (".ts", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".jsx", ".mjs", ".
 @dataclass(frozen=True)
 class Edge:
     """One import that leads to a file of the checkout. `source` and `target` are paths from
-    the root with forward slashes, `specifier` and `line` are those of the import."""
+    the root with forward slashes, `specifier`, `line` and `type_only` are those of the import."""
 
     source: str
     target: str
     specifier: str
     line: int
+    type_only: bool = False
 
 
 def _spellings(path: Path) -> Iterator[Path]:
@@ -120,7 +121,7 @@ def _edges(project: Project, name: str) -> Iterator[Edge]:
     targets = _python_targets if parsed.python else _script_targets
     for found in specifiers.of(parsed):
         for target in targets(project, importer, found):
-            yield Edge(name, target, found.specifier, found.line)
+            yield Edge(name, target, found.specifier, found.line, found.type_only)
 
 
 def resolve_imports(root: StrPath, files: Iterable[str]) -> list[Edge]:
