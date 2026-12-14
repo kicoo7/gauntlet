@@ -71,7 +71,7 @@ A tree holds the files of its commit, so a file that git ignores is missing ther
 | `plan` | The story plan is well formed |
 | `plan-unchanged` | The scenarios and tasks of the plan are the ones the user approved |
 | `plan-drift` | Every changed file is listed by a task of the plan, or is a new test file |
-| `part-size` | The changed lines outside test files are no more than `maxDiffLines` |
+| `part-size` | The changed lines outside test, test-support and lock files are no more than `maxDiffLines` |
 | `scenario-tests-locked` | Every scenario test is as it was written before the product code |
 | `lint` | `commands.lint` exits with 0 |
 | `rules` | No changed file has more hits of a lint rule than its content on the base commit has |
@@ -230,7 +230,7 @@ Scenario: S1 — a discount code lowers the total
 
 What the gate reads of it:
 
-- The branch is the first `**Branch:**` followed by a name in backticks. A plan that names another branch than the one HEAD is on belongs to another story: it counts as absent, like a missing file, and every check that reads the plan is skipped and says why. A plan that names no branch counts for every branch.
+- The branch is the first `**Branch:**` followed by a name in backticks. A plan that names another branch than the one HEAD is on counts as absent when that branch has no approval or lock record; if an approval or lock record exists for either branch, `plan-unchanged` and `scenario-tests-locked` fail. A plan that names no branch counts for every branch.
 - The three sections start at second-level headings whose text, after a number, starts with `Problem`, with `Scenarios` or `Gherkin`, and with `Tasks`.
 - A part starts at a heading of the third level or deeper that reads `Part <n>`, and the square brackets at its end hold the ids of its scenarios. A plan without such a heading is one part.
 - A task is a `<summary>` with `<strong>TASK-<n></strong>`, the ids of the scenarios it serves in square brackets, and a title. Up to its `</details>`, a line with `**Change:**` or `**Modify / Create Files:**` lists the files it changes and a line with `**Read:**` or `**Read Directories / Reference Files:**` the files it reads, each path in backticks. A path that ends with `/` stands for every file below that folder, and one with `*` is a pattern like those of `testGlobs`.
@@ -243,7 +243,7 @@ What the gate reads of it:
 | `plan` | Git tracks `.gauntlet/plan.md`. A section is missing. A scenario has no id, or two share one. A task stands above the first part header, names no scenario id, names a scenario id the plan does not have, or names no file to change. Two tasks share an id or two parts a number. A part has no task or more tasks than `maxTasksPerPart`. The first task of a part changes a file that is no test file. A scenario is served by no task | none |
 | `plan-unchanged` | The scenarios or tasks differ from the plan the user approved | none |
 | `plan-drift` | The branch changes a file that is no test file and that no task of the part lists, or a test file of the base commit that no task of the part lists | `plan-drift:<path>` |
-| `part-size` | The lines added and removed in the changed files that are no test files are more than `maxDiffLines` | `part-size` |
+| `part-size` | The lines added and removed in the changed files that are no test, test-support or lock files are more than `maxDiffLines` | `part-size` |
 
 What the checks read:
 
@@ -285,7 +285,7 @@ FAIL scenario-tests-locked: scenario test S1 "S1 — applies discount" in tests/
 FAIL scenario-tests-locked: scenario test S1 "S1 — applies discount" in tests/discount.test.ts was first committed together with product code (src/discount.ts in 3f2a9c81d4e7): commit the tests alone, or run gauntlet-next lock tests before any product edit
 ```
 
-The hash is the one `body_hash` of the [syntax engine](#syntax-engine) gives: it covers the title, the modifiers and the body of the test, and ignores whitespace, line breaks and comments. Code outside the test, such as an import at the top of the file, is not part of it.
+The lock covers the test's formatter-normalised syntax tree (`locked_hash`: quotes, optional semicolons/trailing commas, comments and whitespace are normalised), the setup statements and mock/spy/hook calls present in its file when locked (allowing new honest tests, imports and `describe` blocks while blocking edits to existing setup or new mocks/hooks), and any in-repo test helpers the file imports. Without a `lock tests` record, tests introduced during the initial test-only commits are locked from the last commit before the first product edit.
 
 A locked test that is wrong, for example one that imports a module the plan never creates, is corrected with the approval of the user: the id `unlock-test:<scenario>` among the `items` of the branch lets the changed or missing tests of that scenario through. A first commit that mixes tests with product code cannot be approved: split it.
 

@@ -174,11 +174,12 @@ def _wanted(plan: Plan, part: int | None) -> tuple[list[Scenario], str | None]:
     problems = plan_file.scenario_problems(plan.scenarios)
     if problems:
         return [], problems[0]
-    if part is None:
+    if part is None and not plan.parts:
         return list(plan.scenarios), None
-    ids = plan_file.scenario_ids_of(plan, part)
+    number = plan_file.select_part(plan, part)
+    ids = plan_file.scenario_ids_of(plan, number)
     found = [scenario for scenario in plan.scenarios if scenario.id in ids]
-    return found, None if found else f"part {part} names no scenario of the plan"
+    return found, None if found else f"part {number} names no scenario of the plan"
 
 
 def check(context: Context, plan: Plan | Absent, part: int | None = None) -> Result:

@@ -2,24 +2,49 @@
 its scenarios and tasks are the approved ones, the branch changes only the files the tasks
 list, and one part stays small enough to review.
 
-Every check is skipped while the checkout has no plan for its branch. Where a finding carries
-an approval id in square brackets, that id among the approved items of the branch lets the
-finding through."""
+Checks are skipped while the checkout has no plan for its branch, except `plan-unchanged` which
+fails when an approved plan for the branch (or for the branch named in a mismatched plan) is
+missing or changed. Where a finding carries an approval id in square brackets, that id among
+the approved items of the branch lets the finding through."""
 
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 
-from gauntlet import anticheat, git_ops, secret_scan
+from gauntlet import anticheat, approvals, git_ops, secret_scan
 from gauntlet import plan as plan_file
 from gauntlet.anticheat import Item, Scope, many
 from gauntlet.config import Config
-from gauntlet.gate_checks import Result, glob_pattern, matches_any
+from gauntlet.gate_checks import Result, glob_pattern, is_test_support, matches_any
 from gauntlet.plan import PLAN_FILE, SECTIONS, Absent, Plan, Task
 
 PLAN = "plan"
 PLAN_UNCHANGED = "plan-unchanged"
 PLAN_DRIFT = "plan-drift"
 PART_SIZE = "part-size"
+
+_LOCK_MANIFESTS: dict[str, tuple[str, ...]] = {
+    "package-lock.json": ("package.json",),
+    "npm-shrinkwrap.json": ("package.json",),
+    "yarn.lock": ("package.json",),
+    "pnpm-lock.yaml": ("package.json",),
+    "pnpm-lock.yml": ("package.json",),
+    "bun.lock": ("package.json",),
+    "bun.lockb": ("package.json",),
+    "uv.lock": ("pyproject.toml",),
+    "poetry.lock": ("pyproject.toml",),
+    "pdm.lock": ("pyproject.toml",),
+    "Pipfile.lock": ("Pipfile",),
+    "Cargo.lock": ("Cargo.toml",),
+    "Gemfile.lock": ("Gemfile",),
+    "composer.lock": ("composer.json",),
+    "flake.lock": ("flake.nix",),
+    "Podfile.lock": ("Podfile",),
+    "mix.lock": ("mix.exs",),
+    "pubspec.lock": ("pubspec.yaml",),
+    "go.sum": ("go.mod",),
+}
 
 _HEADINGS = {
     "problem": "## 1. Problem & Goal",
@@ -172,11 +197,17 @@ def _plan(story: Story) -> Result:
     return Result(PLAN, "pass", shape + part_note(story, plan))
 
 
+def _other_branch_approved(story: Story, plan: Absent) -> bool:
+    if plan.branch is None:
+        return False
+    return approvals.load(story.scope.context.root, plan.branch).plan_hash is not None
+
+
 def _plan_unchanged(story: Story) -> Result:
     """The scenarios and tasks of the plan are the ones the user approved."""
     plan = story.plan
     if isinstance(plan, Absent):
-        if story.plan_hash is not None:
+        if story.plan_hash is not None or _other_branch_approved(story, plan):
             return Result(
                 PLAN_UNCHANGED,
                 "fail",
@@ -196,10 +227,21 @@ def _plan_unchanged(story: Story) -> Result:
     )
 
 
+def _covered_lock(path: str, listed: Sequence[re.Pattern[str]]) -> bool:
+    pure = PurePosixPath(path)
+    manifests = _LOCK_MANIFESTS.get(pure.name, ())
+    return any(
+        glob.fullmatch(pure.with_name(manifest).as_posix())
+        for manifest in manifests
+        for glob in listed
+    )
+
+
 def _unplanned(story: Story, tasks: Sequence[Task]) -> tuple[list[str], int]:
-    """(the changed files no task lists, how many files changed). A test file that is new on
-    the branch needs no task. A listed path that ends with `/` stands for every file below
-    it, and one with `*` is a glob."""
+    """(the changed files no task lists, how many files changed). A new test or test-support
+    file needs no task, and a lock file counts as listed when its sibling manifest is listed. A
+    listed path that ends with `/` stands for every file below it, and one with `*` is a
+    glob."""
     scope = story.scope
     listed = [
         glob_pattern(f"{path}**" if path.endswith("/") else path)
@@ -208,8 +250,16 @@ def _unplanned(story: Story, tasks: Sequence[Task]) -> tuple[list[str], int]:
     ]
     is_test = matches_any(scope.context.settings.test_globs)
     touched = sorted(anticheat.states(scope))
-    unlisted = [path for path in touched if not any(glob.fullmatch(path) for glob in listed)]
-    drift = [path for path in unlisted if not is_test(path) or path in scope.base_files]
+    unlisted = [
+        path
+        for path in touched
+        if not any(glob.fullmatch(path) for glob in listed) and not _covered_lock(path, listed)
+    ]
+    drift = [
+        path
+        for path in unlisted
+        if not (is_test(path) or is_test_support(path)) or path in scope.base_files
+    ]
     return drift, len(touched)
 
 
@@ -237,8 +287,8 @@ def _plan_drift(story: Story) -> Result:
 
 
 def _part_size(story: Story) -> Result:
-    """The lines added and removed in the changed files that are no test files or lock files are
-    no more than `maxDiffLines`."""
+    """The lines added and removed in the changed files that are no test, test-support or lock
+    files are no more than `maxDiffLines`."""
     context = story.scope.context
     if isinstance(story.plan, Absent):
         return Result(PART_SIZE, "skip", story.plan.reason)
@@ -247,7 +297,7 @@ def _part_size(story: Story) -> Result:
     sizes = [
         count
         for path, count in counts.items()
-        if not is_test(path) and not secret_scan.lock_file(path)
+        if not is_test(path) and not is_test_support(path) and not secret_scan.lock_file(path)
     ]
     limit = context.settings.max_diff_lines
     said = (

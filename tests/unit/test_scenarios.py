@@ -518,7 +518,10 @@ def test_a_named_part_proves_only_the_scenarios_of_that_part(
     first = run_cli("gate", "--only", "scenarios", "--part", "1", cwd=js_repo.root)
     second = run_cli("gate", "--only", "scenarios", "--part", "2", cwd=js_repo.root)
 
-    assert (whole.code, whole.out) == (1, "FAIL scenarios: S2 has no test\n")
+    assert (whole.code, whole.out) == (
+        0,
+        "PASS scenarios: 1 scenarios: 1 fail on the base and pass now, 0 pass on both\n",
+    )
     assert (first.code, first.out) == (
         0,
         "PASS scenarios: 1 scenarios: 1 fail on the base and pass now, 0 pass on both\n",

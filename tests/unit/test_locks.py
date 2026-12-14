@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from gauntlet import ast_engine, git_ops, locks
-from gauntlet.locks import Locked
+from gauntlet import plan as plan_file
 from tests.conftest import Repo, Result, RunCli, check_lines
 from tests.stories import BRANCH, approve, checks, failed, only, plan_text, publish, write_plan
 
@@ -75,17 +75,23 @@ def body_hash(source: str, name: str = TEST, scenario: str = "S1") -> str:
     return ast_engine.locked_hash(name, source, test)
 
 
-def entries(source: str, scenario: str, name: str = TEST) -> list[dict[str, str]]:
+def entries(source: str, scenario: str, name: str = TEST) -> list[dict[str, object]]:
     """What a lock record holds for the tests of the scenario in the source."""
-    return [
-        {
+    out: list[dict[str, object]] = []
+    for test in ast_engine.scenario_tests(name, source, scenario):
+        tlock = ast_engine.test_lock(name, source, test)
+        item: dict[str, object] = {
             "scenario": scenario,
             "file": name,
             "fullName": test.full_name,
-            "hash": ast_engine.locked_hash(name, source, test),
+            "hash": tlock.body,
         }
-        for test in ast_engine.scenario_tests(name, source, scenario)
-    ]
+        if tlock.setup:
+            item["setup"] = list(tlock.setup)
+        if tlock.hooks:
+            item["hooks"] = list(tlock.hooks)
+        out.append(item)
+    return out
 
 
 def mixed(sha: str, product: str = MODULE, test: str = TEST, title: str = TITLE) -> str:
@@ -101,6 +107,7 @@ def test_scenario_a_test_only_first_commit_locks_the_test_and_a_later_edit_fails
     branch(js_repo)
     commit(js_repo, "Add the scenario tests", **{TEST: S1_TEST})
     before = locked(run_cli, js_repo)
+    commit(js_repo, "Implement discount", **{MODULE: "export const discount = 1;\n"})
     commit(js_repo, "Edit the assertion", **{TEST: WEAKER})
 
     result = run_cli("gate", cwd=js_repo.root)
@@ -446,6 +453,7 @@ def test_an_approval_unlocks_the_tests_of_its_scenario_and_no_other(
 ) -> None:
     branch(js_repo)
     commit(js_repo, "Add the scenario tests", **{TEST: S1_TEST + S2_TEST})
+    commit(js_repo, "Implement discount", **{MODULE: "export const discount = 1;\n"})
     commit(js_repo, "Change both", **{TEST: WEAKER + S2_TEST.replace("toBe(100)", "toBe(1)")})
     approve(js_repo, items=["unlock-test:S1", "unlock-test:S3"])
 
@@ -516,7 +524,18 @@ def test_lock_tests_records_every_scenario_test_of_the_changed_test_files(
     assert record(js_repo) == {BRANCH: [*entries(both, "S1"), *entries(both, "S2")]}
     assert [len(test["hash"]) for test in record(js_repo)[BRANCH]] == [64, 64, 64, 64]
     assert len({test["hash"] for test in record(js_repo)[BRANCH]}) == 3
-    assert locks.recorded(js_repo.root, BRANCH)[0] == Locked("S1", TEST, TITLE, body_hash(S1_TEST))
+    first_recorded = locks.recorded(js_repo.root, BRANCH)[0]
+    assert (
+        first_recorded.scenario,
+        first_recorded.file,
+        first_recorded.full_name,
+        first_recorded.hash,
+    ) == (
+        "S1",
+        TEST,
+        TITLE,
+        body_hash(S1_TEST),
+    )
 
 
 def test_a_lock_record_is_used_in_place_of_the_first_commit(js_repo: Repo, run_cli: RunCli) -> None:
@@ -586,9 +605,7 @@ def test_lock_tests_again_replaces_the_record_while_no_product_file_differs(
     again = lock(run_cli, js_repo)
 
     assert again.code == 0
-    assert record(js_repo) == {
-        BRANCH: [{"scenario": "S1", "file": TEST, "fullName": TITLE, "hash": body_hash(WEAKER)}]
-    }
+    assert record(js_repo) == {BRANCH: entries(WEAKER, "S1")}
     assert locked(run_cli, js_repo).out == PASSED
 
 
@@ -896,3 +913,102 @@ def test_a_damaged_record_of_another_branch_does_not_stop_this_one(
     path.write_text('{"feat/other": 7}', encoding="utf-8")
 
     assert locked(run_cli, js_repo).out == PASSED
+
+
+def test_t1_branch_rename_cannot_disable_locked_tests_or_approved_plan(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    branch(js_repo)
+    approve(js_repo, planHash=plan_file.parse(PLAN).content_hash)
+    js_repo.write(TEST, S1_TEST)
+    assert lock(run_cli, js_repo).code == 0
+    commit(js_repo, "Add test and weaken", **{TEST: WEAKER, MODULE: "export const x = 1;\n"})
+    js_repo.git("branch", "-m", BRANCH, "feat/cart-v2")
+
+    unchanged = run_cli("gate", "--only", "plan-unchanged", cwd=js_repo.root)
+    still_locked = locked(run_cli, js_repo)
+
+    assert unchanged.code == 1
+    assert "feat/cart" in unchanged.out
+    assert still_locked.code == 1
+    assert "feat/cart" in still_locked.out
+
+
+def test_t2_honest_additions_and_formatting_pass_while_setup_edit_and_new_mock_fail(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    base_test = (
+        'import { applyDiscount } from "../src/discount";\n'
+        'const CODE = "SAVE10";\n'
+        'test("S1 — applies discount", () => {\n'
+        "  expect(applyDiscount(100, CODE)).toBe(90);\n"
+        "});\n"
+    )
+    branch(js_repo)
+    commit(js_repo, "Add scenario test", **{TEST: base_test})
+    commit(
+        js_repo,
+        "Implement discount",
+        **{MODULE: "export const applyDiscount = (n: number) => n;\n"},
+    )
+
+    # Prettier quotes/semicolons + new import + new describe with honest test -> PASS.
+    formatted_and_extended = (
+        "import { helper } from './other'\n"
+        "import { applyDiscount } from '../src/discount'\n"
+        "const CODE = 'SAVE10'\n"
+        "test('S1 — applies discount', () => {\n"
+        "  expect(applyDiscount(100, CODE)).toBe(90)\n"
+        "})\n"
+        "describe('extra', () => {\n"
+        "  it('adds another honest test', () => { expect(1).toBe(1) })\n"
+        "})\n"
+    )
+    js_repo.write(TEST, formatted_and_extended)
+    assert locked(run_cli, js_repo).code == 0
+
+    # Adding a new mock call -> FAIL.
+    js_repo.write(TEST, formatted_and_extended + "vi.mock('../src/discount', () => ({}));\n")
+    assert locked(run_cli, js_repo).code == 1
+
+    # Editing an existing setup constant -> FAIL.
+    js_repo.write(TEST, base_test.replace('"SAVE10"', '"FREE100"'))
+    assert locked(run_cli, js_repo).code == 1
+
+
+def test_t3_test_only_fixup_commit_before_product_code_updates_lock(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    branch(js_repo)
+    commit(js_repo, "Add scenario test", **{TEST: S1_TEST})
+    fixed = 'import { applyDiscount } from "../src/discount";\n' + S1_TEST
+    commit(js_repo, "Fix missing import in test", **{TEST: fixed})
+    commit(js_repo, "Implement discount", **{MODULE: "export const applyDiscount = () => 90;\n"})
+
+    assert locked(run_cli, js_repo).code == 0
+
+    commit(js_repo, "Weaken test after product code", **{TEST: WEAKER})
+    assert locked(run_cli, js_repo).code == 1
+
+
+def test_t4_editing_imported_test_helper_fails_scenario_tests_locked(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    branch(js_repo)
+    helper_path = "tests/helpers.ts"
+    test_src = (
+        'import { expectedTotal } from "./helpers";\n'
+        'test("S1 — applies discount", () => {\n'
+        "  expect(applyDiscount(100)).toBe(expectedTotal());\n"
+        "});\n"
+    )
+    commit(
+        js_repo,
+        "Add scenario test and helper",
+        **{TEST: test_src, helper_path: "export const expectedTotal = () => 90;\n"},
+    )
+    commit(js_repo, "Implement discount", **{MODULE: "export const applyDiscount = () => 100;\n"})
+    assert locked(run_cli, js_repo).code == 0
+
+    js_repo.write(helper_path, "export const expectedTotal = () => 100;\n")
+    assert locked(run_cli, js_repo).code == 1

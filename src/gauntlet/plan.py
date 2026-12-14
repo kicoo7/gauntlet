@@ -88,9 +88,11 @@ class Plan:
 
 @dataclass(frozen=True)
 class Absent:
-    """Why a checkout has no plan for its branch."""
+    """Why a checkout has no plan for its branch. `branch` is the branch the plan file names
+    when it belongs to another branch, else None."""
 
     reason: str
+    branch: str | None = None
 
 
 def _fenced(text: str) -> Iterator[tuple[str, str]]:
@@ -256,7 +258,10 @@ def read(root: Path, branch: str | None) -> Plan | Absent:
     if found.branch is None or found.branch == branch:
         return found
     here = f"'{branch}'" if branch else "no branch"
-    return Absent(f"{PLAN_FILE} is the plan of the branch '{found.branch}', and HEAD is on {here}")
+    return Absent(
+        f"{PLAN_FILE} is the plan of the branch '{found.branch}', and HEAD is on {here}",
+        branch=found.branch,
+    )
 
 
 def part_numbers(plan: Plan) -> list[int]:

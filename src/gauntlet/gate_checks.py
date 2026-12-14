@@ -13,6 +13,19 @@ from gauntlet.errors import UsageError
 
 TAIL_LINES = 40
 NAMED_FILES = 5
+_SUPPORT_DIRS = frozenset(
+    {"test", "tests", "spec", "specs", "__tests__", "fixtures", "__fixtures__", "__mocks__"}
+)
+_SUPPORT_FILES = frozenset({"conftest.py"})
+
+
+def is_test_support(path: str) -> bool:
+    """Whether `path` is a test-support or fixture file inside a test folder (or `conftest.py`)."""
+    parts = PurePosixPath(path).parts
+    if not parts:
+        return False
+    return parts[-1] in _SUPPORT_FILES or any(part.lower() in _SUPPORT_DIRS for part in parts[:-1])
+
 
 _PLACEHOLDER = re.compile(r"\{(files|tests|out)\}")
 _GLOB_TOKEN = re.compile(r"\*\*/|\*\*|\*|\?|[^*?]+")

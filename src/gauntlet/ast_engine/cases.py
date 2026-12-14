@@ -5,6 +5,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from typing import NamedTuple
 
 from tree_sitter import Node
 
@@ -898,11 +899,137 @@ def _omitted_tests(parsed: Parsed) -> frozenset[int]:
     return frozenset(ids)
 
 
-def locked_hash(path: StrPath, source: str, test: TestCase) -> str:
-    """A SHA-256 over both the test itself (`body_hash`) and the surrounding module and suite
-    code outside test bodies, so stubbing imports, mocks, fixtures or constants in the file
-    changes the lock while comments, layout and other tests do not."""
+_NORM_PUNCT = frozenset({",", ";"})
+_HOOK_TOKENS = frozenset(
+    {
+        "mock",
+        "doMock",
+        "spyOn",
+        "stubGlobal",
+        "stubEnv",
+        "beforeEach",
+        "beforeAll",
+        "afterEach",
+        "afterAll",
+        "setup_function",
+        "setup_module",
+        "setup_method",
+        "setUp",
+        "setUpClass",
+        "monkeypatch",
+        "patch",
+    }
+)
+
+
+class TestLock(NamedTuple):
+    """Formatter-independent lock components for a scenario test: `body` is the test's own
+    normalised digest, `setup` is the sorted unique digests of non-test setup statements in the
+    file, and `hooks` is the sorted digests of mock/spy/hook statements."""
+
+    body: str
+    setup: tuple[str, ...]
+    hooks: tuple[str, ...]
+
+
+def _norm_digest(parsed: Parsed, top: Node) -> str:
+    """SHA-256 over `top` normalizing whitespace, comments, plain string quote style, and
+    optional semicolons/trailing commas so Prettier/Black formatting never breaks a lock."""
+    digest = hashlib.sha256()
+    pending: list[Node] = [top]
+    while pending:
+        cur = pending.pop()
+        if cur.type == "comment" or cur.type in _NORM_PUNCT:
+            continue
+        if (plain := _plain_string_value(parsed, cur)) is not None:
+            digest.update(f"\x01str\x02{plain}\x03".encode())
+            continue
+        children = [c for c in cur.children if c.type != "comment" and c.type not in _NORM_PUNCT]
+        if not children:
+            digest.update(f"\x01{cur.type}\x02{parsed.text(cur)}\x03".encode())
+            continue
+        digest.update(f"\x01{cur.type}\x02{len(children)}\x03".encode())
+        pending.extend(children[::-1])
+    return digest.hexdigest()
+
+
+def _is_hook_stmt(parsed: Parsed, stmt: Node) -> bool:
+    for inner in (stmt, *walk(stmt)):
+        if (
+            inner.type in ("identifier", "property_identifier")
+            and parsed.text(inner) in _HOOK_TOKENS
+        ):
+            return True
+    return False
+
+
+def _js_suite_stmts(
+    parsed: Parsed, call: Node, aliases: _Aliases, opt_vars: _OptionVars
+) -> list[Node]:
+    if (sc := _script_call(parsed, call, aliases, opt_vars)) is None or not sc.suite:
+        return []
+    cb = _script_callback(call)
+    body = cb.child_by_field_name("body") if cb is not None else None
+    return list(body.named_children) if body is not None and body.type == "statement_block" else []
+
+
+def _suite_body_stmts(
+    parsed: Parsed, node: Node, aliases: _Aliases, opt_vars: _OptionVars
+) -> list[Node]:
+    if node.type == "expression_statement" and node.named_children:
+        return _js_suite_stmts(parsed, node.named_children[0], aliases, opt_vars)
+    defn = node.child_by_field_name("definition") or node
+    if defn.type == "class_definition":
+        return list(field(defn, "body").named_children)
+    return []
+
+
+def _setup_and_hooks(parsed: Parsed) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    test_ids = _omitted_tests(parsed)
+    aliases: _Aliases = {} if parsed.python else _script_aliases(parsed)
+    opt_vars: _OptionVars = {} if parsed.python else _script_option_vars(parsed)
+    setup: set[str] = set()
+    hooks: list[str] = []
+    pending = list(parsed.root.named_children[::-1])
+    while pending:
+        stmt = pending.pop()
+        if stmt.id in test_ids or stmt.type == "comment":
+            continue
+        nested = _suite_body_stmts(parsed, stmt, aliases, opt_vars)
+        if nested:
+            pending.extend(nested[::-1])
+            continue
+        sig = _norm_digest(parsed, stmt)
+        setup.add(sig)
+        if _is_hook_stmt(parsed, stmt):
+            hooks.append(sig)
+    return tuple(sorted(setup)), tuple(sorted(hooks))
+
+
+@lru_cache(maxsize=32)
+def _cached_setup_and_hooks(parsed: Parsed) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    return _setup_and_hooks(parsed)
+
+
+def test_lock(path: StrPath, source: str, test: TestCase) -> TestLock:
+    """Formatter-independent lock of `test` and its file's setup/hook statements."""
     parsed = parse(path, source)
-    own = body_hash(path, source, test)
-    setup = _digest(parsed, parsed.root, _omitted_tests(parsed))
-    return hashlib.sha256(f"{own}:{setup}".encode()).hexdigest()
+    for case, node in _collect(parsed):
+        if case == test:
+            setup, hooks = _cached_setup_and_hooks(parsed)
+            return TestLock(_norm_digest(parsed, node), setup, hooks)
+    raise ValueError(
+        f"{parsed.path} has no test '{test.full_name}' on lines "
+        f"{test.start_line} to {test.end_line}"
+    )
+
+
+def file_digest(path: StrPath, source: str) -> str:
+    """Formatter-independent AST digest of a whole file (for locking imported test helpers)."""
+    parsed = parse(path, source)
+    return _norm_digest(parsed, parsed.root)
+
+
+def locked_hash(path: StrPath, source: str, test: TestCase) -> str:
+    """Formatter-independent SHA-256 of the test's own syntax tree."""
+    return test_lock(path, source, test).body

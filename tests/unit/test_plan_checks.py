@@ -735,7 +735,12 @@ def test_part_size_counts_added_and_removed_lines_outside_test_files(
 def test_part_size_leaves_out_package_lock_files(js_repo: Repo, run_cli: RunCli) -> None:
     discount_story(
         js_repo,
-        **{MODULE: lines(10), "package-lock.json": lines(900), "uv.lock": lines(900)},
+        **{
+            MODULE: lines(10),
+            "package-lock.json": lines(900),
+            "uv.lock": lines(900),
+            "tests/fixtures/orders.json": lines(500),
+        },
     )
 
     result = only(run_cli, js_repo, "part-size")
@@ -744,6 +749,22 @@ def test_part_size_leaves_out_package_lock_files(js_repo: Repo, run_cli: RunCli)
         0,
         "PASS part-size: 10 changed lines in 1 non-test file, 400 allowed (maxDiffLines)\n",
     )
+
+
+def test_t6_lockfile_with_listed_manifest_and_new_test_fixture_pass_plan_drift(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    plan_with_pkg = SKILL_PLAN.replace("`src/cart.ts`", "`src/cart.ts`, `package.json`")
+    js_repo.story_branch(BRANCH)
+    js_repo.write("package.json", '{"name": "shop", "dependencies": {"zod": "1.0.0"}}\n')
+    js_repo.write("package-lock.json", '{"lockfileVersion": 3}\n')
+    js_repo.write("tests/fixtures/orders.json", '[{"id": 1}]\n')
+    js_repo.commit("Install dep and add fixture")
+    write_plan(js_repo, plan_with_pkg)
+
+    result = only(run_cli, js_repo, "plan-drift")
+
+    assert result.code == 0
 
 
 def test_part_size_counts_only_the_lines_that_differ_in_a_renamed_file(
