@@ -1,0 +1,386 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from tests.conftest import Repo, Result, RunCli
+
+NO_PLAN = "SKIP scenarios: no .gauntlet/plan.md"
+
+
+def configure(repo: Repo, **commands: str) -> None:
+    repo.write(".gauntlet.json", json.dumps({"commands": commands}))
+
+
+def story(repo: Repo, **commands: str) -> None:
+    """A story branch with the commands configured and one changed source file, all committed."""
+    repo.story_branch()
+    configure(repo, **commands)
+    repo.write(repo.source, "changed\n")
+    repo.commit("Change the cart")
+
+
+def checks(result: Result) -> dict[str, dict[str, str]]:
+    return {check["name"]: check for check in json.loads(result.out)["checks"]}
+
+
+def test_a_story_branch_with_nothing_configured_passes_with_skips(
+    repo: Repo, run_cli: RunCli
+) -> None:
+    repo.story_branch()
+    repo.write(repo.source, "changed\n")
+    repo.commit("Change the cart")
+
+    result = run_cli("gate", cwd=repo.root)
+
+    assert result.code == 0
+    assert result.out.splitlines() == [
+        "PASS clean-tree: nothing uncommitted or untracked",
+        "SKIP lint: no command configured",
+        "SKIP types: no command configured",
+        "SKIP test: no command configured",
+        NO_PLAN,
+    ]
+    assert result.next_lines == ["next: the gate passed, continue to review"]
+
+
+def test_every_command_that_exits_with_0_passes(repo: Repo, run_cli: RunCli) -> None:
+    story(repo, lint="true", types="exit 0", test="echo fine")
+
+    result = run_cli("gate", cwd=repo.root)
+
+    assert result.code == 0
+    assert result.out.splitlines() == [
+        "PASS clean-tree: nothing uncommitted or untracked",
+        "PASS lint: true",
+        "PASS types: exit 0",
+        "PASS test: echo fine",
+        NO_PLAN,
+    ]
+
+
+def test_a_failing_command_fails_the_gate_and_later_checks_still_run(
+    repo: Repo, run_cli: RunCli
+) -> None:
+    story(repo, lint="echo 'cart.ts: unused variable'; exit 3", types="true", test="false")
+
+    result = run_cli("gate", cwd=repo.root)
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        "PASS clean-tree: nothing uncommitted or untracked",
+        "FAIL lint: exit code 3: echo 'cart.ts: unused variable'; exit 3",
+        "cart.ts: unused variable",
+        "PASS types: true",
+        "FAIL test: exit code 1: false",
+        "SKIP scenarios: earlier checks failed",
+    ]
+    assert result.next_lines == [
+        "next: fix the cause of the failing 'lint' check in product code, then run "
+        "gauntlet-next gate again"
+    ]
+
+
+def test_a_failure_shows_the_last_40_lines_of_stdout_and_stderr_together(
+    repo: Repo, run_cli: RunCli
+) -> None:
+    story(repo, test="seq 1 50; echo last >&2; exit 1")
+
+    result = run_cli("gate", "--only", "test", cwd=repo.root)
+
+    assert result.out.splitlines() == [
+        "FAIL test: exit code 1: seq 1 50; echo last >&2; exit 1",
+        *[str(number) for number in range(12, 51)],
+        "last",
+    ]
+
+
+def test_clean_tree_fails_on_uncommitted_and_untracked_files_but_not_on_ignored_ones(
+    repo: Repo, run_cli: RunCli
+) -> None:
+    story(repo)
+    repo.write(repo.source, "changed again\n")
+    repo.write("notes.txt", "untracked\n")
+    repo.write(f"{repo.dep_dir}/extra.txt", "ignored\n")
+
+    result = run_cli("gate", "--only", "clean-tree", cwd=repo.root)
+
+    assert result.code == 1
+    assert result.out == f"FAIL clean-tree: uncommitted or untracked: {repo.source}, notes.txt\n"
+    assert "failing 'clean-tree' check" in result.next_lines[0]
+
+
+def test_clean_tree_names_at_most_5_files_and_a_renamed_file_once(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo)
+    js_repo.git("mv", "README.md", "READ ME.md")
+    for number in range(1, 7):
+        js_repo.write(f"note{number}.txt", "untracked\n")
+
+    result = run_cli("gate", "--only", "clean-tree", cwd=js_repo.root)
+
+    assert result.out == (
+        "FAIL clean-tree: uncommitted or untracked: READ ME.md, note1.txt, note2.txt, note3.txt, "
+        "note4.txt, and 2 more\n"
+    )
+
+
+def test_clean_tree_does_not_stop_the_other_checks(js_repo: Repo, run_cli: RunCli) -> None:
+    story(js_repo, lint="true")
+    js_repo.write("notes.txt", "untracked\n")
+
+    result = run_cli("gate", cwd=js_repo.root)
+
+    assert result.code == 1
+    assert result.out.splitlines()[1:] == [
+        "PASS lint: true",
+        "SKIP types: no command configured",
+        "SKIP test: no command configured",
+        NO_PLAN,
+    ]
+
+
+def test_the_local_plan_file_does_not_make_the_tree_dirty(js_repo: Repo, run_cli: RunCli) -> None:
+    story(js_repo)
+    js_repo.write(".gauntlet/plan.md", "# Plan\n")
+
+    result = run_cli("gate", "--only", "clean-tree", cwd=js_repo.root)
+
+    assert result.out == "PASS clean-tree: nothing uncommitted or untracked\n"
+
+
+def test_files_and_tests_are_the_changed_files_that_still_exist_each_quoted(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.write("src/old.ts", "export {};\n")
+    js_repo.commit("Add a file the story deletes")
+    js_repo.git("push", "origin", "main")
+    show = "printf '<%s>\\n' "
+    story(js_repo, lint=f"{show}{{files}}; exit 1", test=f"{show}{{tests}}; exit 1")
+    js_repo.git("rm", "--quiet", "src/old.ts")
+    js_repo.write("src/my cart.ts", "export {};\n")
+    js_repo.write("src/it's.test.tsx", "test\n")
+    js_repo.write("tests/test_cart.py", "test\n")
+    js_repo.write("docs/guide.md", "guide\n")
+    js_repo.write("src/$HOME.spec.js", "test\n")
+    (js_repo.root / "src" / "dangling.ts").symlink_to("nowhere.ts")
+    js_repo.commit("Add files")
+    js_repo.write("src/untracked.mjs", "export {};\n")
+
+    found = checks(run_cli("gate", "--json", cwd=js_repo.root))
+
+    assert found["lint"]["output"].splitlines() == [
+        "<src/$HOME.spec.js>",
+        "<src/cart.ts>",
+        "<src/it's.test.tsx>",
+        "<src/my cart.ts>",
+        "<src/untracked.mjs>",
+        "<tests/test_cart.py>",
+    ]
+    assert found["test"]["output"].splitlines() == [
+        "<src/$HOME.spec.js>",
+        "<src/it's.test.tsx>",
+        "<tests/test_cart.py>",
+    ]
+
+
+def test_the_configured_extensions_and_globs_decide_what_files_and_tests_hold(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.story_branch()
+    js_repo.write(
+        ".gauntlet.json",
+        json.dumps(
+            {
+                "commands": {"lint": "echo {files}; exit 1", "test": "echo {tests}; exit 1"},
+                "sourceExts": [".vue"],
+                "testGlobs": ["checks/**", "*.check.?s"],
+            }
+        ),
+    )
+    for name in (
+        "src/cart.ts",
+        "src/Cart.vue",
+        "checks/deep/cart.js",
+        "a.check.ts",
+        "src/b.check.ts",
+    ):
+        js_repo.write(name, "changed\n")
+    js_repo.commit("Add files")
+
+    found = checks(run_cli("gate", "--json", cwd=js_repo.root))
+
+    assert found["lint"]["output"] == "src/Cart.vue"
+    assert found["test"]["output"] == "a.check.ts checks/deep/cart.js"
+
+
+def test_a_command_with_an_empty_list_is_skipped_with_the_reason(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.story_branch()
+    configure(js_repo, lint="eslint {files}", types="true", test="jest {tests} --json {out}")
+    js_repo.write("README.md", "# Shop\n\nReworded.\n")
+    js_repo.commit("Reword the README")
+
+    result = run_cli("gate", cwd=js_repo.root)
+
+    assert result.code == 0
+    assert result.out.splitlines() == [
+        "PASS clean-tree: nothing uncommitted or untracked",
+        "SKIP lint: no changed source file",
+        "PASS types: true",
+        "SKIP test: no changed test file",
+        NO_PLAN,
+    ]
+
+
+def test_out_is_a_fresh_file_path_that_is_gone_after_the_run(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo, lint="echo {out}; echo report > {out}; exit 1", types="echo {out}; exit 1")
+
+    found = checks(run_cli("gate", "--json", cwd=js_repo.root))
+    lint_out, types_out = Path(found["lint"]["output"]), Path(found["types"]["output"])
+
+    assert lint_out.is_absolute()
+    assert lint_out != types_out
+    assert js_repo.root not in lint_out.parents
+    assert not lint_out.parent.exists()
+
+
+def test_commands_run_in_the_repository_root(js_repo: Repo, run_cli: RunCli) -> None:
+    story(js_repo, lint="pwd; exit 1")
+
+    result = run_cli("gate", "--only", "lint", cwd=js_repo.root / "src")
+
+    assert result.out.splitlines()[1] == str(js_repo.root)
+
+
+def test_a_command_never_waits_for_input(js_repo: Repo, run_cli: RunCli) -> None:
+    story(js_repo, lint="cat")
+
+    assert run_cli("gate", "--only", "lint", cwd=js_repo.root).out == "PASS lint: cat\n"
+
+
+def test_only_runs_one_check_and_does_not_call_it_the_gate(js_repo: Repo, run_cli: RunCli) -> None:
+    story(js_repo, lint="false", types="true")
+
+    result = run_cli("gate", "--only", "types", cwd=js_repo.root)
+
+    assert result.code == 0
+    assert result.out == "PASS types: true\n"
+    assert result.next_lines == [
+        "next: run gauntlet-next gate without --only, the 'types' check alone is not the whole gate"
+    ]
+
+
+def test_only_refuses_an_unknown_check(js_repo: Repo, run_cli: RunCli) -> None:
+    story(js_repo)
+
+    result = run_cli("gate", "--only", "coverage", cwd=js_repo.root)
+
+    assert result.code == 2
+    assert "clean-tree, lint, types, test, scenarios" in result.err.replace("'", "")
+    assert result.out == ""
+
+
+def test_json_prints_one_object_and_keeps_the_next_line_on_stderr(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    fork = js_repo.head()
+    story(js_repo, lint="true", types="echo wrong; exit 2")
+
+    result = run_cli("gate", "--json", cwd=js_repo.root)
+
+    assert result.code == 1
+    assert json.loads(result.out) == {
+        "ok": False,
+        "base": fork,
+        "checks": [
+            {
+                "name": "clean-tree",
+                "status": "pass",
+                "detail": "nothing uncommitted or untracked",
+            },
+            {"name": "lint", "status": "pass", "detail": "true"},
+            {
+                "name": "types",
+                "status": "fail",
+                "detail": "exit code 2: echo wrong; exit 2",
+                "output": "wrong",
+            },
+            {"name": "test", "status": "skip", "detail": "no command configured"},
+            {"name": "scenarios", "status": "skip", "detail": "earlier checks failed"},
+        ],
+    }
+    assert len(result.out.splitlines()) == 1
+    assert "failing 'types' check" in result.next_lines[0]
+
+
+def test_json_of_a_passing_gate_is_ok(js_repo: Repo, run_cli: RunCli) -> None:
+    story(js_repo, lint="true")
+
+    result = run_cli("gate", "--json", "--only", "lint", cwd=js_repo.root)
+
+    assert result.code == 0
+    assert json.loads(result.out)["ok"] is True
+    assert checks(result) == {"lint": {"name": "lint", "status": "pass", "detail": "true"}}
+
+
+def test_base_is_where_head_left_the_given_ref(js_repo: Repo, run_cli: RunCli) -> None:
+    fork = js_repo.head()
+    js_repo.git("switch", "--create", "release")
+    js_repo.write("src/release.ts", "export {};\n")
+    release = js_repo.commit("Prepare the release")
+    js_repo.git("switch", "--create", "feat/cart", fork)
+    configure(js_repo, lint="echo {files}; exit 1")
+    js_repo.write("src/cart.ts", "changed\n")
+    first = js_repo.commit("Change the cart")
+    js_repo.write("src/tax.ts", "export {};\n")
+    js_repo.commit("Add tax")
+
+    against_release = run_cli("gate", "--json", "--base", "release", cwd=js_repo.root)
+    against_first = run_cli("gate", "--json", "--base", first[:12], cwd=js_repo.root)
+
+    assert json.loads(against_release.out)["base"] == fork != release
+    assert checks(against_release)["lint"]["output"] == "src/cart.ts src/tax.ts"
+    assert json.loads(against_first.out)["base"] == first
+    assert checks(against_first)["lint"]["output"] == "src/tax.ts"
+
+
+@pytest.mark.parametrize("ref", ["no-such-branch", "--output=x"])
+def test_an_unknown_base_exits_2(js_repo: Repo, run_cli: RunCli, ref: str) -> None:
+    story(js_repo)
+
+    result = run_cli("gate", f"--base={ref}", cwd=js_repo.root)
+
+    assert result.code == 2
+    assert "does not name a commit" in result.err
+    assert result.out == ""
+
+
+def test_a_wrong_commands_value_exits_2_and_names_the_key(js_repo: Repo, run_cli: RunCli) -> None:
+    js_repo.story_branch()
+    js_repo.write(".gauntlet.json", '{"commands": {"lint": ["eslint"]}}')
+
+    result = run_cli("gate", cwd=js_repo.root)
+
+    assert result.code == 2
+    assert "'commands.lint' must be a shell command line" in result.err
+    assert result.out == ""
+
+
+def test_changed_files_starting_with_a_dash_are_prefixed_with_dot_slash(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.story_branch()
+    configure(js_repo, lint="printf '%s\\n' {files}; exit 1", test="printf '%s\\n' {tests}; exit 1")
+    js_repo.write("-flag.ts", "export const x = 1;\n")
+    js_repo.write("-u.test.ts", "export {};\n")
+    js_repo.commit("Add dash-prefixed files")
+
+    result = run_cli("gate", "--json", cwd=js_repo.root)
+
+    assert checks(result)["lint"]["output"] == "./-flag.ts\n./-u.test.ts"
+    assert checks(result)["test"]["output"] == "./-u.test.ts"

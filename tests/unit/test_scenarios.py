@@ -1,0 +1,456 @@
+import json
+import shlex
+import sys
+from pathlib import Path
+
+import pytest
+
+from gauntlet import git_ops, scenarios
+from tests.conftest import Repo, Result, RunCli
+
+RUNNER = Path(__file__).parents[1] / "fake_runner.py"
+SCENARIO_TEST = f"{shlex.quote(sys.executable)} {shlex.quote(str(RUNNER))} {{out}} {{tests}}"
+
+PLAN = """\
+# Discounts
+
+```gherkin
+Feature: Discounts
+
+  Scenario: S1 — applies the discount
+    Then the total is lower
+
+  @passes-on-base
+  Scenario: S2 — adds the prices
+    Then the total is the sum
+```
+"""
+CART = "export const total = (prices) => discount(prices.reduce((sum, price) => sum + price, 0));\n"
+S1 = "test S1 applies the discount | src/cart.ts | discount\n"
+S2 = "test S2 adds the prices | src/cart.ts | reduce\n"
+TEST_FILE = "spec/discounts/cart.spec.ts"
+MODULE = "src/discount.ts"
+
+
+def story(
+    repo: Repo, tests: str, plan: str | None = PLAN, command: str | None = SCENARIO_TEST
+) -> None:
+    """A committed story: the cart gets a discount and `tests` is its new test file. The plan
+    stays a local file, as in a real run."""
+    repo.story_branch()
+    repo.write(
+        ".gauntlet.json", json.dumps({"commands": {"scenarioTest": command} if command else {}})
+    )
+    repo.write("src/cart.ts", CART)
+    repo.write(MODULE, "export const discount = (total) => total * 0.9;\n")
+    repo.write(TEST_FILE, tests)
+    repo.commit("Apply the discount")
+    if plan is not None:
+        repo.write(".gauntlet/plan.md", plan)
+
+
+def only_with_the_discount_module(otherwise: str) -> str:
+    """A command that runs the tests where the story's new module exists, so on HEAD, and
+    `otherwise` on the base commit."""
+    return f"if test -f {MODULE}; then {SCENARIO_TEST}; else {otherwise}; fi"
+
+
+def gate(run_cli: RunCli, repo: Repo) -> Result:
+    return run_cli("gate", "--only", "scenarios", cwd=repo.root)
+
+
+def trees(repo: Repo) -> list[str]:
+    left = [path.name for path in git_ops.trees_dir(repo.root).glob("*")]
+    records = repo.git("worktree", "list", "--porcelain").count("worktree ")
+    return [*left, *["record"] * (records - 1)]
+
+
+def test_scenarios_that_fail_on_the_base_or_are_tagged_as_passing_there_are_proven(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo, S1 + S2)
+
+    result = run_cli("gate", cwd=js_repo.root)
+
+    assert result.code == 0
+    assert result.out.splitlines()[-1] == (
+        "PASS scenarios: 2 scenarios: 1 fail on the base and pass now, 1 pass on both"
+    )
+    assert result.out.splitlines()[0] == "PASS clean-tree: nothing uncommitted or untracked"
+    assert trees(js_repo) == []
+
+
+def test_without_a_plan_the_check_is_skipped(js_repo: Repo, run_cli: RunCli) -> None:
+    story(js_repo, S1 + S2, plan=None)
+
+    result = gate(run_cli, js_repo)
+
+    assert (result.code, result.out) == (0, "SKIP scenarios: no .gauntlet/plan.md\n")
+
+
+def test_a_plan_without_a_scenario_fails(js_repo: Repo, run_cli: RunCli) -> None:
+    story(js_repo, S1, plan="# Plan\n\nScenario: S1 outside a gherkin block\n", command=None)
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 1
+    assert result.out == "FAIL scenarios: .gauntlet/plan.md has no scenario in a gherkin block\n"
+
+
+@pytest.mark.parametrize(
+    ("scenario_lines", "detail"),
+    [
+        (
+            "Scenario: applies the discount\n",
+            'the scenario "applies the discount" has no id, start its title with one like S1',
+        ),
+        ("Scenario: S1 one\nScenario: S1 two\n", "S1 names more than one scenario"),
+    ],
+)
+def test_a_scenario_without_an_id_of_its_own_fails(
+    js_repo: Repo, run_cli: RunCli, scenario_lines: str, detail: str
+) -> None:
+    story(js_repo, S1, plan=f"```gherkin\n{scenario_lines}```\n")
+
+    assert gate(run_cli, js_repo).out == f"FAIL scenarios: {detail}\n"
+
+
+def test_without_a_scenario_test_command_the_check_is_skipped(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo, S1 + S2, command=None)
+
+    result = gate(run_cli, js_repo)
+
+    assert (result.code, result.out) == (0, "SKIP scenarios: no command configured\n")
+
+
+def test_a_story_that_changed_no_test_file_fails(js_repo: Repo, run_cli: RunCli) -> None:
+    js_repo.story_branch()
+    js_repo.write(".gauntlet.json", json.dumps({"commands": {"scenarioTest": "true"}}))
+    js_repo.write("src/cart.ts", CART)
+    js_repo.commit("Apply the discount")
+    js_repo.write(".gauntlet/plan.md", PLAN)
+
+    result = gate(run_cli, js_repo)
+
+    assert (result.code, result.out) == (1, "FAIL scenarios: no changed test file\n")
+
+
+def test_a_scenario_id_matches_only_as_a_whole_word(js_repo: Repo, run_cli: RunCli) -> None:
+    plan = (
+        "```gherkin\n"
+        "Scenario: S3 rounds the total\n"
+        "Scenario: S4 keeps the currency\n"
+        "Scenario: S5 shows the saving\n"
+        "```\n"
+    )
+    tests = (
+        "test S30 is another scenario | src/cart.ts | discount\n"
+        "test XS3 is no scenario | src/cart.ts | discount\n"
+        "test S3_1 is one word | src/cart.ts | discount\n"
+        "test cart [S4] keeps the currency | src/cart.ts | discount\n"
+        "test the saving is shown (S5) | src/cart.ts | discount\n"
+    )
+    story(js_repo, tests, plan)
+
+    result = gate(run_cli, js_repo)
+
+    assert (result.code, result.out) == (1, "FAIL scenarios: S3 has no test\n")
+
+
+def test_every_failing_scenario_is_listed_with_its_reason(js_repo: Repo, run_cli: RunCli) -> None:
+    plan = (
+        "```gherkin\n"
+        "Scenario: S1 adds the prices, as before\n"
+        "@passes-on-base\n"
+        "Scenario: S2 applies the discount, tagged by mistake\n"
+        "Scenario: S3 has no test\n"
+        "Scenario: S4 is not delivered\n"
+        "Scenario: S5 is skipped\n"
+        "Scenario: S6 applies the discount\n"
+        "```\n"
+    )
+    tests = (
+        "test S1 adds the prices | src/cart.ts | reduce\n"
+        "test S2 applies the discount | src/cart.ts | discount\n"
+        "test S4 rounds | src/cart.ts | round\n"
+        "skip S5 one day\n"
+        "test S6 applies the discount | src/cart.ts | discount\n"
+    )
+    story(js_repo, tests, plan)
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 1
+    assert result.out == (
+        'FAIL scenarios: S1 must fail on the base, but "S1 adds the prices" passes on the base; '
+        'S2 is tagged @passes-on-base, but "S2 applies the discount" fails on the base; '
+        "S3 has no test; "
+        'S4 must pass now, but "S4 rounds" fails; '
+        'S5 must pass now, but "S5 one day" is skipped\n'
+    )
+    assert "failing 'scenarios' check in product code" in result.next_lines[0]
+    assert trees(js_repo) == []
+
+
+def test_every_test_of_a_scenario_must_fail_on_the_base(js_repo: Repo, run_cli: RunCli) -> None:
+    tests = S1 + "test S1 still adds the prices | src/cart.ts | reduce\n" + S2
+    story(js_repo, tests)
+
+    assert gate(run_cli, js_repo).out == (
+        'FAIL scenarios: S1 must fail on the base, but "S1 still adds the prices" passes on the '
+        "base\n"
+    )
+
+
+def test_a_test_file_that_does_not_load_on_the_base_counts_as_failing_there(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    plan = "```gherkin\nScenario: S1 applies the discount\nScenario: S2 rounds\n```\n"
+    story(js_repo, f"needs {MODULE}\n" + S1, plan)
+    js_repo.write("src/round.test.ts", f"test S2 rounds | {MODULE} | total\n")
+    js_repo.commit("Test the rounding")
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 0
+    assert result.out == (
+        "PASS scenarios: 2 scenarios: 2 fail on the base and pass now, 0 pass on both "
+        "(S1: the test file does not load on the base)\n"
+    )
+
+
+def test_a_tagged_scenario_whose_test_file_does_not_load_on_the_base_fails(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo, f"needs {MODULE}\n" + S1 + S2)
+
+    assert gate(run_cli, js_repo).out == (
+        'FAIL scenarios: S2 is tagged @passes-on-base, but "S2 adds the prices" does not load on '
+        "the base\n"
+    )
+
+
+def test_a_test_file_that_does_not_load_now_fails(js_repo: Repo, run_cli: RunCli) -> None:
+    story(js_repo, "needs src/missing.ts\n" + S1 + S2)
+
+    assert gate(run_cli, js_repo).out == (
+        f"FAIL scenarios: {TEST_FILE} does not load now: Cannot find module 'src/missing.ts'; "
+        "S1 has no test; S2 has no test\n"
+    )
+
+
+def test_a_test_that_did_not_run_on_the_base_proves_nothing(js_repo: Repo, run_cli: RunCli) -> None:
+    story(js_repo, S1 + S2, command=only_with_the_discount_module("echo '{}' > {out}"))
+
+    assert gate(run_cli, js_repo).out == (
+        'FAIL scenarios: S1 must fail on the base, but "S1 applies the discount" did not run on '
+        'the base; S2 is tagged @passes-on-base, but "S2 adds the prices" did not run on the base\n'
+    )
+
+
+def test_a_changed_test_file_reaches_the_base_tree_in_its_present_version(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.write("src/cart.test.ts", "test S2 adds the prices | src/cart.ts | no such text\n")
+    js_repo.commit("Break the test on the base")
+    js_repo.git("push", "origin", "main")
+    js_repo.story_branch()
+    js_repo.write(".gauntlet.json", json.dumps({"commands": {"scenarioTest": SCENARIO_TEST}}))
+    js_repo.write("src/cart.ts", CART)
+    js_repo.write("src/cart.test.ts", S1 + S2)
+    js_repo.commit("Apply the discount")
+    js_repo.write(".gauntlet/plan.md", PLAN)
+
+    assert gate(run_cli, js_repo).out == (
+        "PASS scenarios: 2 scenarios: 1 fail on the base and pass now, 1 pass on both\n"
+    )
+
+
+def test_a_command_that_writes_no_report_fails_with_its_last_40_lines(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo, S1 + S2, command="seq 1 45; echo {tests}")
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        "FAIL scenarios: commands.scenarioTest wrote no report, it must write its JSON or JUnit "
+        "XML report to {out} (run on HEAD)",
+        *[str(number) for number in range(7, 46)],
+        TEST_FILE,
+    ]
+    assert trees(js_repo) == []
+
+
+def test_a_report_that_is_neither_json_nor_junit_xml_fails(js_repo: Repo, run_cli: RunCli) -> None:
+    story(js_repo, S1 + S2, command="echo oops; echo '<html/>' > {out}")
+
+    lines = gate(run_cli, js_repo).out.splitlines()
+
+    assert lines[0].startswith(
+        "FAIL scenarios: commands.scenarioTest wrote a report that cannot be read as Jest/Vitest "
+        "JSON or pytest JUnit XML ("
+    )
+    assert lines[0].endswith("(run on HEAD)")
+    assert lines[1:] == ["oops"]
+
+
+def test_a_missing_report_on_the_base_fails_and_the_tree_is_removed(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo, S1 + S2, command=only_with_the_discount_module("echo crashed"))
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        "FAIL scenarios: commands.scenarioTest wrote no report, it must write its JSON or JUnit "
+        "XML report to {out} (run on the base commit)",
+        "crashed",
+    ]
+    assert trees(js_repo) == []
+
+
+def test_the_base_tree_is_removed_when_the_check_breaks_off(js_repo: Repo, run_cli: RunCli) -> None:
+    js_repo.write("spec", "a file where the story has a folder\n")
+    js_repo.commit("Add a file named spec")
+    js_repo.git("push", "origin", "main")
+    js_repo.story_branch()
+    js_repo.git("rm", "--quiet", "spec")
+    js_repo.write(".gauntlet.json", json.dumps({"commands": {"scenarioTest": SCENARIO_TEST}}))
+    js_repo.write("src/cart.ts", CART)
+    js_repo.write(TEST_FILE, S1 + S2)
+    js_repo.commit("Apply the discount")
+    js_repo.write(".gauntlet/plan.md", PLAN)
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 2
+    assert f"{TEST_FILE} could not be copied into the tree of the base commit" in result.err
+    assert trees(js_repo) == []
+
+
+def test_copying_tests_never_writes_outside_the_base_tree_through_a_symlink(
+    js_repo: Repo, run_cli: RunCli, tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "victim.ts"
+    victim.write_text("untouched\n", encoding="utf-8")
+    (js_repo.root / "spec").mkdir()
+    (js_repo.root / "spec" / "discounts").symlink_to(outside)
+    js_repo.commit("Symlink discounts outside")
+    js_repo.git("push", "origin", "main")
+    js_repo.story_branch()
+    js_repo.git("rm", "--quiet", "spec/discounts")
+    js_repo.write(".gauntlet.json", json.dumps({"commands": {"scenarioTest": SCENARIO_TEST}}))
+    js_repo.write("src/cart.ts", CART)
+    js_repo.write(TEST_FILE, S1 + S2)
+    js_repo.commit("Replace symlink with test folder")
+    js_repo.write(".gauntlet/plan.md", PLAN)
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 2
+    assert f"{TEST_FILE} could not be copied into the tree of the base commit" in result.err
+    assert victim.read_text(encoding="utf-8") == "untouched\n"
+    assert not (outside / "cart.spec.ts").exists()
+    assert trees(js_repo) == []
+
+
+def test_the_base_run_happens_in_a_tree_of_the_base_commit_with_dependencies_linked(
+    js_repo: Repo, run_cli: RunCli, tmp_path: Path
+) -> None:
+    log = tmp_path / "runs.txt"
+    record = f"(pwd; git rev-parse HEAD; ls node_modules) >> {shlex.quote(str(log))}"
+    base = js_repo.head()
+    story(js_repo, S1 + S2, command=f"{record}; {SCENARIO_TEST}")
+    head = js_repo.head()
+
+    result = gate(run_cli, js_repo)
+    here, head_commit, _, there, base_commit, linked = log.read_text(encoding="utf-8").split()
+
+    assert result.code == 0
+    assert (here, head_commit) == (str(js_repo.root), head)
+    assert Path(there).parent == git_ops.trees_dir(js_repo.root)
+    assert (base_commit, linked) == (base, "left-pad")
+    assert not Path(there).exists()
+    assert (js_repo.root / js_repo.dep_file).is_file()
+
+
+def test_a_runner_that_finds_no_tests_below_a_git_folder_still_runs_on_the_base(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    like_jest = (
+        'case "$(pwd -P)/" in */.git/*) echo "No tests found, exiting with code 1"; exit 1;; esac; '
+        + SCENARIO_TEST
+    )
+    story(js_repo, S1 + S2, command=like_jest)
+
+    result = gate(run_cli, js_repo)
+
+    assert result.out == (
+        "PASS scenarios: 2 scenarios: 1 fail on the base and pass now, 1 pass on both\n"
+    )
+    assert result.code == 0
+
+
+def test_the_check_is_skipped_after_a_failed_command_check(js_repo: Repo, run_cli: RunCli) -> None:
+    js_repo.story_branch()
+    commands = {"test": "false", "scenarioTest": SCENARIO_TEST}
+    js_repo.write(".gauntlet.json", json.dumps({"commands": commands}))
+    js_repo.write(TEST_FILE, S1 + S2)
+    js_repo.commit("Add the tests")
+    js_repo.write(".gauntlet/plan.md", PLAN)
+
+    result = run_cli("gate", cwd=js_repo.root)
+
+    assert result.code == 1
+    assert result.out.splitlines()[-1] == "SKIP scenarios: earlier checks failed"
+    assert "failing 'test' check" in result.next_lines[0]
+
+
+def test_the_check_works_in_a_python_repository(python_repo: Repo, run_cli: RunCli) -> None:
+    pytest_cmd = (
+        f"PYTHONPATH=src {shlex.quote(sys.executable)} -m pytest -q -p no:cacheprovider "
+        "--junitxml={out} {tests}"
+    )
+    python_repo.story_branch()
+    python_repo.write(".gauntlet.json", json.dumps({"commands": {"scenarioTest": pytest_cmd}}))
+    python_repo.write(
+        "src/shop/cart.py",
+        "def total(prices: list[float], off: bool = False) -> float:\n"
+        "    return sum(prices) * (0.9 if off else 1.0)\n",
+    )
+    python_repo.write(
+        "tests/test_discount.py",
+        "from shop.cart import total\n\n\n"
+        "def test_s1_applies_the_discount() -> None:\n"
+        "    assert total([10], off=True) == 9.0\n\n\n"
+        "def test_S2_adds_the_prices() -> None:\n"
+        "    assert total([1, 2]) == 3\n\n\n"
+        "def test_s10_rounds_the_total() -> None:\n"
+        "    assert total([1, 2]) == 3\n",
+    )
+    python_repo.commit("Apply the discount")
+    python_repo.write(".gauntlet/plan.md", PLAN)
+
+    assert gate(run_cli, python_repo).out == (
+        "PASS scenarios: 2 scenarios: 1 fail on the base and pass now, 1 pass on both\n"
+    )
+
+
+def test_two_tests_with_one_name_and_different_results_on_the_base_prove_nothing(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    twice = S1 + "test S1 applies the discount | src/cart.ts | reduce\n" + S2
+    story(js_repo, twice)
+
+    assert gate(run_cli, js_repo).out == (
+        'FAIL scenarios: S1 must fail on the base, but "S1 applies the discount" has more than '
+        "one result on the base\n"
+    )
+    assert scenarios.NAME == "scenarios"

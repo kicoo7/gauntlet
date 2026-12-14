@@ -14,6 +14,9 @@ def test_a_missing_file_gives_every_default(repo: Repo) -> None:
         max_tasks_per_part=6,
         max_diff_lines=400,
         dep_dirs=("node_modules", ".venv"),
+        commands=config.Commands(lint=None, types=None, test=None, scenario_test=None),
+        source_exts=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"),
+        test_globs=("**/*.spec.*", "**/*.test.*", "**/test_*.py", "**/*_test.py"),
         extra={},
     )
 
@@ -47,6 +50,37 @@ def test_the_file_overrides_defaults_and_wins_over_origin_head(repo: Repo) -> No
     )
 
 
+def test_the_file_sets_the_commands_and_the_file_lists(repo: Repo) -> None:
+    repo.write(
+        ".gauntlet.json",
+        '{"commands": {"lint": "npx eslint {files}", "scenarioTest": "npx jest {tests}"},'
+        ' "sourceExts": [".vue", ".ts"], "testGlobs": ["e2e/**"]}',
+    )
+
+    loaded = config.load(repo.root)
+
+    assert loaded.commands == config.Commands(
+        lint="npx eslint {files}", scenario_test="npx jest {tests}"
+    )
+    assert (loaded.source_exts, loaded.test_globs) == ((".vue", ".ts"), ("e2e/**",))
+    assert loaded.extra == {}
+
+
+def test_an_empty_commands_object_configures_no_command(repo: Repo) -> None:
+    repo.write(".gauntlet.json", '{"commands": {}}')
+
+    assert config.load(repo.root).commands == config.Commands()
+
+
+def test_a_command_the_gate_does_not_run_is_refused(repo: Repo) -> None:
+    repo.write(".gauntlet.json", '{"commands": {"test": "npx jest", "scenarioTests": "npx jest"}}')
+
+    with pytest.raises(UsageError, match="'commands.scenarioTests' is not a command") as raised:
+        config.load(repo.root)
+
+    assert "lint, types, test, scenarioTest" in str(raised.value)
+
+
 def test_unknown_keys_are_kept(repo: Repo) -> None:
     repo.write(".gauntlet.json", '{"crapMax": 6, "riskGlobs": ["src/auth/**"], "bench": null}')
 
@@ -71,10 +105,24 @@ def test_unknown_keys_are_kept(repo: Repo) -> None:
         ("depDirs", '["/etc"]'),
         ("depDirs", '[".git/hooks"]'),
         ("depDirs", '[""]'),
+        ("commands", '"npx jest"'),
+        ("commands", '["npx jest"]'),
+        ("commands.lint", '{"commands": {"lint": 5}}'),
+        ("commands.types", '{"commands": {"types": null}}'),
+        ("commands.test", '{"commands": {"test": "  "}}'),
+        ("commands.scenarioTest", '{"commands": {"scenarioTest": ["npx", "jest"]}}'),
+        ("sourceExts", '".ts"'),
+        ("sourceExts", '["ts"]'),
+        ("sourceExts", '["."]'),
+        ("sourceExts", '[".ts", 3]'),
+        ("sourceExts", '["./src"]'),
+        ("testGlobs", '"**/*.test.*"'),
+        ("testGlobs", '[""]'),
+        ("testGlobs", "[null]"),
     ],
 )
 def test_a_wrong_value_fails_and_names_its_key(repo: Repo, key: str, value: str) -> None:
-    repo.write(".gauntlet.json", f'{{"{key}": {value}}}')
+    repo.write(".gauntlet.json", value if "." in key else f'{{"{key}": {value}}}')
 
     with pytest.raises(UsageError, match=f"'{key}' must be"):
         config.load(repo.root)

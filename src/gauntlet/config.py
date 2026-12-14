@@ -14,12 +14,25 @@ type Json = dict[str, Json] | list[Json] | str | int | float | bool | None
 
 
 @dataclass(frozen=True)
+class Commands:
+    """The shell command lines the gate runs. A command left out is None."""
+
+    lint: str | None = None
+    types: str | None = None
+    test: str | None = None
+    scenario_test: str | None = None
+
+
+@dataclass(frozen=True)
 class Config:
     default_branch: str = "main"
     crap_max: int = 6
     max_tasks_per_part: int = 6
     max_diff_lines: int = 400
     dep_dirs: tuple[str, ...] = ("node_modules", ".venv")
+    commands: Commands = Commands()
+    source_exts: tuple[str, ...] = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py")
+    test_globs: tuple[str, ...] = ("**/*.spec.*", "**/*.test.*", "**/test_*.py", "**/*_test.py")
     extra: Mapping[str, Json] = field(default_factory=dict[str, Json])
 
 
@@ -67,12 +80,54 @@ def _dep_dirs(key: str, value: Json) -> tuple[str, ...]:
     return tuple(str(PurePosixPath(cast(str, folder))) for folder in value)
 
 
+_COMMANDS = {"lint": "lint", "types": "types", "test": "test", "scenarioTest": "scenario_test"}
+
+
+def _command(key: str, value: Json) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise _invalid(key, "a shell command line", value)
+    return value
+
+
+def _commands(key: str, value: Json) -> Commands:
+    if not isinstance(value, dict):
+        raise _invalid(key, "an object of shell command lines", value)
+    unknown = sorted(set(value) - set(_COMMANDS))
+    if unknown:
+        raise UsageError(
+            f"{CONFIG_FILE}: '{key}.{unknown[0]}' is not a command the gate runs, it runs "
+            f"{', '.join(_COMMANDS)}",
+            FIX,
+        )
+    lines = {_COMMANDS[name]: _command(f"{key}.{name}", line) for name, line in value.items()}
+    return Commands(**lines)
+
+
+def _is_extension(item: Json) -> bool:
+    return isinstance(item, str) and len(item) > 1 and item.startswith(".") and "/" not in item
+
+
+def _source_exts(key: str, value: Json) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(_is_extension(item) for item in value):
+        raise _invalid(key, 'a list of file extensions like ".ts"', value)
+    return tuple(cast(str, item) for item in value)
+
+
+def _test_globs(key: str, value: Json) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+        raise _invalid(key, 'a list of glob patterns like "**/*.test.*"', value)
+    return tuple(cast(str, item) for item in value)
+
+
 _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "defaultBranch": ("default_branch", _branch),
     "crapMax": ("crap_max", _whole_number),
     "maxTasksPerPart": ("max_tasks_per_part", _whole_number),
     "maxDiffLines": ("max_diff_lines", _whole_number),
     "depDirs": ("dep_dirs", _dep_dirs),
+    "commands": ("commands", _commands),
+    "sourceExts": ("source_exts", _source_exts),
+    "testGlobs": ("test_globs", _test_globs),
 }
 
 

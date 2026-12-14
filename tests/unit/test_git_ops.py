@@ -1,3 +1,4 @@
+import hashlib
 import os
 from pathlib import Path
 
@@ -60,16 +61,53 @@ def test_exclude_local_paths_leaves_committed_gauntlet_files_visible(repo: Repo)
     assert repo.git("status", "--porcelain", "--untracked-files=all") == "?? .gauntlet/setup.md"
 
 
-def test_base_commit_takes_the_given_ref(repo: Repo) -> None:
+def test_base_commit_is_where_head_left_the_given_ref(repo: Repo) -> None:
     first = repo.head()
-    repo.story_branch()
-    repo.write("notes.txt", "one\n")
-    second = repo.commit("Add notes")
+    repo.git("switch", "--create", "release")
+    repo.write("notes.txt", "release\n")
+    release = repo.commit("Add release notes")
+    repo.git("switch", "--create", "feat/cart", first)
+    repo.write("cart.txt", "one\n")
+    second = repo.commit("Add the cart")
     repo.git("tag", "checkpoint")
+    repo.write("cart.txt", "two\n")
+    repo.commit("Change the cart")
 
     assert git_ops.base_commit(repo.root, "main") == first
+    assert git_ops.base_commit(repo.root, "main", "release") == first != release
     assert git_ops.base_commit(repo.root, "main", "checkpoint") == second
     assert git_ops.base_commit(repo.root, "main", second[:10]) == second
+
+
+def test_base_commit_refuses_a_ref_with_no_history_in_common(repo: Repo) -> None:
+    repo.git("switch", "--orphan", "elsewhere")
+    repo.write("other.txt", "other\n")
+    repo.commit("Start something else")
+    repo.git("switch", "main")
+
+    with pytest.raises(UsageError, match="no commit in common with 'elsewhere'") as raised:
+        git_ops.base_commit(repo.root, "main", "elsewhere")
+
+    assert "--base" in raised.value.next_step
+
+
+def test_uncommitted_lists_changed_staged_renamed_and_untracked_files(repo: Repo) -> None:
+    repo.write("old name.txt", "kept\n")
+    repo.commit("Add a file")
+    repo.git("mv", "old name.txt", "new name.txt")
+    repo.write(repo.source, "changed\n")
+    repo.write("staged.txt", "staged\n")
+    repo.git("add", "staged.txt")
+    repo.write("notes/untracked.txt", "untracked\n")
+    repo.write(f"{repo.dep_dir}/ignored.txt", "ignored\n")
+
+    assert sorted(git_ops.uncommitted(repo.root)) == sorted(
+        ["new name.txt", repo.source, "staged.txt", "notes/untracked.txt"]
+    )
+
+
+def test_uncommitted_is_empty_in_a_clean_checkout(repo: Repo) -> None:
+    assert git_ops.uncommitted(repo.root) == []
 
 
 @pytest.mark.parametrize("ref", ["no-such-branch", "--output=/tmp/x", "HEAD:README.md"])
@@ -297,6 +335,71 @@ def test_clear_deps_refuses_a_folder_that_is_not_a_throwaway_tree(repo: Repo) ->
     assert (repo.root / repo.dep_file).is_file()
 
 
+def test_trees_live_in_the_cache_folder_under_a_key_of_the_clone(
+    repo: Repo, isolated_cache: Path
+) -> None:
+    key = hashlib.sha256(os.fsencode(repo.root / ".git")).hexdigest()[:12]
+
+    trees = git_ops.trees_dir(repo.root)
+
+    assert trees == isolated_cache / "gauntlet" / "trees" / key
+    assert ".git" not in trees.parts
+    assert git_ops.trees_dir(repo.linked_worktree()) == trees
+    assert git_ops.tree_path(repo.root, "base") == trees / "base"
+
+
+def test_two_clones_keep_their_trees_apart(repo: Repo, tmp_path: Path) -> None:
+    other = tmp_path / "second"
+    run_git(tmp_path, "clone", "--quiet", str(repo.origin), str(other))
+
+    assert git_ops.trees_dir(other.resolve()) != git_ops.trees_dir(repo.root)
+    assert git_ops.trees_dir(other.resolve()).parent == git_ops.trees_dir(repo.root).parent
+
+
+@pytest.mark.parametrize("cache_home", [None, "", "relative/cache"])
+def test_trees_go_to_the_home_cache_without_a_usable_xdg_cache_home(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cache_home: str | None
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    if cache_home is None:
+        monkeypatch.delenv("XDG_CACHE_HOME")
+    else:
+        monkeypatch.setenv("XDG_CACHE_HOME", cache_home)
+
+    assert git_ops.trees_dir(repo.root).parent == home / ".cache" / "gauntlet" / "trees"
+
+
+def test_a_tree_is_created_outside_every_git_folder_and_removed_again(
+    repo: Repo, run_cli: RunCli
+) -> None:
+    created = run_cli("tree", "create", "--ref", "HEAD", "--name", "base", cwd=repo.root)
+    tree = Path(created.out.strip())
+
+    assert ".git" not in tree.parts
+    assert repo.root not in tree.parents
+    assert (tree / "README.md").is_file()
+    assert (tree / ".git").is_file()
+    assert run_cli("tree", "remove", "base", cwd=repo.root).code == 0
+    assert not tree.exists()
+    assert not (git_ops.common_dir(repo.root) / "gauntlet" / "trees").exists()
+
+
+def test_tree_create_says_what_to_set_when_the_cache_folder_cannot_be_made(
+    repo: Repo, run_cli: RunCli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("a file\n", encoding="utf-8")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(blocker))
+
+    result = run_cli("tree", "create", "--ref", "HEAD", cwd=repo.root)
+
+    assert result.code == 2
+    assert "the folder for throwaway trees could not be created" in result.err
+    assert "XDG_CACHE_HOME" in result.next_lines[0]
+
+
 def test_tree_create_without_a_name_makes_a_new_tree_each_time(repo: Repo, run_cli: RunCli) -> None:
     repo.story_branch()
 
@@ -317,7 +420,8 @@ def test_tree_create_works_from_a_linked_worktree(repo: Repo, run_cli: RunCli) -
     tree = Path(result.out.strip())
 
     assert result.code == 0
-    assert tree == repo.root / ".git" / "gauntlet" / "trees" / "from-linked"
+    assert tree == git_ops.trees_dir(repo.root) / "from-linked"
+    assert ".git" not in tree.parts
     assert (tree / repo.dep_dir).resolve() == linked / repo.dep_dir
     assert run_cli("tree", "remove", "from-linked", cwd=repo.root).code == 0
     assert (linked / repo.dep_dir).is_dir()
@@ -384,6 +488,21 @@ def test_tree_remove_deletes_a_leftover_folder_git_has_no_record_of(
     assert result.code == 0
     assert not leftover.exists()
     assert (repo.root / repo.dep_file).is_file()
+
+
+def test_tree_remove_of_a_leftover_folder_never_asks_a_repository_around_the_cache(
+    repo: Repo, run_cli: RunCli, isolated_cache: Path
+) -> None:
+    run_git(isolated_cache, "init", "--quiet")
+    leftover = git_ops.trees_dir(repo.root) / "half"
+    (leftover / repo.dep_dir).mkdir(parents=True)
+    (leftover / repo.dep_dir / "kept.txt").write_text("tracked around\n", encoding="utf-8")
+    run_git(isolated_cache, "add", "--all")
+
+    result = run_cli("tree", "remove", "half", cwd=repo.root)
+
+    assert result.code == 0
+    assert not leftover.exists()
 
 
 def test_tree_create_does_not_run_the_repositorys_checkout_hook(

@@ -51,14 +51,27 @@ def test_gate_names_the_configured_default_branch(repo: Repo, run_cli: RunCli) -
     assert "default branch 'trunk'" in result.err
 
 
-def test_gate_on_a_story_branch_says_it_is_not_built_yet(repo: Repo, run_cli: RunCli) -> None:
+def test_gate_on_a_story_branch_runs_the_checks(repo: Repo, run_cli: RunCli) -> None:
     repo.story_branch()
 
     result = run_cli("gate", cwd=repo.root)
 
-    assert result.code == 2
-    assert "'gate' is not built yet" in result.err
+    assert result.code == 0
+    assert result.out.startswith("PASS clean-tree: ")
     assert "story branch" not in result.err
+
+
+def test_tree_create_takes_exactly_the_given_ref_not_where_head_left_it(
+    repo: Repo, run_cli: RunCli
+) -> None:
+    fork = repo.head()
+    repo.write("README.md", "# Shop\n\nMain moved on.\n")
+    moved = repo.commit("Reword the README")
+    repo.git("switch", "--create", "feat/cart", fork)
+
+    created = run_cli("tree", "create", "--ref", "main", "--name", "main", cwd=repo.root)
+
+    assert run_git(Path(created.out.strip()), "rev-parse", "HEAD") == moved != fork
 
 
 def test_tree_create_checks_out_origin_main_with_linked_dependencies_and_remove_cleans_up(
@@ -74,7 +87,8 @@ def test_tree_create_checks_out_origin_main_with_linked_dependencies_and_remove_
     link = tree / repo.dep_dir
 
     assert created.code == 0
-    assert tree == git_ops.common_dir(repo.root) / "gauntlet" / "trees" / "base"
+    assert tree == git_ops.trees_dir(repo.root) / "base"
+    assert ".git" not in tree.parts
     assert run_git(tree, "rev-parse", "HEAD") == origin_main
     assert run_git(tree, "branch", "--show-current") == ""
     assert link.is_symlink()
