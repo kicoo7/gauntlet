@@ -1,0 +1,117 @@
+import json
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import Any, cast
+
+from gauntlet import git_ops
+from gauntlet.errors import UsageError
+
+CONFIG_FILE = ".gauntlet.json"
+FIX = f"correct {CONFIG_FILE} in the repository root, then run the same command again"
+
+type Json = dict[str, Json] | list[Json] | str | int | float | bool | None
+
+
+@dataclass(frozen=True)
+class Config:
+    default_branch: str = "main"
+    crap_max: int = 6
+    max_tasks_per_part: int = 6
+    max_diff_lines: int = 400
+    dep_dirs: tuple[str, ...] = ("node_modules", ".venv")
+    extra: Mapping[str, Json] = field(default_factory=dict[str, Json])
+
+
+def repo_root(start: Path | None = None) -> Path:
+    """The top folder of the checkout that holds `start` (the current folder by default). In a
+    linked worktree that is the worktree's own folder."""
+    here = start or Path.cwd()
+    out = git_ops.try_git("rev-parse", "--show-toplevel", cwd=here)
+    if not out:
+        raise UsageError(
+            f"{here} is not inside a git checkout",
+            "cd into the repository's checkout, then run the same command again",
+        )
+    return Path(out.rstrip("\n"))
+
+
+def _invalid(key: str, expected: str, value: object) -> UsageError:
+    shown = json.dumps(value)
+    return UsageError(f"{CONFIG_FILE}: '{key}' must be {expected}, not {shown}", FIX)
+
+
+def _whole_number(key: str, value: Json) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise _invalid(key, "a whole number of 1 or more", value)
+    return value
+
+
+def _branch(key: str, value: Json) -> str:
+    if not isinstance(value, str) or not value.strip() or value.startswith("-"):
+        raise _invalid(key, "a branch name", value)
+    return value
+
+
+def _inside_checkout(folder: Json) -> bool:
+    if not isinstance(folder, str):
+        return False
+    path = PurePosixPath(folder)
+    escapes = path.is_absolute() or ".." in path.parts
+    return bool(path.parts) and not escapes and path.parts[0] != ".git"
+
+
+def _dep_dirs(key: str, value: Json) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(_inside_checkout(folder) for folder in value):
+        raise _invalid(key, "a list of folder paths inside the checkout", value)
+    return tuple(str(PurePosixPath(cast(str, folder))) for folder in value)
+
+
+_FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
+    "defaultBranch": ("default_branch", _branch),
+    "crapMax": ("crap_max", _whole_number),
+    "maxTasksPerPart": ("max_tasks_per_part", _whole_number),
+    "maxDiffLines": ("max_diff_lines", _whole_number),
+    "depDirs": ("dep_dirs", _dep_dirs),
+}
+
+
+def _model_keys(value: Json, trail: str = "") -> Iterator[str]:
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            here = f"{trail}.{key}" if trail else key
+            if key in ("model", "models"):
+                yield here
+            yield from _model_keys(inner, here)
+    elif isinstance(value, list):
+        for index, inner in enumerate(value):
+            yield from _model_keys(inner, f"{trail}[{index}]")
+
+
+def _read(path: Path) -> dict[str, Json]:
+    try:
+        raw = cast(Json, json.loads(path.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        raise UsageError(f"{CONFIG_FILE} cannot be read as JSON: {error}", FIX) from error
+    if not isinstance(raw, dict):
+        raise UsageError(f"{CONFIG_FILE} must hold one JSON object", FIX)
+    return raw
+
+
+def load(root: Path) -> Config:
+    """The settings in the checkout's `.gauntlet.json`, with a default for every key the file
+    leaves out. Keys this version does not know are kept in `extra`."""
+    raw = _read(root / CONFIG_FILE)
+    pinned = next(_model_keys(raw), None)
+    if pinned:
+        raise UsageError(
+            f"{CONFIG_FILE}: '{pinned}' is not allowed, a repository never pins a model",
+            f"delete '{pinned}' from {CONFIG_FILE}, then run the same command again",
+        )
+    known = {name: check(key, raw[key]) for key, (name, check) in _FIELDS.items() if key in raw}
+    if "default_branch" not in known:
+        known["default_branch"] = git_ops.origin_default_branch(root) or "main"
+    extra = {key: value for key, value in raw.items() if key not in _FIELDS}
+    return Config(**known, extra=extra)

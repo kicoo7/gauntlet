@@ -1,0 +1,9 @@
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "C901"]
+
+[lint.mccabe]
+max-complexity = 6
