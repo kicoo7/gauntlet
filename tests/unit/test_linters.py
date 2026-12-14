@@ -454,26 +454,36 @@ def test_the_configuration_file_of_a_tool_is_not_measured_itself(
 def test_a_nested_config_with_a_hit_is_not_rewound_while_measuring_ordinary_files(
     js_repo: Repo, run_cli: RunCli, runs: Path
 ) -> None:
-    publish(js_repo, {"src/log.ts": PADDING + LOGS})
+    publish(
+        js_repo,
+        {"packages/app/eslint.config.mjs": "debugger;\n", "src/log.ts": PADDING + LOGS},
+    )
     story(
         js_repo,
         {"eslint": fake("eslint")},
         {
-            "packages/app/eslint.config.mjs": "debugger;\n",
+            "packages/app/eslint.config.mjs": "// edited\ndebugger;\n",
             "src/log.ts": PADDING + LOGS + "export {};\n",
         },
     )
 
-    result = rules(run_cli, js_repo)
+    kept = rules(run_cli, js_repo)
 
-    assert result.code == 1
+    assert (kept.code, kept.out) == (0, "PASS rules: 2 files, 4 existing hits kept, 0 new\n")
     assert [arguments for _, arguments in recorded(runs)] == [
         ["eslint", "packages/app/eslint.config.mjs", "src/log.ts"],
         ["eslint", "src/log.ts"],
+        ["eslint", "packages/app/eslint.config.mjs"],
     ]
+
+    js_repo.write("packages/app/eslint.config.mjs", "// edited\ndebugger;\ndebugger;\n")
+    js_repo.commit("Add another hit in the nested config")
+    grown = rules(run_cli, js_repo)
+
+    assert grown.code == 1
     assert (
-        "packages/app/eslint.config.mjs: 1 hit of no-debugger (eslint), 0 on the base commit"
-        in (result.out)
+        "packages/app/eslint.config.mjs: 2 hits of no-debugger (eslint), 1 on the base commit"
+        in grown.out
     )
 
 
