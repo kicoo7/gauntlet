@@ -1160,7 +1160,7 @@ def test_m6_python_alias_importorskip_skiptest_dunder_test_and_module_if() -> No
     )
     assert flags("test_imp.py", imp_src) == {"test_b": (False, False)}
     assert ast_engine.conditional_skips("test_imp.py", imp_src) == [
-        "mod = pytest.importorskip('missing')"
+        '<file>: importorskip("missing")'
     ]
     assert flags(
         "test_ut.py",

@@ -448,11 +448,18 @@ def _is_husky_internal(root: Path, rel: str) -> bool:
     )
 
 
+def _has_pyvenv_under(root: Path, parts: tuple[str, ...], start: int) -> bool:
+    for end in range(start + 1, len(parts)):
+        if (root.joinpath(*parts[:end]) / "pyvenv.cfg").is_file():
+            return True
+    return False
+
+
 def _is_real_dep_folder(root: Path, parts: tuple[str, ...], idx: int) -> bool:
     part, name = parts[idx], parts[-1]
     folder = root.joinpath(*parts[: idx + 1])
-    if part in ("venv", ".venv"):
-        return (folder / "pyvenv.cfg").is_file()
+    if part in ("venv", ".venv", ".tox", ".nox"):
+        return _has_pyvenv_under(root, parts, idx)
     if part == "node_modules":
         return name != "conftest.py" and (idx == 0 or (folder.parent / "package.json").is_file())
     return name != "conftest.py"

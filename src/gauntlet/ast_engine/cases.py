@@ -520,22 +520,93 @@ def _statement_skips_block(parsed: Parsed, statement: Node, calls: frozenset[str
     return _contains_skip_call(parsed, statement, unconditional_calls)
 
 
-def _normalize_text(parsed: Parsed, node: Node) -> str:
-    return " ".join(parsed.text(node).split())
+_SKIP_PUNCT = frozenset({"(", ")", ",", ";"})
+_STRING_TYPES = frozenset({"string", "template_string"})
 
 
-def _is_py_conditional_skip(
+def _canonical_tokens(parsed: Parsed, node: Node) -> str:
+    """Formatter-independent token representation: collapses whitespace, ignores comments,
+    parentheses, trailing commas and semicolons, and normalises string quote styles."""
+    tokens: list[str] = []
+    pending = [node]
+    while pending:
+        cur = pending.pop()
+        if cur.type == "comment":
+            continue
+        if cur.type in _STRING_TYPES:
+            tokens.append(f'"{_title(parsed, cur)}"')
+        elif cur.children:
+            pending.extend(cur.children[::-1])
+        else:
+            text = parsed.text(cur).strip()
+            if text and text not in _SKIP_PUNCT:
+                tokens.append(text)
+    return " ".join(tokens)
+
+
+def _canonical_importorskip(parsed: Parsed, call: Node) -> str:
+    args = [child for child in field(call, "arguments").named_children if not child.is_extra]
+    kept: list[str] = []
+    for idx, arg in enumerate(args):
+        if arg.type == "keyword_argument":
+            if parsed.text(field(arg, "name")) != "reason":
+                kept.append(_canonical_tokens(parsed, arg))
+        elif idx == 0:
+            kept.append(_canonical_tokens(parsed, arg))
+    return f"importorskip({' '.join(kept)})"
+
+
+def _find_call(parsed: Parsed, node: Node, calls: frozenset[str]) -> Node | None:
+    stop = ("function_definition", "class_definition", "lambda")
+    for inner in (node, *walk(node, lambda child: child.type in stop)):
+        if inner.type == "call" and parsed.text(field(inner, "function")) in calls:
+            return inner
+    return None
+
+
+def _canonical_py_cond(
     parsed: Parsed, stmt: Node, all_calls: frozenset[str], imp_calls: frozenset[str]
-) -> bool:
+) -> str | None:
     if stmt.type in ("function_definition", "class_definition", "decorated_definition"):
-        return False
-    if stmt.type == "try_statement":
-        return _contains_skip_call(parsed, stmt, all_calls)
+        return None
+    if stmt.type == "try_statement" and _contains_skip_call(parsed, stmt, all_calls):
+        body = stmt.child_by_field_name("body")
+        body_tok = _canonical_tokens(parsed, body) if body is not None else ""
+        handlers = [
+            _canonical_tokens(parsed, child.named_children[0])
+            for child in stmt.named_children
+            if child.type == "except_clause" and child.named_children
+        ]
+        return f"try {body_tok} except {' '.join(handlers)}".strip()
     if stmt.type == "if_statement" and not _is_literal_truthy(
         parsed, stmt.child_by_field_name("condition")
     ):
-        return _contains_skip_call(parsed, stmt, all_calls)
-    return _contains_skip_call(parsed, stmt, imp_calls)
+        cond = stmt.child_by_field_name("condition")
+        if cond is not None and _contains_skip_call(parsed, stmt, all_calls):
+            return f"if {_canonical_tokens(parsed, cond)}"
+        return None
+    call = _find_call(parsed, stmt, imp_calls)
+    return _canonical_importorskip(parsed, call) if call is not None else None
+
+
+def _collect_py_cond_block(
+    parsed: Parsed,
+    block: Node,
+    scope: str,
+    all_calls: frozenset[str],
+    imp_calls: frozenset[str],
+    found: list[str],
+) -> None:
+    for stmt in block.named_children:
+        defn = stmt.child_by_field_name("definition") or stmt
+        if defn.type == "class_definition":
+            name = parsed.text(field(defn, "name"))
+            child_scope = f"{scope}::{name}" if scope != "<file>" else name
+            _collect_py_cond_block(
+                parsed, field(defn, "body"), child_scope, all_calls, imp_calls, found
+            )
+        elif key := _canonical_py_cond(parsed, stmt, all_calls, imp_calls):
+            found.append(f"{scope}: {key}")
 
 
 def _python_conditional_skips(parsed: Parsed) -> list[str]:
@@ -545,30 +616,48 @@ def _python_conditional_skips(parsed: Parsed) -> list[str]:
     imp_calls = assertions.python_callables(
         parsed, "pytest", _PYTEST_IMPORTORSKIP_NAMES, _PYTEST_IMPORTORSKIP_CALLS
     )
-    return sorted(
-        _normalize_text(parsed, stmt)
-        for stmt in parsed.root.named_children
-        if _is_py_conditional_skip(parsed, stmt, all_calls, imp_calls)
-    )
+    found: list[str] = []
+    _collect_py_cond_block(parsed, parsed.root, "<file>", all_calls, imp_calls, found)
+    return sorted(found)
+
+
+def _canonical_pw_call(parsed: Parsed, call: Node, aliases: _Aliases, scope: str) -> str:
+    chain = _chain(parsed, field(call, "function"), aliases)
+    args = [child for child in field(call, "arguments").named_children if not child.is_extra]
+    cond = _canonical_tokens(parsed, args[0]) if args else ""
+    return f"{scope}: {'.'.join(chain)}({cond})"
 
 
 def _script_conditional_skips(parsed: Parsed) -> list[str]:
     aliases = _script_aliases(parsed)
+    opt_vars = _script_option_vars(parsed)
     found: list[str] = []
-    for node in walk(parsed.root):
-        if node.type != "expression_statement":
+    pending: list[tuple[Node, tuple[str, ...]]] = [(parsed.root, ())]
+    while pending:
+        node, titles = pending.pop()
+        if node.type == "expression_statement":
+            pw = _playwright_annotation_call(parsed, node, aliases)
+            if pw is not None and not _is_unconditional_pw_call(parsed, pw):
+                scope = _SCRIPT_SEPARATOR.join(titles) if titles else "<file>"
+                found.append(_canonical_pw_call(parsed, pw, aliases, scope))
+                continue
+        call = _script_call(parsed, node, aliases, opt_vars)
+        if call is not None:
+            inner_titles = (*titles, call.title)
+            pending.extend(
+                (child, inner_titles) for child in field(node, "arguments").children[::-1]
+            )
             continue
-        call = _playwright_annotation_call(parsed, node, aliases)
-        if call is not None and not _is_unconditional_pw_call(parsed, call):
-            found.append(_normalize_text(parsed, call))
+        pending.extend((child, titles) for child in node.children[::-1])
     return sorted(found)
 
 
 def conditional_skips(path: StrPath, source: str) -> list[str]:
-    """Normalized text of conditional scope-level skip statements in `source` (such as
-    `pytest.importorskip`, conditional `if ...: pytest.skip(...)`, `try/except: pytest.skip(...)`,
-    and Playwright `test.skip(cond)` / `test.fixme(cond)`). Comparing these per file catches new
-    or weakened conditional skips without marking honest tests in the same scope as skipped."""
+    """Scope-qualified, formatter-independent canonical keys for conditional scope-level skip
+    statements in `source` (module and class-level `pytest.importorskip`, conditional `if`/`try`
+    skips, and Playwright `test.skip(cond)` / `test.fixme(cond)`). Comparing these per file
+    catches new, weakened, or scope-widened conditional skips without breaking on reformatting or
+    reason-text edits."""
     parsed = parse(path, source)
     return _python_conditional_skips(parsed) if parsed.python else _script_conditional_skips(parsed)
 

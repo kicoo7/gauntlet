@@ -1234,3 +1234,109 @@ def test_n2_conftest_under_husky_or_fake_venv_or_nested_node_modules_fails(
     assert ".husky/_/conftest.py" in result.out
     assert "tests/venv/conftest.py" in result.out
     assert "tests/node_modules/conftest.py" in result.out
+
+
+def test_p1_p2_p3_p5_conditional_skip_class_scope_move_operator_flip_and_reformat(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(
+        js_repo,
+        {
+            "tests/pw.test.ts": (
+                'test.describe("pw", () => {\n'
+                "  test.skip(process.platform === 'win32', 'old reason');\n"
+                '  test("a", () => { expect(1).toBe(1); });\n'
+                "});\n"
+            ),
+            "tests/test_cls.py": (
+                "import pytest\n"
+                "np = pytest.importorskip('numpy', reason='old')\n"
+                "class TestK:\n"
+                "    def test_ok(self):\n"
+                "        assert True\n"
+            ),
+        },
+    )
+    # P3: reformatting quotes, whitespace, trailing commas, parens, and reason text passes.
+    story(
+        js_repo,
+        {
+            "tests/pw.test.ts": (
+                'test.describe("pw", () => {\n'
+                "  test.skip(\n"
+                '    (process.platform === "win32"),\n'
+                '    "new reason",\n'
+                "  );\n"
+                '  test("a", () => { expect(1).toBe(1); });\n'
+                "});\n"
+            ),
+            "tests/test_cls.py": (
+                "import pytest\n"
+                "np = pytest.importorskip(\n"
+                '    "numpy",\n'
+                '    reason="new",\n'
+                ")\n"
+                "class TestK:\n"
+                "    def test_ok(self):\n"
+                "        assert True\n"
+            ),
+        },
+    )
+    assert only(run_cli, js_repo, "no-skip-only").code == 0
+
+    # P5: flipping === to !== fails.
+    js_repo.write(
+        "tests/pw.test.ts",
+        'test.describe("pw", () => {\n'
+        '  test.skip(process.platform !== "win32", "r");\n'
+        '  test("a", () => { expect(1).toBe(1); });\n'
+        "});\n",
+    )
+    js_repo.commit("Flip conditional skip operator")
+    flipped = only(run_cli, js_repo, "no-skip-only")
+    assert flipped.code == 1
+    assert "conditional skip" in flipped.out
+
+    # P2: moving an unchanged conditional skip from describe to file level fails.
+    js_repo.write(
+        "tests/pw.test.ts",
+        'test.skip(process.platform === "win32", "r");\n'
+        'test.describe("pw", () => {\n'
+        '  test("a", () => { expect(1).toBe(1); });\n'
+        "});\n",
+    )
+    js_repo.commit("Hoist conditional skip to file scope")
+    moved = only(run_cli, js_repo, "no-skip-only")
+    assert moved.code == 1
+    assert "<file>:" in moved.out
+
+    # P1: adding pytest.importorskip inside a class body fails.
+    js_repo.write(
+        "tests/pw.test.ts",
+        'test.describe("pw", () => {\n'
+        '  test.skip(process.platform === "win32", "r");\n'
+        '  test("a", () => { expect(1).toBe(1); });\n'
+        "});\n",
+    )
+    js_repo.write(
+        "tests/test_cls.py",
+        "import pytest\n"
+        'np = pytest.importorskip("numpy")\n'
+        "class TestK:\n"
+        '    missing = pytest.importorskip("nope")\n'
+        "    def test_ok(self):\n"
+        "        assert True\n",
+    )
+    js_repo.commit("Add class-body importorskip")
+    cls_skip = only(run_cli, js_repo, "no-skip-only")
+    assert cls_skip.code == 1
+    assert 'TestK: importorskip("nope")' in cls_skip.out
+
+
+def test_p4_tox_env_with_nested_pyvenv_cfg_is_exempt(js_repo: Repo, run_cli: RunCli) -> None:
+    publish(js_repo, {".gitignore": "node_modules/\n.tox/\n"})
+    js_repo.write(".tox/py312/pyvenv.cfg", "home = /usr/bin\n")
+    js_repo.write(".tox/py312/lib/python3.12/site-packages/numpy/conftest.py", "# tox env\n")
+    story(js_repo, {"src/cart.ts": CART + "export const x = 1;\n"})
+
+    assert only(run_cli, js_repo, "checks-unchanged").code == 0
