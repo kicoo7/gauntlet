@@ -2,6 +2,7 @@ import os
 import re
 import shlex
 import subprocess
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal, NamedTuple
@@ -63,17 +64,23 @@ def glob_pattern(glob: str) -> re.Pattern[str]:
     return re.compile("".join(parts))
 
 
+def matches_any(globs: Sequence[str]) -> Callable[[str], bool]:
+    """A test that tells whether a whole path matches one of the globs."""
+    patterns = [glob_pattern(glob) for glob in globs]
+    return lambda path: any(pattern.fullmatch(path) for pattern in patterns)
+
+
 def context(root: Path, settings: Config, base: str, scratch: Path) -> Context:
     present, _ = git_ops.changed_files(root, base)
     here = [name for name in present if (root / name).is_file()]
-    globs = [glob_pattern(glob) for glob in settings.test_globs]
+    is_test = matches_any(settings.test_globs)
     return Context(
         root=root,
         settings=settings,
         base=base,
         changed=tuple(here),
         files=tuple(name for name in here if PurePosixPath(name).suffix in settings.source_exts),
-        tests=tuple(name for name in here if any(glob.fullmatch(name) for glob in globs)),
+        tests=tuple(name for name in here if is_test(name)),
         scratch=scratch,
     )
 

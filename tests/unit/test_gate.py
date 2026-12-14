@@ -21,6 +21,10 @@ ANTI_CHEAT = [
     "PASS test-count: 1 test, 1 on the base commit",
     "PASS assertions-kept: no test file has fewer assertions than on the base commit",
 ]
+PLAN_CHECKS = [
+    f"SKIP {name}: no .gauntlet/plan.md"
+    for name in ("plan", "plan-unchanged", "plan-drift", "part-size", "scenario-tests-locked")
+]
 
 
 def configure(repo: Repo, **commands: str) -> None:
@@ -64,6 +68,7 @@ def test_a_story_branch_with_nothing_configured_passes_with_skips(
     assert check_lines(result) == [
         CLEAN,
         *ANTI_CHEAT,
+        *PLAN_CHECKS,
         "SKIP lint: no command configured",
         NO_LINTER,
         "SKIP types: no command configured",
@@ -82,6 +87,7 @@ def test_every_command_that_exits_with_0_passes(repo: Repo, run_cli: RunCli) -> 
     assert check_lines(result) == [
         CLEAN,
         *ANTI_CHEAT,
+        *PLAN_CHECKS,
         "PASS lint: true",
         NO_LINTER,
         "PASS types: exit 0",
@@ -101,6 +107,7 @@ def test_a_failing_command_fails_the_gate_and_later_checks_still_run(
     assert check_lines(result) == [
         CLEAN,
         *ANTI_CHEAT,
+        *PLAN_CHECKS,
         "FAIL lint: exit code 3: echo 'cart.ts: unused variable'; exit 3",
         "cart.ts: unused variable",
         NO_LINTER,
@@ -319,7 +326,8 @@ def test_only_refuses_an_unknown_check(js_repo: Repo, run_cli: RunCli) -> None:
     assert result.code == 2
     assert (
         "clean-tree, secrets, no-skip-only, no-suppressions, checks-unchanged, protected-files, "
-        "test-count, assertions-kept, lint, rules, types, test, scenarios"
+        "test-count, assertions-kept, plan, plan-unchanged, plan-drift, part-size, "
+        "scenario-tests-locked, lint, rules, types, test, scenarios, review-quotes"
     ) in result.err.replace("'", "")
     assert result.out == ""
 
@@ -336,6 +344,7 @@ def test_json_prints_one_object_and_keeps_the_next_line_on_stderr(
         "ok": False,
         "base": fork,
         "baseline": {"sha": fork, "cached": False},
+        "tier": {"level": 1, "files": []},
         "checks": [
             {
                 "name": "clean-tree",
@@ -343,6 +352,7 @@ def test_json_prints_one_object_and_keeps_the_next_line_on_stderr(
                 "detail": "nothing uncommitted or untracked",
             },
             *as_json(ANTI_CHEAT),
+            *as_json(PLAN_CHECKS),
             {"name": "lint", "status": "pass", "detail": "true"},
             {"name": "rules", "status": "skip", "detail": "no linter configured"},
             {

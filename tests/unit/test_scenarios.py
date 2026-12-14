@@ -7,6 +7,7 @@ import pytest
 
 from gauntlet import git_ops, scenarios
 from tests.conftest import Repo, Result, RunCli, check_lines, trees
+from tests.stories import plan_text
 
 RUNNER = Path(__file__).parents[1] / "fake_runner.py"
 SCENARIO_TEST = f"{shlex.quote(sys.executable)} {shlex.quote(str(RUNNER))} {{out}} {{tests}}"
@@ -30,6 +31,14 @@ S1 = "test S1 applies the discount | src/cart.ts | discount\n"
 S2 = "test S2 adds the prices | src/cart.ts | reduce\n"
 TEST_FILE = "spec/discounts/cart.spec.ts"
 MODULE = "src/discount.ts"
+SCENARIOS = (
+    "  Scenario: S1 — applies the discount\n"
+    "    Then the total is lower\n\n"
+    "  @passes-on-base\n"
+    "  Scenario: S2 — adds the prices\n"
+    "    Then the total is the sum\n"
+)
+WHOLE_PLAN = plan_text(SCENARIOS, [TEST_FILE], ["src/cart.ts", MODULE])
 
 
 def story(
@@ -75,7 +84,7 @@ def test_scenarios_that_fail_on_the_base_or_are_tagged_as_passing_there_are_prov
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     configured_on_the_base(js_repo, scenarioTest=SCENARIO_TEST)
-    story(js_repo, as_comments(S1 + S2))
+    story(js_repo, as_comments(S1 + S2), plan=WHOLE_PLAN)
 
     result = run_cli("gate", cwd=js_repo.root)
 
@@ -429,7 +438,7 @@ def test_the_check_is_skipped_after_a_failed_command_check(js_repo: Repo, run_cl
     js_repo.story_branch()
     js_repo.write(TEST_FILE, as_comments(S1 + S2))
     js_repo.commit("Add the tests")
-    js_repo.write(".gauntlet/plan.md", PLAN)
+    js_repo.write(".gauntlet/plan.md", WHOLE_PLAN)
 
     result = run_cli("gate", cwd=js_repo.root)
 
@@ -482,3 +491,71 @@ def test_two_tests_with_one_name_and_different_results_on_the_base_prove_nothing
         "one result on the base\n"
     )
     assert scenarios.NAME == "scenarios"
+
+
+def two_parts(first: str = " · [S1]", second: str = " · [S2]") -> str:
+    """A plan of two parts with one scenario each, with these ends of the part headers."""
+    task = (
+        "<details>\n<summary><strong>TASK-0{0}</strong> · [S{0}] · Write the test</summary>\n\n"
+        "- **Change:** `spec/part{0}.spec.ts`\n\n</details>\n\n"
+    )
+    return (
+        "# Plan: Discounts\n\n- **Branch:** `feat/cart` · **Base:** `origin/main`\n\n"
+        "## 1. Problem & Goal\nA cart has no discount.\n\n"
+        "## 2. Gherkin Scenarios\n```gherkin\nScenario: S1 — applies the discount\n\n"
+        "Scenario: S2 — refuses an unknown code\n```\n\n"
+        f"## 3. Tasks\n\n### Part 1 of 2 · Discounts{first}\n\n{task.format(1)}"
+        f"### Part 2 of 2 · Codes{second}\n\n{task.format(2)}"
+    )
+
+
+def test_a_named_part_proves_only_the_scenarios_of_that_part(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo, as_comments(S1), plan=two_parts())
+
+    whole = gate(run_cli, js_repo)
+    first = run_cli("gate", "--only", "scenarios", "--part", "1", cwd=js_repo.root)
+    second = run_cli("gate", "--only", "scenarios", "--part", "2", cwd=js_repo.root)
+
+    assert (whole.code, whole.out) == (1, "FAIL scenarios: S2 has no test\n")
+    assert (first.code, first.out) == (
+        0,
+        "PASS scenarios: 1 scenarios: 1 fail on the base and pass now, 0 pass on both\n",
+    )
+    assert (second.code, second.out) == (1, "FAIL scenarios: S2 has no test\n")
+
+
+def test_a_part_header_without_ids_stands_for_the_scenarios_of_its_tasks(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo, as_comments(S1), plan=two_parts(first=""))
+
+    first = run_cli("gate", "--only", "scenarios", "--part", "1", cwd=js_repo.root)
+
+    assert first.out == (
+        "PASS scenarios: 1 scenarios: 1 fail on the base and pass now, 0 pass on both\n"
+    )
+
+
+def test_a_named_part_whose_header_names_no_scenario_of_the_plan_fails(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo, as_comments(S1), plan=two_parts(second=" · [S9]"))
+
+    second = run_cli("gate", "--only", "scenarios", "--part", "2", cwd=js_repo.root)
+
+    assert (second.code, second.out) == (
+        1,
+        "FAIL scenarios: part 2 names no scenario of the plan\n",
+    )
+
+
+def test_a_problem_with_the_ids_of_the_scenarios_fails_whatever_part_is_named(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo, as_comments(S1), plan=two_parts().replace("Scenario: S2", "Scenario: S1"))
+
+    first = run_cli("gate", "--only", "scenarios", "--part", "1", cwd=js_repo.root)
+
+    assert first.out == "FAIL scenarios: S1 names more than one scenario\n"

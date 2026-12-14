@@ -38,6 +38,8 @@ class Config:
     test_globs: tuple[str, ...] = ("**/*.spec.*", "**/*.test.*", "**/test_*.py", "**/*_test.py")
     linters: Mapping[str, str | None] = field(default_factory=dict[str, str | None])
     protected_local_globs: tuple[str, ...] = (".env*",)
+    risk_globs: tuple[str, ...] = ()
+    low_risk_globs: tuple[str, ...] = ("**/*.md", "docs/**")
     extra: Mapping[str, Json] = field(default_factory=dict[str, Json])
 
 
@@ -140,6 +142,14 @@ def _protected_local_globs(key: str, value: Json) -> tuple[str, ...]:
     return _globs(key, value, ".env*")
 
 
+def _risk_globs(key: str, value: Json) -> tuple[str, ...]:
+    return _globs(key, value, "db/migrations/**")
+
+
+def _low_risk_globs(key: str, value: Json) -> tuple[str, ...]:
+    return _globs(key, value, "docs/**")
+
+
 def _linter(key: str, value: Json) -> str | None:
     if value is True:
         return None
@@ -174,6 +184,8 @@ _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "testGlobs": ("test_globs", _test_globs),
     "linters": ("linters", _linters),
     "protectedLocalGlobs": ("protected_local_globs", _protected_local_globs),
+    "riskGlobs": ("risk_globs", _risk_globs),
+    "lowRiskGlobs": ("low_risk_globs", _low_risk_globs),
 }
 
 

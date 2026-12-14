@@ -283,6 +283,94 @@ def test_renamed_pairs_a_removed_file_with_its_untracked_new_name(repo: Repo) ->
     assert "lib/basket.txt" not in repo.git("ls-files")
 
 
+def test_line_counts_adds_the_added_and_the_removed_lines_of_each_changed_file(repo: Repo) -> None:
+    repo.write("old.txt", "one\ntwo\nthree\n")
+    repo.write("long name.txt", "a\nb\nc\nd\ne\nf\ng\nh\n")
+    repo.write("logo.png", "\0one\n")
+    base = repo.commit("Add files")
+    repo.story_branch()
+    repo.write("README.md", README.replace("A small shop.", "A shop.\nIt is small.\n"))
+    repo.write("logo.png", "\0two\n\0three\n")
+    repo.git("rm", "--quiet", "old.txt")
+    (repo.root / "docs").mkdir()
+    repo.git("mv", "long name.txt", "docs/new name.txt")
+    repo.write("docs/new name.txt", "a\nb\nc\nd\ne\nf\ng\nh\ni\n")
+    repo.commit("Change files")
+    repo.write("staged.txt", "1\n2\n")
+    repo.git("add", "staged.txt")
+    repo.write("untracked.txt", "1\n2\n3\n4\n")
+    status = repo.git("status", "--porcelain")
+
+    assert git_ops.line_counts(repo.root, base) == {
+        "README.md": 4,
+        "docs/new name.txt": 1,
+        "logo.png": 0,
+        "old.txt": 3,
+        "staged.txt": 2,
+        "untracked.txt": 4,
+    }
+    assert repo.git("status", "--porcelain") == status
+
+
+def test_line_counts_of_an_unchanged_branch_are_empty(repo: Repo) -> None:
+    assert git_ops.line_counts(repo.root, repo.head()) == {}
+
+
+def test_commits_since_lists_the_commits_oldest_first_with_the_blob_of_each_changed_file(
+    repo: Repo,
+) -> None:
+    repo.write("old.txt", "old\n")
+    repo.write("moved.txt", "moved\n")
+    base = repo.commit("Add files")
+    repo.story_branch()
+    repo.write("a b.txt", "one\n")
+    repo.write(repo.source, "changed\n")
+    first = repo.commit("First")
+    repo.git("rm", "--quiet", "old.txt")
+    (repo.root / "docs").mkdir()
+    repo.git("mv", "moved.txt", "docs/moved.txt")
+    (repo.root / "link").symlink_to("a b.txt")
+    second = repo.commit("Second")
+    repo.git("commit", "--allow-empty", "--message", "Empty")
+    third = repo.head()
+    repo.write("uncommitted.txt", "later\n")
+
+    found = git_ops.commits_since(repo.root, base)
+
+    blob = git_ops.files_at(repo.root, third)
+    assert [commit.sha for commit in found] == [first, second, third]
+    assert found[0].files == {"a b.txt": blob["a b.txt"], repo.source: blob[repo.source]}
+    assert found[1].files == {
+        "docs/moved.txt": blob["docs/moved.txt"],
+        "link": None,
+        "moved.txt": None,
+        "old.txt": None,
+    }
+    assert found[2].files == {}
+    assert git_ops.commits_since(repo.root, third) == []
+
+
+def test_commits_since_follows_first_parents_and_shows_what_a_merge_brought_in(
+    repo: Repo,
+) -> None:
+    fork = repo.head()
+    repo.story_branch()
+    repo.write("story.txt", "story\n")
+    story = repo.commit("Story work")
+    repo.git("switch", "main")
+    repo.write("main.txt", "main\n")
+    moved = repo.commit("Main moves on")
+    repo.git("switch", "feat/cart")
+    repo.git("merge", "--no-edit", "main")
+    merge = repo.head()
+
+    found = git_ops.commits_since(repo.root, fork)
+
+    assert [commit.sha for commit in found] == [story, merge]
+    assert list(found[1].files) == ["main.txt"]
+    assert [commit.sha for commit in git_ops.commits_since(repo.root, moved)] == [story, merge]
+
+
 def test_link_deps_links_only_folders_the_checkout_has(repo: Repo, tmp_path: Path) -> None:
     tree = tmp_path / "tree"
     tree.mkdir()

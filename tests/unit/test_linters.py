@@ -11,6 +11,7 @@ import pytest
 from gauntlet import config, gate, git_ops, linters
 from gauntlet.linters import Hit
 from tests.conftest import Repo, Result, RunCli, add_program, add_script, check_lines, trees
+from tests.stories import plan_text, write_plan
 
 SAMPLES = Path(__file__).parents[1] / "samples" / "linters"
 FAKE = Path(__file__).parents[1] / "fake_linter.py"
@@ -1006,7 +1007,7 @@ def test_rules_runs_right_after_lint_and_its_failure_skips_the_scenarios(
     configure(js_repo, {"eslint": fake("eslint")}, commands={})
     publish(js_repo, {})
     story(js_repo, {"eslint": fake("eslint")}, {"src/tax.ts": "debugger;\n"}, commands={})
-    js_repo.write(".gauntlet/plan.md", "```gherkin\nScenario: S1 — adds tax\n```\n")
+    write_plan(js_repo, plan_text("Scenario: S1 — adds tax\n", ["src/tax.test.ts"], ["src/tax.ts"]))
 
     result = run_cli("gate", cwd=js_repo.root)
 

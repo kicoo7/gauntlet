@@ -2,15 +2,15 @@ import os
 import re
 import secrets
 import shutil
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from gauntlet import git_ops, test_reports
+from gauntlet import plan as plan_file
 from gauntlet.errors import UsageError
 from gauntlet.gate_checks import Context, Result, expand, run_shell, tail
-from gauntlet.plan import PASSES_ON_BASE, PLAN_FILE, Scenario, scenarios
+from gauntlet.plan import PASSES_ON_BASE, Absent, Plan, Scenario
 from gauntlet.test_reports import Case, Report
 
 NAME = "scenarios"
@@ -54,17 +54,6 @@ def _base(report: Report) -> _Base:
         key = (case.file, case.full_name)
         states[key] = states.get(key, frozenset()) | {case.status}
     return _Base(frozenset(error.file for error in report.load_errors), states)
-
-
-def _plan_problem(found: Sequence[Scenario]) -> str | None:
-    if not found:
-        return f"{PLAN_FILE} has no scenario in a gherkin block"
-    unnamed = [scenario.title for scenario in found if not scenario.id]
-    if unnamed:
-        return f'the scenario "{unnamed[0]}" has no id, start its title with one like S1'
-    counts = Counter(scenario.id for scenario in found)
-    twice = [name for name, count in counts.items() if count > 1]
-    return f"{twice[0]} names more than one scenario" if twice else None
 
 
 def _report_problem(error: Exception) -> str:
@@ -180,14 +169,25 @@ def _prove(context: Context, found: Sequence[Scenario], line: str) -> Result:
     return Result(NAME, "pass", _summary(found, head, base))
 
 
-def check(context: Context) -> Result:
+def _wanted(plan: Plan, part: int | None) -> tuple[list[Scenario], str | None]:
+    """(the scenarios to prove, or what keeps the plan from naming them)."""
+    problems = plan_file.scenario_problems(plan.scenarios)
+    if problems:
+        return [], problems[0]
+    if part is None:
+        return list(plan.scenarios), None
+    ids = plan_file.scenario_ids_of(plan, part)
+    found = [scenario for scenario in plan.scenarios if scenario.id in ids]
+    return found, None if found else f"part {part} names no scenario of the plan"
+
+
+def check(context: Context, plan: Plan | Absent, part: int | None = None) -> Result:
     """Every scenario of the story plan has a test that fails on the base commit and passes now,
-    or passes on both when the plan tags the scenario as behaviour that exists already."""
-    plan_file = context.root / PLAN_FILE
-    if not plan_file.is_file():
-        return Result(NAME, "skip", f"no {PLAN_FILE}")
-    found = scenarios(plan_file.read_text(encoding="utf-8", errors="replace"))
-    problem = _plan_problem(found)
+    or passes on both when the plan tags the scenario as behaviour that exists already. With
+    `part`, only the scenarios of that part of the plan count."""
+    if isinstance(plan, Absent):
+        return Result(NAME, "skip", plan.reason)
+    found, problem = _wanted(plan, part)
     if problem:
         return Result(NAME, "fail", problem)
     line = context.settings.commands.scenario_test

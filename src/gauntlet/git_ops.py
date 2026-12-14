@@ -7,6 +7,7 @@ import tempfile
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 from gauntlet.errors import UsageError
 
@@ -289,6 +290,62 @@ def changed_lines(
         elif current and (span := _hunk_span(line)):
             ranges.setdefault(current, []).append(span)
     return ranges
+
+
+def line_counts(root: Path, base: str) -> dict[str, int]:
+    """{file: the lines added plus the lines removed since `base`}, counting uncommitted and
+    untracked work. A renamed file stands under its new name with the lines that differ, a
+    deleted file with every line it had and a binary file with 0."""
+    fields = iter(_worktree_diff(root, base, ("--numstat", "-z")).split("\0"))
+    counts: dict[str, int] = {}
+    for entry in fields:
+        if not entry:
+            continue
+        added, removed, name = entry.split("\t", 2)
+        if not name:
+            # A renamed file has no name here: its old and its new name follow in two fields.
+            next(fields, "")
+            name = next(fields, "")
+        counts[name] = sum(int(count) for count in (added, removed) if count.isdigit())
+    return counts
+
+
+class Commit(NamedTuple):
+    """One commit with the files it changes against its first parent: `files` holds the blob
+    id of each, and None for a file the commit deletes or leaves as anything but a regular
+    file."""
+
+    sha: str
+    files: dict[str, str | None]
+
+
+def commits_since(root: Path, base: str) -> list[Commit]:
+    """The commits that lead from `base` to HEAD along first parents, oldest first. A merge
+    commit holds what the merge brought into the branch."""
+    out = git(
+        "log",
+        "--reverse",
+        "--first-parent",
+        "--diff-merges=first-parent",
+        "--no-renames",
+        "--no-abbrev",
+        "--raw",
+        "-z",
+        "--format=%x01%H",
+        f"{base}..HEAD",
+        cwd=root,
+    )
+    found: list[Commit] = []
+    fields = iter(out.split("\0"))
+    for field in fields:
+        if field.startswith("\x01"):
+            found.append(Commit(field[1:], {}))
+        elif field.strip():
+            # ":<old mode> <new mode> <old blob> <new blob> <status>", then the path in a
+            # field of its own.
+            about = field.split()
+            found[-1].files[next(fields, "")] = about[3] if about[1] in _FILE_MODES else None
+    return found
 
 
 def files_at(root: Path, commit: str) -> dict[str, str]:

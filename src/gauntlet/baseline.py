@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 from typing import cast
 
 import gauntlet
-from gauntlet import ast_engine, gate_checks, git_ops, type_reports
+from gauntlet import ast_engine, atomic, gate_checks, git_ops, type_reports
 from gauntlet.ast_engine import syntax
 from gauntlet.config import Config
 from gauntlet.errors import UsageError
@@ -394,23 +394,9 @@ def _read(path: Path, base_sha: str, config: str) -> Baseline | None:
         return None
 
 
-def _write(path: Path, text: str) -> None:
-    # The text goes to a file of its own first and takes the place of the cache file in one
-    # step, so that a reader never finds half a baseline.
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle, scratch = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as out:
-            out.write(text)
-        os.replace(scratch, path)
-    finally:
-        with suppress(OSError):
-            os.unlink(scratch)
-
-
 def _save(root: Path, path: Path, baseline: Baseline, config: str) -> None:
     try:
-        _write(path, json.dumps(_encoded(baseline, config)))
+        atomic.write(path, json.dumps(_encoded(baseline, config)))
     except OSError as error:
         raise UsageError(
             f"the baseline could not be saved as {path}: {error}",

@@ -4,7 +4,7 @@ import sys
 from collections.abc import Callable, Sequence
 from typing import NamedTuple
 
-from gauntlet import __version__, config, gate, git_ops, rules
+from gauntlet import __version__, config, gate, git_ops, locks, rules
 from gauntlet.errors import EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE, UsageError
 
 PROG = "gauntlet-next"
@@ -14,7 +14,6 @@ NOT_BUILT = (
     "approve",
     "attempt",
     "clock",
-    "lock",
     "init-scan",
     "check-freshness",
     "checks",
@@ -44,7 +43,7 @@ def _gate(args: argparse.Namespace) -> Outcome:
             "create a story branch (git switch -c <branch-name>), commit the work there, then "
             f"run {PROG} gate again",
         )
-    options = gate.Options(args.base, args.only, args.json, args.no_baseline_cache)
+    options = gate.Options(args.base, args.only, args.json, args.no_baseline_cache, args.part)
     verdict = gate.run(root, settings, options)
     return Outcome(EXIT_OK if verdict.ok else EXIT_CHECK_FAILED, verdict.next_step)
 
@@ -80,6 +79,12 @@ def _rule(args: argparse.Namespace) -> Outcome:
     return Outcome(EXIT_OK if verdict.ok else EXIT_CHECK_FAILED, verdict.next_step)
 
 
+def _lock(args: argparse.Namespace) -> Outcome:
+    root = config.repo_root()
+    verdict = locks.lock(root, config.load(root), args.base)
+    return Outcome(EXIT_OK if verdict.ok else EXIT_CHECK_FAILED, verdict.next_step)
+
+
 def _hook_api(args: argparse.Namespace) -> Outcome:
     print(HOOK_API)
     return Outcome(EXIT_OK, f"install only hooks written for hook API {HOOK_API}")
@@ -94,6 +99,7 @@ _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "gate": _gate,
     "tree": _tree,
     "rule": _rule,
+    "lock": _lock,
     "hook-api": _hook_api,
     "version": _version,
 }
@@ -116,13 +122,35 @@ def _add_rule_actions(rule: argparse.ArgumentParser) -> None:
     retire.add_argument("id", help="the rule's id: its file name without .yml")
 
 
+def _add_lock_actions(lock: argparse.ArgumentParser) -> None:
+    actions = lock.add_subparsers(dest="action", required=True, metavar="<action>")
+    tests = actions.add_parser("tests", help="record the scenario tests as they are now")
+    tests.add_argument(
+        "--base",
+        metavar="REF",
+        help="compare with the commit where HEAD left REF (default: origin/<default branch>)",
+    )
+
+
+def _part(value: str) -> int:
+    if not value.isdecimal() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"'{value}' is not the number of a part, such as 1")
+    return int(value)
+
+
 def _add_gate_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--base",
         metavar="REF",
         help="compare with the commit where HEAD left REF (default: origin/<default branch>)",
     )
-    parser.add_argument("--only", choices=gate.CHECKS, help="run just this check")
+    parser.add_argument("--only", choices=gate.ONLY, help="run just this check")
+    parser.add_argument(
+        "--part",
+        metavar="N",
+        type=_part,
+        help="check this part of the plan (default: its first part)",
+    )
     parser.add_argument(
         "--json", action="store_true", help="print one JSON object instead of a line per check"
     )
@@ -143,6 +171,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_tree_actions(commands.add_parser("tree", help="create or remove a throwaway git worktree"))
     _add_rule_actions(commands.add_parser("rule", help="verify or retire a custom ast-grep rule"))
+    _add_lock_actions(
+        commands.add_parser("lock", help="lock the scenario tests before the product code")
+    )
     commands.add_parser("hook-api", help="print the hook API version")
     commands.add_parser("version", help="print the version")
     for name in NOT_BUILT:

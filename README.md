@@ -15,13 +15,14 @@ This repository is under construction. Until the first release the command is in
 |---|---|
 | `gauntlet-next tree create [--ref <ref>] [--name <name>]` | Checks a commit out as a throwaway git worktree, links the checkout's dependency folders into it, copies the checkout's `linkPaths` into it and prints its path. Without `--ref` it takes the commit where the branch left `origin/<defaultBranch>`. |
 | `gauntlet-next tree remove <name>` | Deletes that tree and its git worktree record. Dependency links are unlinked first, so the folders they lead to are never touched. |
-| `gauntlet-next gate [--base <ref>] [--only <check>] [--json] [--no-baseline-cache]` | Runs the checks described under [The gate](#the-gate) on a story branch and prints one line per check. |
+| `gauntlet-next gate [--base <ref>] [--only <check>] [--part <n>] [--json] [--no-baseline-cache]` | Runs the checks described under [The gate](#the-gate) on a story branch and prints one line per check. |
+| `gauntlet-next lock tests [--base <ref>]` | Records the scenario tests as they are now, before any product code is written. See [Locked scenario tests](#locked-scenario-tests). |
 | `gauntlet-next rule verify <id>` | Checks a custom lint rule: its reason, its replacement and its test cases. See [Custom rules](#custom-rules). |
 | `gauntlet-next rule retire <id>` | Deletes a custom lint rule and its test file. |
 | `gauntlet-next hook-api` | Prints the hook API version. |
 | `gauntlet-next version` | Prints the version. |
 
-The other commands (`sabotage`, `approve`, `attempt`, `clock`, `lock`, `init-scan`, `check-freshness`, `checks`, `guard`, `stats`, `models`) are routed and answer "not built yet".
+The other commands (`sabotage`, `approve`, `attempt`, `clock`, `init-scan`, `check-freshness`, `checks`, `guard`, `stats`, `models`) are routed and answer "not built yet".
 
 Every command ends with one line on stderr that starts with `next: ` and tells the agent what to do next. Exit codes: `0` success, `1` a check failed, `2` wrong usage or environment, `3` stop and ask the user.
 
@@ -42,10 +43,12 @@ Gauntlet reads `.gauntlet.json` from the root of the repository it runs in. Ever
 | `testGlobs` | `["**/*.spec.*", "**/*.test.*", "**/test_*.py", "**/*_test.py"]` | Path patterns of test files, for the `{tests}` placeholder |
 | `linters` | `{}` | The lint tools whose rules must not get new hits: `eslint`, `oxlint`, `ruff`, `ast-grep`. See [The rules check](#the-rules-check) |
 | `protectedLocalGlobs` | `[".env*"]` | Path patterns of the untracked local files that must stay as they were when the plan was approved. See [Anti-cheat checks](#anti-cheat-checks) |
+| `riskGlobs` | `[]` | Path patterns of the files whose change needs the most review, such as `db/migrations/**`. See [Risk tiers](#risk-tiers) |
+| `lowRiskGlobs` | `["**/*.md", "docs/**"]` | Path patterns of the files whose change needs hardly any review. See [Risk tiers](#risk-tiers) |
 
 Keys Gauntlet does not know are kept. A value of the wrong type stops the command with a message that names the key. A key named `model` or `models` is refused: a repository never pins a model.
 
-Local state such as statistics and the cached [baseline](#the-baseline) lives in `<git-common-dir>/gauntlet/`, so every worktree of a clone shares it and nothing is written into the checkout. The local files Gauntlet reads under `.gauntlet/` in a checkout, such as `.gauntlet/plan.md`, are listed in `<git-common-dir>/info/exclude`, never in `.gitignore`, so `git status` does not show them.
+Local state such as statistics, the cached [baseline](#the-baseline) and the [locks of the scenario tests](#locked-scenario-tests) lives in `<git-common-dir>/gauntlet/`, so every worktree of a clone shares it and nothing is written into the checkout. The local files Gauntlet reads under `.gauntlet/` in a checkout, such as `.gauntlet/plan.md`, are listed in `<git-common-dir>/info/exclude`, never in `.gitignore`, so `git status` does not show them.
 
 Throwaway trees live outside the repository, in `<cache>/gauntlet/trees/<repo-key>/<name>`. `<cache>` is `$XDG_CACHE_HOME` when it is set to an absolute path, else `~/.cache`, and `<repo-key>` is the first 12 characters of the SHA-256 of the clone's git directory path. They are not kept inside `.git`, because test runners such as Jest skip every file below a `.git` folder. A tool that looks in the folders above its working folder (for a configuration file, or for a `node_modules` that `depDirs` does not name) does not find the repository's own from inside a tree.
 
@@ -53,7 +56,7 @@ A tree holds the files of its commit, so a file that git ignores is missing ther
 
 ## The gate
 
-`gauntlet-next gate` checks the work on a story branch against its base commit: the commit where the branch left `origin/<defaultBranch>`, or where it left `<ref>` with `--base <ref>`. It refuses to run on the default branch. It first loads [the baseline](#the-baseline) of the base commit, then runs these checks in this order:
+`gauntlet-next gate` checks the work on a story branch against its base commit: the commit where the branch left `origin/<defaultBranch>`, or where it left `<ref>` with `--base <ref>`. It refuses to run on the default branch. It first loads [the baseline](#the-baseline) of the base commit and names the [risk tier](#risk-tiers) of the change, then runs these checks in this order:
 
 | Check | Passes when |
 |---|---|
@@ -65,21 +68,26 @@ A tree holds the files of its commit, so a file that git ignores is missing ther
 | `protected-files` | The local secret files are as they were when the plan was approved |
 | `test-count` | The checkout has at least as many tests that run as the base commit |
 | `assertions-kept` | No test file has fewer assertions than on the base commit |
+| `plan` | The story plan is well formed |
+| `plan-unchanged` | The scenarios and tasks of the plan are the ones the user approved |
+| `plan-drift` | Every changed file is listed by a task of the plan, or is a new test file |
+| `part-size` | The changed lines outside test files are no more than `maxDiffLines` |
+| `scenario-tests-locked` | Every scenario test is as it was written before the product code |
 | `lint` | `commands.lint` exits with 0 |
 | `rules` | No changed file has more hits of a lint rule than its content on the base commit has |
 | `types` | `commands.types` exits with 0 |
 | `test` | `commands.test` exits with 0 |
 | `scenarios` | Every scenario of the story plan has a test that fails on the base commit and passes now |
 
-The first line on stdout is about the baseline: `baseline <sha>: measured in <seconds>s` or `baseline <sha>: cached`, with the first 12 characters of the base commit. Then each check prints one line: `PASS <name>: <detail>`, `FAIL <name>: <detail>` or `SKIP <name>: <reason>`. A failed command is followed by the last 40 lines of what it printed. A check without a configured command is skipped. Later checks still run after a failure, except `scenarios`, which is skipped when any check from `secrets` to `test` failed. The seven checks from `secrets` to `assertions-kept` are described under [Anti-cheat checks](#anti-cheat-checks). When one of them let an approved exception through, the lines end with a section `Approvals used:` that lists each approval id on a line of its own.
+The first line on stdout is about the baseline: `baseline <sha>: measured in <seconds>s` or `baseline <sha>: cached`, with the first 12 characters of the base commit. The second line names the risk tier. Then each check prints one line: `PASS <name>: <detail>`, `FAIL <name>: <detail>` or `SKIP <name>: <reason>`. A failed command is followed by the last 40 lines of what it printed. A check without a configured command is skipped. Later checks still run after a failure, except `scenarios`, which is skipped when any check from `secrets` to `test` failed. The seven checks from `secrets` to `assertions-kept` are described under [Anti-cheat checks](#anti-cheat-checks), the four from `plan` to `part-size` under [The plan checks](#the-plan-checks) and `scenario-tests-locked` under [Locked scenario tests](#locked-scenario-tests). When a check let an approved exception through, the lines end with a section `Approvals used:` that lists each approval id on a line of its own.
 
-`--only <check>` runs one check. It loads the baseline and prints the line about it only for `test-count` and `assertions-kept`, the two checks that read it. `--no-baseline-cache` measures the base commit again instead of reading its cached baseline. `--json` prints one JSON object instead of the lines:
+`--only <check>` runs one check. It loads the baseline and prints the line about it only for `test-count` and `assertions-kept`, the two checks that read it, and it never prints the line about the risk tier. One check runs only this way: [`review-quotes`](#the-review-quotes-check). `--part <n>` names the part of the plan to check, see [The plan checks](#the-plan-checks). `--no-baseline-cache` measures the base commit again instead of reading its cached baseline. `--json` prints one JSON object instead of the lines:
 
 ```json
-{"ok": false, "base": "<sha>", "baseline": {"sha": "<sha>", "cached": true}, "checks": [{"name": "lint", "status": "fail", "detail": "...", "output": "..."}], "approvalsUsed": []}
+{"ok": false, "base": "<sha>", "baseline": {"sha": "<sha>", "cached": true}, "tier": {"level": 1, "files": []}, "checks": [{"name": "lint", "status": "fail", "detail": "...", "output": "..."}], "approvalsUsed": []}
 ```
 
-`status` is `pass`, `fail` or `skip`, and `output` is there only for a check that has output to show. `baseline` is there only when a baseline was loaded. `approvalsUsed` lists the approval ids that let an exception through.
+`status` is `pass`, `fail` or `skip`, and `output` is there only for a check that has output to show. `baseline` is there only when a baseline was loaded, and `tier` only for a run of all checks. `approvalsUsed` lists the approval ids that let an exception through.
 
 Exit codes: `0` no check failed, `1` at least one check failed, `2` wrong usage or environment.
 
@@ -157,10 +165,155 @@ FAIL checks-unchanged: files that decide how the checks run changed: package.jso
 The approvals are read from `.gauntlet/approvals.json`, a local file that is never committed. It holds one record for each branch:
 
 ```json
-{"feat/cart": {"localFiles": {".env": "<sha256>"}, "items": ["protected-path:package.json"]}}
+{"feat/cart": {"planHash": "<sha256>", "localFiles": {".env": "<sha256>"}, "items": ["protected-path:package.json"]}}
 ```
 
-`localFiles` is what the plan approval recorded for `protected-files`, and `items` are the approval ids of the branch. An id in `items` lets its finding through, the check passes when no other finding is left, and the gate lists the id under `Approvals used:`. The gate reads this file and never writes it. A file that cannot be read as such a record stops the gate with exit code 2.
+`planHash` is the hash of the plan as the user approved it, which the [`plan-unchanged`](#the-plan-checks) check compares. `localFiles` is what the plan approval recorded for `protected-files`, and `items` are the approval ids of the branch. An id in `items` lets its finding through, the check passes when no other finding is left, and the gate lists the id under `Approvals used:`. The gate reads this file and never writes it. A file that cannot be read as such a record stops the gate with exit code 2.
+
+### Risk tiers
+
+The risk tier says how much review by people a change needs. The gate works it out from the changed files, where changed means added, modified, deleted or renamed since the base commit, uncommitted and untracked work included:
+
+| Tier | When | Review |
+|---|---|---|
+| 2 | A changed file matches one of `riskGlobs`, or is a file that decides how the checks run, as the `checks-unchanged` check reads them | Two reviewers, and the user confirms before the push |
+| 0 | Files changed, and every one of them matches one of `lowRiskGlobs` | No review needed beyond a glance |
+| 1 | Every other change | One owner reviews scenarios and proof |
+
+Tier 2 wins: a change to a document and to a migration is tier 2. An approved change to a check file stays tier 2. The line names the first 3 risky files:
+
+```
+tier 2: risky files changed (db/migrations/004_init.sql, package.json, src/auth/token.ts, and 2 more): two reviewers, and the user confirms before the push
+tier 1: one owner reviews scenarios and proof
+tier 0: docs only, no review needed beyond a glance
+```
+
+In `--json`, `tier.files` lists every risky file, and is empty below tier 2. The tier is information for the people who review and never fails the gate.
+
+### The plan checks
+
+A story is planned in `.gauntlet/plan.md`, a local file that is never committed. The plan checks hold the branch to that plan:
+
+````markdown
+# Plan: Discount codes
+
+- **Branch:** `feat/cart` · **Base:** `origin/main`
+
+## 1. Problem & Goal
+A cart has no discount. Add a discount code. The sum of the prices stays as it is.
+
+## 2. Gherkin Scenarios
+```gherkin
+Scenario: S1 — a discount code lowers the total
+```
+
+## 3. Tasks
+
+### Part 1 of 1 · Discount codes on the cart · [S1]
+
+<details>
+<summary><strong>TASK-01</strong> · [S1] · Commit failing scenario tests</summary>
+
+- **Read:** `src/cart.ts`
+- **Change:** `tests/discount.test.ts`
+
+</details>
+
+<details>
+<summary><strong>TASK-02</strong> · [S1] · Apply the discount</summary>
+
+- **Read:** `src/cart.ts`
+- **Change:** `src/discount.ts` (new), `src/cart.ts`
+
+</details>
+````
+
+What the gate reads of it:
+
+- The branch is the first `**Branch:**` followed by a name in backticks. A plan that names another branch than the one HEAD is on belongs to another story: it counts as absent, like a missing file, and every check that reads the plan is skipped and says why. A plan that names no branch counts for every branch.
+- The three sections start at second-level headings whose text, after a number, starts with `Problem`, with `Scenarios` or `Gherkin`, and with `Tasks`.
+- A part starts at a heading of the third level or deeper that reads `Part <n>`, and the square brackets at its end hold the ids of its scenarios. A plan without such a heading is one part.
+- A task is a `<summary>` with `<strong>TASK-<n></strong>`, the ids of the scenarios it serves in square brackets, and a title. Up to its `</details>`, a line with `**Change:**` or `**Modify / Create Files:**` lists the files it changes and a line with `**Read:**` or `**Read Directories / Reference Files:**` the files it reads, each path in backticks. A path that ends with `/` stands for every file below that folder, and one with `*` is a pattern like those of `testGlobs`.
+- Tasks and parts are read in the Tasks section only, and outside fenced code blocks.
+
+`--part <n>` names the part the run checks. Without it the gate takes the only part, or the first one of several and says so: `(part 1 of 2, pass --part <n> for another)`. A part the plan does not have stops the gate with exit code 2.
+
+| Check | Fails when | Approval id |
+|---|---|---|
+| `plan` | Git tracks `.gauntlet/plan.md`. A section is missing. A scenario has no id, or two share one. A task stands above the first part header, names no scenario id, names a scenario id the plan does not have, or names no file to change. Two tasks share an id or two parts a number. A part has no task or more tasks than `maxTasksPerPart`. The first task of a part changes a file that is no test file. A scenario is served by no task | none |
+| `plan-unchanged` | The scenarios or tasks differ from the plan the user approved | none |
+| `plan-drift` | The branch changes a file that is no test file and that no task of the part lists, or a test file of the base commit that no task of the part lists | `plan-drift:<path>` |
+| `part-size` | The lines added and removed in the changed files that are no test files are more than `maxDiffLines` | `part-size` |
+
+What the checks read:
+
+- `plan` checks every part, whatever part the run names. The first task of a part writes the scenario tests, so every file it lists must match `testGlobs`. A plan whose tasks change nothing but files that match `lowRiskGlobs` has no test to write and is let off that rule.
+- `plan-unchanged` compares a hash with `planHash` in the approvals file. The hash covers the Scenarios section, the Tasks section and every gherkin block, with each run of whitespace as one space, so the Problem text and the layout may change and nothing else. The check is skipped with `plan not approved yet` until the record of the branch holds a `planHash`. Nothing writes one yet, because the `approve` command is not built.
+- `plan-drift` looks at the tasks of one part, and at every task of a plan with one part. A test file that is new on the branch is always allowed, so tests can be added freely. A deleted file and the old name of a renamed file count as changed. It is skipped on a branch that changes no file.
+- `part-size` counts the whole change of the branch against its base commit, uncommitted and untracked work included. A renamed file counts with the lines that differ, a deleted file with every line it had, a binary file with none.
+
+```
+PASS plan: 2 scenarios, 5 tasks in 2 parts (part 1 of 2, pass --part <n> for another)
+SKIP plan-unchanged: plan not approved yet
+FAIL plan-drift: files changed that no task of part 1 lists (part 1 of 2, pass --part <n> for another): src/tax.ts [plan-drift:src/tax.ts]
+FAIL part-size: the part is too large: 512 changed lines in 9 non-test files, 400 allowed (maxDiffLines): split the part [part-size]
+```
+
+An approval id among the `items` of the branch lets its finding through, as described under [Anti-cheat checks](#anti-cheat-checks).
+
+### Locked scenario tests
+
+A scenario test is a test whose name carries a scenario id of the plan as a whole word, such as `S1 — applies discount`, or `test_s1_applies_discount` in Python. It is written before the product code and then stays as it is: the code is made to fit the test, never the test to fit the code. The `scenario-tests-locked` check holds every scenario test to its lock, and a lock comes from one of two places:
+
+1. **A lock record.** `gauntlet-next lock tests` records every scenario test in the changed test files: scenario, file, full name and a hash of the test. It exits with 1 and names the files when a file that is no test file differs from the base commit, committed or not, because from then on a test could have been fitted to the code. While no such file differs, running it again replaces the record. The record is kept for each branch in `<git-common-dir>/gauntlet/locks.json`, outside every checkout. The command needs the plan of the branch, which names the scenarios.
+2. **The first commit.** A scenario test without a record is locked as the first commit of the branch that holds it wrote it. That commit must change test files only.
+
+```
+locked 2 scenario tests of the branch 'feat/cart':
+  S1 tests/discount.test.ts "S1 — applies discount"
+  S2 tests/discount.test.ts "S2 — refuses an unknown code"
+```
+
+The check fails when:
+
+- the first commit that holds a scenario test also changes a file that is no test file. Commit the tests alone, or run `gauntlet-next lock tests` before any product edit;
+- a locked test has another hash now, committed or not;
+- a locked test is gone. A test that moved to another file keeps its lock when its hash is the same.
+
+```
+FAIL scenario-tests-locked: scenario test S1 "S1 — applies discount" in tests/discount.test.ts changed after it was locked [unlock-test:S1]
+FAIL scenario-tests-locked: scenario test S1 "S1 — applies discount" in tests/discount.test.ts was first committed together with product code (src/discount.ts in 3f2a9c81d4e7): commit the tests alone, or run gauntlet-next lock tests before any product edit
+```
+
+The hash is the one `body_hash` of the [syntax engine](#syntax-engine) gives: it covers the title, the modifiers and the body of the test, and ignores whitespace, line breaks and comments. Code outside the test, such as an import at the top of the file, is not part of it.
+
+A locked test that is wrong, for example one that imports a module the plan never creates, is corrected with the approval of the user: the id `unlock-test:<scenario>` among the `items` of the branch lets the changed or missing tests of that scenario through. A first commit that mixes tests with product code cannot be approved: split it.
+
+What the check leaves alone:
+
+- a test of the base commit, in its file or moved to another, also when its name carries a scenario id;
+- a scenario test that is not committed and not recorded yet;
+- a scenario without any test, which the `scenarios` check reports;
+- a test without a scenario id in its name. A test that is added later and carries one is a scenario test and needs a first commit of test files only.
+
+A changed test file that does not parse fails the check and names the file and the line. The check is skipped when no scenario test is committed or recorded yet.
+
+### The review-quotes check
+
+A reviewer that reports a bug has to quote the line the bug is in. `gauntlet-next gate --only review-quotes` checks those quotes, so that nobody works on a bug in a line that does not exist. It is not one of the checks a plain `gauntlet-next gate` runs.
+
+The review is read from `.gauntlet/review.json`, a local file that is never committed:
+
+```json
+{"missingScenarios": ["S2"], "bugs": [{"file": "src/cart.ts", "line": 12, "quote": "return total - total * rate;"}]}
+```
+
+The check fails when the file is missing or is no such object, and for each bug whose `file` is not a changed file that still exists, or whose `quote` is not a line the branch added to that file. A quote matches a whole added line, both without the space around them, or at least 20 characters in a row of one added line. Added means different from the base commit, uncommitted and untracked work included. `line` is shown in the failure and not compared.
+
+```
+PASS review-quotes: 3 bugs, all quote a changed line
+FAIL review-quotes: 1 of 3 bugs without a quote of a changed line: src/cart.ts:12: "return total * rate;" is not a line the branch added to src/cart.ts
+```
 
 ### Commands
 
@@ -237,7 +390,7 @@ Each tool's own root-level configuration file is left out of the files that tool
 
 ### The scenarios check
 
-The check reads the story plan in `.gauntlet/plan.md`, a local file that is never committed. Scenarios are the `Scenario:` and `Scenario Outline:` lines inside its fenced `gherkin` blocks, and each title starts with an id such as `S1`:
+The check reads the story plan in `.gauntlet/plan.md`, described under [The plan checks](#the-plan-checks). Scenarios are the `Scenario:` and `Scenario Outline:` lines inside its fenced `gherkin` blocks, and each title starts with an id such as `S1`:
 
 ````markdown
 ```gherkin
@@ -256,7 +409,9 @@ The gate runs `commands.scenarioTest` twice: in the checkout, and in a throwaway
 - Every test of a scenario tagged `@passes-on-base` on the line above it must pass now and on the base commit. Use the tag for behaviour that exists already and must stay.
 - A scenario without a test fails, and so does a story that changed no test file.
 
-The check is skipped when there is no `.gauntlet/plan.md` or no `commands.scenarioTest`.
+With `--part <n>` only the scenarios of that part count: the ones its header names, or the ones its tasks name when the header names none. Without `--part` every scenario of the plan counts.
+
+The check is skipped when the plan is absent or there is no `commands.scenarioTest`.
 
 ## Custom rules
 
@@ -332,7 +487,7 @@ uv run pyright
 
 ### Syntax engine
 
-`gauntlet.ast_engine` reads source files for the checks of the gate. It parses them in-process with [tree-sitter](https://tree-sitter.github.io/tree-sitter/) and never starts `node` or any other program. [The baseline](#the-baseline) reads the tests and the imports of the base commit with it, and the `no-skip-only`, `test-count` and `assertions-kept` checks read the changed test files with it.
+`gauntlet.ast_engine` reads source files for the checks of the gate. It parses them in-process with [tree-sitter](https://tree-sitter.github.io/tree-sitter/) and never starts `node` or any other program. [The baseline](#the-baseline) reads the tests and the imports of the base commit with it, the `no-skip-only`, `test-count` and `assertions-kept` checks read the changed test files with it, and the `scenario-tests-locked` check finds and hashes the scenario tests with it.
 
 | Extension | Grammar |
 |---|---|

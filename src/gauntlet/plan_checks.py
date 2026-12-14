@@ -1,0 +1,261 @@
+"""The gate's checks that hold a story to the plan its user approved: the plan is well formed,
+its scenarios and tasks are the approved ones, the branch changes only the files the tasks
+list, and one part stays small enough to review.
+
+Every check is skipped while the checkout has no plan for its branch. Where a finding carries
+an approval id in square brackets, that id among the approved items of the branch lets the
+finding through."""
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+from gauntlet import anticheat, git_ops
+from gauntlet import plan as plan_file
+from gauntlet.anticheat import Item, Scope, many
+from gauntlet.config import Config
+from gauntlet.gate_checks import Result, glob_pattern, matches_any
+from gauntlet.plan import PLAN_FILE, SECTIONS, Absent, Plan, Task
+
+PLAN = "plan"
+PLAN_UNCHANGED = "plan-unchanged"
+PLAN_DRIFT = "plan-drift"
+PART_SIZE = "part-size"
+
+_HEADINGS = {
+    "problem": "## 1. Problem & Goal",
+    "scenarios": "## 2. Gherkin Scenarios",
+    "tasks": "## 3. Tasks",
+}
+
+
+@dataclass(frozen=True)
+class Story:
+    """What the plan checks of one gate run work with. `plan` is the plan of the branch, or why
+    the checkout has none, `branch` the branch HEAD is on, `part` the part the run was asked
+    for (None when it named none) and `plan_hash` the hash the user approved the plan with
+    (None when no approval records one)."""
+
+    scope: Scope
+    plan: Plan | Absent
+    branch: str | None = None
+    part: int | None = None
+    plan_hash: str | None = None
+
+
+def part_note(story: Story, plan: Plan) -> str:
+    """What to say after the result of a check that looked at one part, when the plan has
+    several and the run named none."""
+    numbers = plan_file.part_numbers(plan)
+    if story.part is not None or len(numbers) == 1:
+        return ""
+    return f" (part {numbers[0]} of {len(numbers)}, pass --part <n> for another)"
+
+
+def _section_problems(plan: Plan) -> list[str]:
+    return [
+        f"the {name.capitalize()} section is missing, add a heading like '{_HEADINGS[name]}'"
+        for name in SECTIONS
+        if name not in plan.sections
+    ]
+
+
+def _twice(names: Sequence[str]) -> list[str]:
+    return [name for name in dict.fromkeys(names) if names.count(name) > 1]
+
+
+def _task_problems(task: Task, known: set[str], in_parts: bool) -> list[str]:
+    unknown = [name for name in task.scenarios if name not in known]
+    found = [
+        (in_parts and task.part is None, "stands above the first part header"),
+        (not task.scenarios, "names no scenario id, write them as [S1, S2] in its summary"),
+        (bool(unknown), f"names the unknown scenario {', '.join(unknown)}"),
+        (not task.change, "names no file to change, list them in backticks after **Change:**"),
+    ]
+    return [f"{task.id} {problem}" for wrong, problem in found if wrong]
+
+
+def _tasks_problems(plan: Plan) -> list[str]:
+    known = {scenario.id for scenario in plan.scenarios}
+    if "tasks" in plan.sections and not plan.tasks:
+        return ["the Tasks section holds no task"]
+    problems = [
+        problem for task in plan.tasks for problem in _task_problems(task, known, bool(plan.parts))
+    ]
+    repeated = _twice([task.id for task in plan.tasks])
+    return [*problems, *(f"{name} names more than one task" for name in repeated)]
+
+
+def _part_name(plan: Plan, number: int) -> str:
+    return f"part {number}" if plan.parts else "the plan"
+
+
+def _docs_only(plan: Plan, settings: Config) -> bool:
+    changed = [path for task in plan.tasks for path in task.change]
+    return bool(changed) and all(map(matches_any(settings.low_risk_globs), changed))
+
+
+def _first_task_problem(plan: Plan, number: int, settings: Config) -> str | None:
+    """The first task of a part writes the scenario tests, so it changes test files only. A
+    plan that changes nothing but low-risk files has no test to write."""
+    first = plan_file.tasks_of(plan, number)[0]
+    is_test = matches_any(settings.test_globs)
+    product = [path for path in first.change if not is_test(path)]
+    if not product or _docs_only(plan, settings):
+        return None
+    return (
+        f"{first.id}, the first task of {_part_name(plan, number)}, changes "
+        f"{', '.join(product)}: it must change test files only"
+    )
+
+
+def _part_problems(plan: Plan, number: int, settings: Config) -> list[str]:
+    name, tasks = _part_name(plan, number), plan_file.tasks_of(plan, number)
+    if not tasks:
+        return [f"{name} has no task"] if plan.parts else []
+    limit = settings.max_tasks_per_part
+    size = f"{name} has {len(tasks)} tasks, {limit} are allowed (maxTasksPerPart): split it"
+    found = [size if len(tasks) > limit else None, _first_task_problem(plan, number, settings)]
+    return [problem for problem in found if problem]
+
+
+def _header_problems(plan: Plan) -> list[str]:
+    known = {scenario.id for scenario in plan.scenarios}
+    repeated = _twice([str(part.number) for part in plan.parts])
+    unknown = [
+        f"part {part.number} names the unknown scenario {name}"
+        for part in plan.parts
+        for name in part.scenarios
+        if name not in known
+    ]
+    return [*(f"part {number} has more than one header" for number in repeated), *unknown]
+
+
+def _unserved(plan: Plan) -> list[str]:
+    served = {name for task in plan.tasks for name in task.scenarios}
+    ids = dict.fromkeys(scenario.id for scenario in plan.scenarios if scenario.id)
+    return [f"{name} is served by no task" for name in ids if name not in served]
+
+
+def problems(plan: Plan, settings: Config) -> list[str]:
+    """Everything that keeps the plan from being one a story can be held to."""
+    parts = [
+        problem
+        for number in plan_file.part_numbers(plan)
+        for problem in _part_problems(plan, number, settings)
+    ]
+    return [
+        *_section_problems(plan),
+        *plan_file.scenario_problems(plan.scenarios),
+        *_tasks_problems(plan),
+        *_header_problems(plan),
+        *parts,
+        *_unserved(plan),
+    ]
+
+
+def _plan(story: Story) -> Result:
+    """Git does not track the plan, it has its three sections, every scenario has an id of its
+    own, every task stands in a part and names scenarios and files, no part has more tasks
+    than `maxTasksPerPart`, the first task of a part changes test files only and every
+    scenario is served by a task."""
+    context, plan = story.scope.context, story.plan
+    if git_ops.tracked(context.root, [PLAN_FILE]):
+        fix = f"run git rm --cached {PLAN_FILE} and commit that"
+        return Result(PLAN, "fail", f"git tracks {PLAN_FILE}, and a plan is never committed: {fix}")
+    if isinstance(plan, Absent):
+        return Result(PLAN, "skip", plan.reason)
+    found = problems(plan, context.settings)
+    if found:
+        return Result(PLAN, "fail", "; ".join(found))
+    parts = many(len(plan_file.part_numbers(plan)), "part")
+    shape = f"{many(len(plan.scenarios), 'scenario')}, {many(len(plan.tasks), 'task')} in {parts}"
+    return Result(PLAN, "pass", shape + part_note(story, plan))
+
+
+def _plan_unchanged(story: Story) -> Result:
+    """The scenarios and tasks of the plan are the ones the user approved."""
+    plan = story.plan
+    if isinstance(plan, Absent):
+        return Result(PLAN_UNCHANGED, "skip", plan.reason)
+    if story.plan_hash is None:
+        return Result(PLAN_UNCHANGED, "skip", "plan not approved yet")
+    if plan.content_hash == story.plan_hash:
+        return Result(PLAN_UNCHANGED, "pass", "the scenarios and tasks are as the user approved")
+    return Result(
+        PLAN_UNCHANGED,
+        "fail",
+        f"the scenarios or tasks of {PLAN_FILE} differ from the plan the user approved: restore "
+        "them, or ask the user to approve the plan again",
+    )
+
+
+def _unplanned(story: Story, tasks: Sequence[Task]) -> tuple[list[str], int]:
+    """(the changed files no task lists, how many files changed). A test file that is new on
+    the branch needs no task. A listed path that ends with `/` stands for every file below
+    it, and one with `*` is a glob."""
+    scope = story.scope
+    listed = [
+        glob_pattern(f"{path}**" if path.endswith("/") else path)
+        for task in tasks
+        for path in task.change
+    ]
+    is_test = matches_any(scope.context.settings.test_globs)
+    touched = sorted(anticheat.states(scope))
+    unlisted = [path for path in touched if not any(glob.fullmatch(path) for glob in listed)]
+    drift = [path for path in unlisted if not is_test(path) or path in scope.base_files]
+    return drift, len(touched)
+
+
+def _plan_drift(story: Story) -> Result:
+    """The branch changes no file outside the plan: every changed file that is no test file,
+    and every changed test file the base commit has, is listed as a file to change by a task
+    of the part."""
+    plan = story.plan
+    if isinstance(plan, Absent):
+        return Result(PLAN_DRIFT, "skip", plan.reason)
+    number = plan_file.select_part(plan, story.part)
+    where = f" of part {number}" if plan.parts else ""
+    unplanned, touched = _unplanned(story, plan_file.tasks_of(plan, number))
+    if not touched:
+        return Result(PLAN_DRIFT, "skip", "no changed file")
+    note = part_note(story, plan)
+    return anticheat.settled(
+        PLAN_DRIFT,
+        [Item(f"plan-drift:{path}", path) for path in unplanned],
+        story.scope,
+        f"{many(touched, 'changed file')}, each one listed by a task{where} or a new test "
+        f"file{note}",
+        f"files changed that no task{where} lists{note}",
+    )
+
+
+def _part_size(story: Story) -> Result:
+    """The lines added and removed in the changed files that are no test files are no more
+    than `maxDiffLines`."""
+    context = story.scope.context
+    if isinstance(story.plan, Absent):
+        return Result(PART_SIZE, "skip", story.plan.reason)
+    is_test = matches_any(context.settings.test_globs)
+    counts = git_ops.line_counts(context.root, context.base)
+    sizes = [count for path, count in counts.items() if not is_test(path)]
+    limit = context.settings.max_diff_lines
+    said = (
+        f"{many(sum(sizes), 'changed line')} in {many(len(sizes), 'non-test file')}, {limit} "
+        "allowed (maxDiffLines)"
+    )
+    large = [Item(PART_SIZE, f"{said}: split the part")] if sum(sizes) > limit else []
+    return anticheat.settled(PART_SIZE, large, story.scope, said, "the part is too large")
+
+
+_CHECKS: dict[str, Callable[[Story], Result]] = {
+    PLAN: _plan,
+    PLAN_UNCHANGED: _plan_unchanged,
+    PLAN_DRIFT: _plan_drift,
+    PART_SIZE: _part_size,
+}
+NAMES = tuple(_CHECKS)
+
+
+def check(name: str, story: Story) -> Result:
+    """Run the plan check `name`, one of `NAMES`."""
+    return _CHECKS[name](story)

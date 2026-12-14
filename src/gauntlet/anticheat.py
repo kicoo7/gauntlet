@@ -126,18 +126,18 @@ class Scope:
         return dict(zip(known, texts, strict=True))
 
 
-class _Item(NamedTuple):
+class Item(NamedTuple):
     """One finding the user can approve: `approval` is its id."""
 
     approval: str
     text: str
 
 
-def _many(count: int, noun: str) -> str:
+def many(count: int, noun: str) -> str:
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
-def _settled(name: str, items: Sequence[_Item], scope: Scope, passed: str, failed: str) -> Result:
+def settled(name: str, items: Sequence[Item], scope: Scope, passed: str, failed: str) -> Result:
     """The result of a check whose findings can be approved: it fails on the ones that are not."""
     used = tuple(dict.fromkeys(item.approval for item in items if item.approval in scope.approved))
     left = [item for item in items if item.approval not in scope.approved]
@@ -160,7 +160,7 @@ def _decoded_text(path: Path) -> str | None:
         return None
 
 
-def _plain_text(path: Path) -> str | None:
+def plain_text(path: Path) -> str | None:
     """The text of a file, or None for a link, a binary file and a file that cannot be read."""
     if path.is_symlink():
         return None
@@ -181,7 +181,7 @@ def _secret_approval(name: str, hit: secret_scan.Hit) -> str | None:
 
 def _secret_text(path: Path, name: str) -> str | None:
     if PurePosixPath(name).suffix.lower() in _BINARY_EXTS:
-        return _plain_text(path)
+        return plain_text(path)
     return _decoded_text(path)
 
 
@@ -216,7 +216,7 @@ def _secrets(scope: Scope) -> Result:
         if _secret_approval(name, hit) not in scope.approved
     ]
     if not left:
-        files = _many(scanned, "file")
+        files = many(scanned, "file")
         extra = f", {len(used)} approved" if used else ""
         return Result(
             SECRETS, "pass", f"no credential on the added lines of {files}{extra}", approvals=used
@@ -226,7 +226,7 @@ def _secrets(scope: Scope) -> Result:
         for name, hit, approval in left
     )
     shown = "\n".join(f"{name}:{hit.line}: {hit.shown}" for name, hit, _ in left)
-    count = _many(len(left), "credential")
+    count = many(len(left), "credential")
     return Result(SECRETS, "fail", f"{count} on added lines: {named}", shown, approvals=used)
 
 
@@ -298,9 +298,9 @@ def _no_skip_only(scope: Scope) -> Result:
         cond_before = _base_cond_skips(base_name, texts)
         found += [f'{name}: conditional skip "{stmt}"' for stmt in sorted(cond_now - cond_before)]
     if found:
-        count = _many(len(found), "test")
+        count = many(len(found), "test")
         return Result(NO_SKIP_ONLY, "fail", f"{count} newly focused or skipped: {'; '.join(found)}")
-    checked = _many(len(files), "changed test file")
+    checked = many(len(files), "changed test file")
     return Result(NO_SKIP_ONLY, "pass", f"no test newly focused or skipped in {checked}")
 
 
@@ -380,9 +380,9 @@ def _no_suppressions(scope: Scope) -> Result:
     texts = scope.base_texts(scope.old.get(name, name) for name in now)
     found = [more for name, text in now.items() for more in _more_markers(scope, name, text, texts)]
     if not found:
-        checked = _many(len(now), "changed source file")
+        checked = many(len(now), "changed source file")
         return Result(NO_SUPPRESSIONS, "pass", f"no new suppression marker in {checked}")
-    added = _many(sum(len(more.lines) - more.base for more in found), "new suppression marker")
+    added = many(sum(len(more.lines) - more.base for more in found), "new suppression marker")
     named = "; ".join(_named_marker(more) for more in found)
     return Result(NO_SUPPRESSIONS, "fail", f"{added}: {named}", _marker_lines(context, found))
 
@@ -398,7 +398,7 @@ def _snapshot_change(path: str, state: str, then: str | None, now: str | None) -
     return f"snapshot, {how}" if how else None
 
 
-def _states(scope: Scope) -> dict[str, str]:
+def states(scope: Scope) -> dict[str, str]:
     """{path: what the branch did to it} for every path the branch touched. A renamed file is
     listed twice: as renamed under its old path and as added under its new one."""
     present, deleted = scope.changes
@@ -428,7 +428,7 @@ def _change(
         return f"test setup file, {state}"
     if not _partly(path):
         return None
-    then, now = scope.base_texts([path]).get(path), _plain_text(scope.context.root / path)
+    then, now = scope.base_texts([path]).get(path), plain_text(scope.context.root / path)
     if check_files.snapshot(path):
         return _snapshot_change(path, state, then, now)
     how = check_files.parts_changed(path, then, now)
@@ -484,7 +484,9 @@ def _skip_ignored_protected(root: Path, path: str, kind: str, dep_dirs: frozense
     return len(parts) > 1 and parts[0] in _ROOT_BUILD_DIRS and pure.name != "conftest.py"
 
 
-def _ignored_protected(scope: Scope, rule_dirs: Sequence[str], seen: set[str]) -> list[_Item]:
+def _ignored_protected(
+    scope: Scope, rule_dirs: Sequence[str], seen: set[str]
+) -> list[tuple[str, str]]:
     """Protected config files hidden from git via ignore rules (outside real dependency folders,
     `.husky/_/` hook shims, and root build outputs). Unchanged pre-existing files recorded at plan
     approval are not flagged."""
@@ -494,7 +496,7 @@ def _ignored_protected(scope: Scope, rule_dirs: Sequence[str], seen: set[str]) -
     )
     dep_dirs = _IGNORED_DEP_DIRS | {PurePosixPath(name).name for name in context.settings.dep_dirs}
     recorded = scope.local_files
-    items: list[_Item] = []
+    found: list[tuple[str, str]] = []
     for path in sorted(name for name in (out or "").split("\0") if name and name not in seen):
         kind = check_files.kind(path, rule_dirs)
         if not kind or _skip_ignored_protected(context.root, path, kind, dep_dirs):
@@ -505,20 +507,22 @@ def _ignored_protected(scope: Scope, rule_dirs: Sequence[str], seen: set[str]) -
             and _digest(context.root / path) == recorded[path]
         ):
             continue
-        items.append(_Item(f"protected-path:{path}", f"{path}: {kind}, ignored"))
-    return items
+        found.append((path, f"{kind}, ignored"))
+    return found
 
 
-def _protected_changes(scope: Scope, rule_dirs: Sequence[str]) -> list[_Item]:
-    states = _states(scope)
+def protected_changes(scope: Scope, rule_dirs: Sequence[str]) -> list[tuple[str, str]]:
+    """(path, what its change means) for every path the branch touched whose change decides
+    how the checks run. `rule_dirs` are the folders of the custom lint rules."""
+    touched = states(scope)
     setup_files = check_files.setup_targets(scope.context.root)
     changes = (
         (path, _change(scope, path, state, rule_dirs, setup_files))
-        for path, state in sorted(states.items())
+        for path, state in sorted(touched.items())
     )
-    items = [_Item(f"protected-path:{path}", f"{path}: {what}") for path, what in changes if what]
-    items += _ignored_protected(scope, rule_dirs, set(states))
-    return sorted(items, key=lambda item: item.approval)
+    found = [(path, what) for path, what in changes if what]
+    found += _ignored_protected(scope, rule_dirs, set(touched))
+    return sorted(found, key=lambda pair: pair[0])
 
 
 def _checks_unchanged(scope: Scope) -> Result:
@@ -529,9 +533,10 @@ def _checks_unchanged(scope: Scope) -> Result:
         rule_dirs = rules.folders(scope.context.root)
     except UsageError as error:
         return Result(CHECKS_UNCHANGED, "fail", str(error))
-    return _settled(
+    changes = protected_changes(scope, rule_dirs)
+    return settled(
         CHECKS_UNCHANGED,
-        _protected_changes(scope, rule_dirs),
+        [Item(f"protected-path:{path}", f"{path}: {what}") for path, what in changes],
         scope,
         "no file that decides how the checks run changed",
         "files that decide how the checks run changed",
@@ -590,7 +595,7 @@ def _protected_files(scope: Scope) -> Result:
     if problems:
         detail = f"local files differ from the plan approval: {'; '.join(problems)}"
         return Result(PROTECTED_FILES, "fail", detail)
-    files = _many(len(paths), "local file")
+    files = many(len(paths), "local file")
     return Result(PROTECTED_FILES, "pass", f"{files} as recorded when the plan was approved")
 
 
@@ -627,14 +632,14 @@ def _active(tests: Iterable[TestCase]) -> Counter[str]:
     return Counter(test.full_name for test in tests if not test.skipped)
 
 
-def _removed(touched: _Touched) -> list[_Item]:
+def _removed(touched: _Touched) -> list[Item]:
     file = touched.base
     if touched.now is None:
-        tests = _many(file.active.total(), "test")
-        gone = _Item(f"test-file-removed:{file.path}", f"{file.path} with {tests}")
+        tests = many(file.active.total(), "test")
+        gone = Item(f"test-file-removed:{file.path}", f"{file.path} with {tests}")
         return [gone] if file.active else []
     return [
-        _Item(f"test-removed:{touched.now}::{name}", f'{touched.now}: "{name}"')
+        Item(f"test-removed:{touched.now}::{name}", f'{touched.now}: "{name}"')
         for name in sorted(file.active - _active(touched.tests))
     ]
 
@@ -657,24 +662,24 @@ def _test_count(scope: Scope) -> Result:
     before = sum(file.active.total() for file in base.files)
     left = before - sum(found.base.active.total() for found in touched)
     after = left + sum(_active(tests).total() for tests in now.values())
-    counts = f"{_many(after, 'test')}, {before} on the base commit"
+    counts = f"{many(after, 'test')}, {before} on the base commit"
     if after >= before:
         return Result(TEST_COUNT, "pass", counts)
     items = [item for found in touched for item in _removed(found)]
-    return _settled(TEST_COUNT, items, scope, counts, f"{counts}, removed")
+    return settled(TEST_COUNT, items, scope, counts, f"{counts}, removed")
 
 
-def _fewer(touched: _Touched) -> _Item | None:
+def _fewer(touched: _Touched) -> Item | None:
     file = touched.base
     if touched.now is None:
-        had = _many(file.assertions, "assertion")
-        gone = _Item(f"test-file-removed:{file.path}", f"{file.path} is gone with {had}")
+        had = many(file.assertions, "assertion")
+        gone = Item(f"test-file-removed:{file.path}", f"{file.path} is gone with {had}")
         return gone if file.assertions else None
     count = sum(test.assertions for test in touched.tests)
     if count >= file.assertions:
         return None
-    counts = f"{_many(count, 'assertion')}, {file.assertions} on the base commit"
-    return _Item(f"assertions:{touched.now}", f"{touched.now}: {counts}")
+    counts = f"{many(count, 'assertion')}, {file.assertions} on the base commit"
+    return Item(f"assertions:{touched.now}", f"{touched.now}: {counts}")
 
 
 def _assertions_kept(scope: Scope) -> Result:
@@ -688,7 +693,7 @@ def _assertions_kept(scope: Scope) -> Result:
     except ast_engine.SyntaxEngineError as error:
         return ast_engine.failed_check(ASSERTIONS_KEPT, error)
     items = [item for found in _touched(scope, now) if (item := _fewer(found))]
-    return _settled(
+    return settled(
         ASSERTIONS_KEPT,
         items,
         scope,
