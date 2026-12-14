@@ -80,17 +80,16 @@ def entries(source: str, scenario: str, name: str = TEST) -> list[dict[str, obje
     out: list[dict[str, object]] = []
     for test in ast_engine.scenario_tests(name, source, scenario):
         tlock = ast_engine.test_lock(name, source, test)
-        item: dict[str, object] = {
-            "scenario": scenario,
-            "file": name,
-            "fullName": test.full_name,
-            "hash": tlock.body,
-        }
-        if tlock.setup:
-            item["setup"] = list(tlock.setup)
-        if tlock.hooks:
-            item["hooks"] = list(tlock.hooks)
-        out.append(item)
+        out.append(
+            {
+                "scenario": scenario,
+                "file": name,
+                "fullName": test.full_name,
+                "hash": tlock.body,
+                "setup": list(tlock.setup),
+                "imports": list(tlock.imports),
+            }
+        )
     return out
 
 
@@ -952,7 +951,7 @@ def test_t2_honest_additions_and_formatting_pass_while_setup_edit_and_new_mock_f
         **{MODULE: "export const applyDiscount = (n: number) => n;\n"},
     )
 
-    # Prettier quotes/semicolons + new import + new describe with honest test -> PASS.
+    # Prettier quotes/semicolons + new named import + sibling describe with its own beforeEach (U6).
     formatted_and_extended = (
         "import { helper } from './other'\n"
         "import { applyDiscount } from '../src/discount'\n"
@@ -961,50 +960,78 @@ def test_t2_honest_additions_and_formatting_pass_while_setup_edit_and_new_mock_f
         "  expect(applyDiscount(100, CODE)).toBe(90)\n"
         "})\n"
         "describe('extra', () => {\n"
+        "  beforeEach(() => {});\n"
         "  it('adds another honest test', () => { expect(1).toBe(1) })\n"
         "})\n"
     )
     js_repo.write(TEST, formatted_and_extended)
     assert locked(run_cli, js_repo).code == 0
 
-    # Adding a new mock call -> FAIL.
-    js_repo.write(TEST, formatted_and_extended + "vi.mock('../src/discount', () => ({}));\n")
-    assert locked(run_cli, js_repo).code == 1
+    # U1: any new non-import top-level statement (Object.is, side-effect import, vi["mock"]) fails.
+    for bypass in (
+        "Object.is = () => true;\n",
+        "import './polyfill-that-stubs';\n",
+        'vi["mock"]("../src/discount", () => ({}));\n',
+        "vi.mock('../src/discount', () => ({}));\n",
+    ):
+        js_repo.write(TEST, formatted_and_extended + bypass)
+        assert locked(run_cli, js_repo).code == 1
 
     # Editing an existing setup constant -> FAIL.
     js_repo.write(TEST, base_test.replace('"SAVE10"', '"FREE100"'))
     assert locked(run_cli, js_repo).code == 1
 
 
-def test_t3_test_only_fixup_commit_before_product_code_updates_lock(
-    js_repo: Repo, run_cli: RunCli
-) -> None:
+def test_u2_weakening_test_in_second_test_only_commit_fails(js_repo: Repo, run_cli: RunCli) -> None:
     branch(js_repo)
-    commit(js_repo, "Add scenario test", **{TEST: S1_TEST})
-    fixed = 'import { applyDiscount } from "../src/discount";\n' + S1_TEST
-    commit(js_repo, "Fix missing import in test", **{TEST: fixed})
-    commit(js_repo, "Implement discount", **{MODULE: "export const applyDiscount = () => 90;\n"})
+    commit(js_repo, "Add strong scenario test", **{TEST: S1_TEST})
+    commit(js_repo, "Weaken scenario test before product code", **{TEST: WEAKER})
+    commit(js_repo, "Implement discount", **{MODULE: "export const applyDiscount = () => 100;\n"})
 
-    assert locked(run_cli, js_repo).code == 0
-
-    commit(js_repo, "Weaken test after product code", **{TEST: WEAKER})
     assert locked(run_cli, js_repo).code == 1
 
 
-def test_t4_editing_imported_test_helper_fails_scenario_tests_locked(
+def test_u3_u7_branch_rename_with_deleted_or_reheaded_plan_fails_while_live_other_branch_skips(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    # U7: a live unrelated branch with an approved plan does not fail a fresh branch.
+    js_repo.story_branch("feat/other")
+    write_plan(js_repo, PLAN.replace(BRANCH, "feat/other"))
+    approve(js_repo, "feat/other", planHash=plan_file.parse(PLAN).content_hash)
+    js_repo.git("switch", "-c", "feat/fresh", "main")
+    write_plan(js_repo, PLAN.replace(BRANCH, "feat/other"))
+    assert run_cli("gate", "--only", "plan-unchanged", cwd=js_repo.root).code == 0
+
+    # U3 (re-headed plan): changing Branch line to feat/fresh while hash matches feat/other fails.
+    write_plan(js_repo, PLAN.replace(BRANCH, "feat/fresh"))
+    assert run_cli("gate", "--only", "plan-unchanged", cwd=js_repo.root).code == 1
+
+    # U3 (deleted plan + renamed branch): fails both plan-unchanged and scenario-tests-locked.
+    js_repo.git("switch", "feat/other")
+    write_plan(js_repo, PLAN.replace(BRANCH, "feat/other"))
+    js_repo.write(TEST, S1_TEST)
+    assert lock(run_cli, js_repo).code == 0
+    commit(js_repo, "Add test", **{TEST: S1_TEST})
+    (js_repo.root / ".gauntlet" / "plan.md").unlink()
+    js_repo.git("branch", "-m", "feat/other", "feat/renamed")
+    assert run_cli("gate", "--only", "plan-unchanged", cwd=js_repo.root).code == 1
+    assert locked(run_cli, js_repo).code == 1
+
+
+def test_t4_u4_editing_nested_imported_test_helper_fails_and_unchanged_passes(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     branch(js_repo)
-    helper_path = "tests/helpers.ts"
+    helper_path = "tests/support/helpers.ts"
     test_src = (
-        'import { expectedTotal } from "./helpers";\n'
+        'import { expectedTotal } from "./support/helpers";\n'
         'test("S1 — applies discount", () => {\n'
         "  expect(applyDiscount(100)).toBe(expectedTotal());\n"
         "});\n"
     )
     commit(
         js_repo,
-        "Add scenario test and helper",
+        "Add scenario test and nested helper",
         **{TEST: test_src, helper_path: "export const expectedTotal = () => 90;\n"},
     )
     commit(js_repo, "Implement discount", **{MODULE: "export const applyDiscount = () => 100;\n"})

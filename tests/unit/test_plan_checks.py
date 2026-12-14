@@ -767,6 +767,24 @@ def test_t6_lockfile_with_listed_manifest_and_new_test_fixture_pass_plan_drift(
     assert result.code == 0
 
 
+def test_u5_fixtures_under_src_or_app_are_not_treated_as_test_support(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    discount_story(
+        js_repo,
+        **{
+            "src/fixtures/pricing.ts": "export const x = 1;\n",
+            "app/spec/page.tsx": "export default function Page() { return null; }\n",
+        },
+    )
+
+    result = only(run_cli, js_repo, "plan-drift")
+
+    assert result.code == 1
+    assert "src/fixtures/pricing.ts" in result.out
+    assert "app/spec/page.tsx" in result.out
+
+
 def test_part_size_counts_only_the_lines_that_differ_in_a_renamed_file(
     js_repo: Repo, run_cli: RunCli
 ) -> None:

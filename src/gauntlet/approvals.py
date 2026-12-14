@@ -94,3 +94,19 @@ def load(root: Path, branch: str | None) -> Approvals:
         local_files=_local_files(branch, fields["localFiles"]) if "localFiles" in fields else None,
         plan_hash=_plan_hash(branch, fields["planHash"]) if "planHash" in fields else None,
     )
+
+
+def plan_hashes(root: Path) -> dict[str, str]:
+    """{branch: planHash} for every valid branch record in `.gauntlet/approvals.json`. Malformed
+    entries of other branches are ignored here."""
+    try:
+        records = _records(root / APPROVALS_FILE)
+    except UsageError:
+        return {}
+    found: dict[str, str] = {}
+    for branch, raw in records.items():
+        if isinstance(raw, dict):
+            digest = cast(dict[str, object], raw).get("planHash")
+            if _is_hash(digest):
+                found[branch] = cast(str, digest)
+    return found

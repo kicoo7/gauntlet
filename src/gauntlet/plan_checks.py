@@ -10,7 +10,7 @@ the approved items of the branch lets the finding through."""
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from gauntlet import anticheat, approvals, git_ops, secret_scan
 from gauntlet import plan as plan_file
@@ -197,17 +197,42 @@ def _plan(story: Story) -> Result:
     return Result(PLAN, "pass", shape + part_note(story, plan))
 
 
-def _other_branch_approved(story: Story, plan: Absent) -> bool:
-    if plan.branch is None:
+def is_renamed_or_ancestor(root: Path, base: str, other: str) -> bool:
+    """Whether `other` was renamed away (no longer a local branch) or has commits above `base`
+    that are ancestors of HEAD. A live unrelated branch returns False."""
+    sha = git_ops.try_git("rev-parse", "--verify", "--quiet", f"refs/heads/{other}", cwd=root)
+    if sha is None:
+        return True
+    if sha.strip() == base:
         return False
-    return approvals.load(story.scope.context.root, plan.branch).plan_hash is not None
+    return git_ops.try_git("merge-base", "--is-ancestor", sha.strip(), "HEAD", cwd=root) is not None
+
+
+def _renamed_approval(story: Story, plan: Absent) -> str | None:
+    root, base = story.scope.context.root, story.scope.context.base
+    hashes = approvals.plan_hashes(root)
+    if plan.branch is not None:
+        if plan.branch in hashes and is_renamed_or_ancestor(root, base, plan.branch):
+            return plan.branch
+        return None
+    for other in sorted(hashes):
+        if other != story.branch and is_renamed_or_ancestor(root, base, other):
+            return other
+    return None
+
+
+def _reheaded_approval(story: Story, plan: Plan) -> str | None:
+    for other, digest in sorted(approvals.plan_hashes(story.scope.context.root).items()):
+        if other != story.branch and digest == plan.content_hash:
+            return other
+    return None
 
 
 def _plan_unchanged(story: Story) -> Result:
     """The scenarios and tasks of the plan are the ones the user approved."""
     plan = story.plan
     if isinstance(plan, Absent):
-        if story.plan_hash is not None or _other_branch_approved(story, plan):
+        if story.plan_hash is not None or _renamed_approval(story, plan) is not None:
             return Result(
                 PLAN_UNCHANGED,
                 "fail",
@@ -216,6 +241,13 @@ def _plan_unchanged(story: Story) -> Result:
             )
         return Result(PLAN_UNCHANGED, "skip", plan.reason)
     if story.plan_hash is None:
+        if other := _reheaded_approval(story, plan):
+            return Result(
+                PLAN_UNCHANGED,
+                "fail",
+                f"the plan was approved under branch '{other}', not '{story.branch}': "
+                f"restore the branch name or ask the user to approve {PLAN_FILE} again",
+            )
         return Result(PLAN_UNCHANGED, "skip", "plan not approved yet")
     if plan.content_hash == story.plan_hash:
         return Result(PLAN_UNCHANGED, "pass", "the scenarios and tasks are as the user approved")

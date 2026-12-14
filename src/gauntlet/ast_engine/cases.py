@@ -900,36 +900,17 @@ def _omitted_tests(parsed: Parsed) -> frozenset[int]:
 
 
 _NORM_PUNCT = frozenset({",", ";"})
-_HOOK_TOKENS = frozenset(
-    {
-        "mock",
-        "doMock",
-        "spyOn",
-        "stubGlobal",
-        "stubEnv",
-        "beforeEach",
-        "beforeAll",
-        "afterEach",
-        "afterAll",
-        "setup_function",
-        "setup_module",
-        "setup_method",
-        "setUp",
-        "setUpClass",
-        "monkeypatch",
-        "patch",
-    }
-)
 
 
 class TestLock(NamedTuple):
     """Formatter-independent lock components for a scenario test: `body` is the test's own
-    normalised digest, `setup` is the sorted unique digests of non-test setup statements in the
-    file, and `hooks` is the sorted digests of mock/spy/hook statements."""
+    normalised digest, `setup` is the sorted digests of all non-import setup statements in the
+    test's enclosing scopes (module root and enclosing describe/class blocks), and `imports` is
+    the sorted unique digests of named import statements in those scopes."""
 
     body: str
     setup: tuple[str, ...]
-    hooks: tuple[str, ...]
+    imports: tuple[str, ...]
 
 
 def _norm_digest(parsed: Parsed, top: Node) -> str:
@@ -953,71 +934,61 @@ def _norm_digest(parsed: Parsed, top: Node) -> str:
     return digest.hexdigest()
 
 
-def _is_hook_stmt(parsed: Parsed, stmt: Node) -> bool:
-    for inner in (stmt, *walk(stmt)):
-        if (
-            inner.type in ("identifier", "property_identifier")
-            and parsed.text(inner) in _HOOK_TOKENS
-        ):
-            return True
-    return False
+def _is_named_import(parsed: Parsed, stmt: Node) -> bool:
+    if parsed.python:
+        return stmt.type in ("import_statement", "import_from_statement")
+    return stmt.type == "import_statement" and any(
+        child.type == "import_clause" for child in stmt.named_children
+    )
 
 
-def _js_suite_stmts(
-    parsed: Parsed, call: Node, aliases: _Aliases, opt_vars: _OptionVars
-) -> list[Node]:
-    if (sc := _script_call(parsed, call, aliases, opt_vars)) is None or not sc.suite:
-        return []
-    cb = _script_callback(call)
-    body = cb.child_by_field_name("body") if cb is not None else None
-    return list(body.named_children) if body is not None and body.type == "statement_block" else []
+def _is_suite_stmt(parsed: Parsed, stmt: Node, aliases: _Aliases, opt_vars: _OptionVars) -> bool:
+    if stmt.type == "expression_statement" and stmt.named_children:
+        sc = _script_call(parsed, stmt.named_children[0], aliases, opt_vars)
+        return sc is not None and sc.suite
+    defn = stmt.child_by_field_name("definition") or stmt
+    return defn.type == "class_definition"
 
 
-def _suite_body_stmts(
-    parsed: Parsed, node: Node, aliases: _Aliases, opt_vars: _OptionVars
-) -> list[Node]:
-    if node.type == "expression_statement" and node.named_children:
-        return _js_suite_stmts(parsed, node.named_children[0], aliases, opt_vars)
-    defn = node.child_by_field_name("definition") or node
-    if defn.type == "class_definition":
-        return list(field(defn, "body").named_children)
-    return []
+def _enclosing_blocks(parsed: Parsed, node: Node) -> list[Node]:
+    blocks: list[Node] = []
+    cur = node.parent
+    while cur is not None:
+        if cur.type in ("program", "module", "statement_block", "block"):
+            blocks.append(cur)
+        cur = cur.parent
+    return blocks
 
 
-def _setup_and_hooks(parsed: Parsed) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def _scope_setup_and_imports(
+    parsed: Parsed, test_node: Node
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
     test_ids = _omitted_tests(parsed)
     aliases: _Aliases = {} if parsed.python else _script_aliases(parsed)
     opt_vars: _OptionVars = {} if parsed.python else _script_option_vars(parsed)
-    setup: set[str] = set()
-    hooks: list[str] = []
-    pending = list(parsed.root.named_children[::-1])
-    while pending:
-        stmt = pending.pop()
-        if stmt.id in test_ids or stmt.type == "comment":
-            continue
-        nested = _suite_body_stmts(parsed, stmt, aliases, opt_vars)
-        if nested:
-            pending.extend(nested[::-1])
-            continue
-        sig = _norm_digest(parsed, stmt)
-        setup.add(sig)
-        if _is_hook_stmt(parsed, stmt):
-            hooks.append(sig)
-    return tuple(sorted(setup)), tuple(sorted(hooks))
-
-
-@lru_cache(maxsize=32)
-def _cached_setup_and_hooks(parsed: Parsed) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    return _setup_and_hooks(parsed)
+    setup: list[str] = []
+    imports: set[str] = set()
+    for block in _enclosing_blocks(parsed, test_node):
+        for stmt in block.named_children:
+            if stmt.id in test_ids or stmt.type == "comment":
+                continue
+            if _is_suite_stmt(parsed, stmt, aliases, opt_vars):
+                continue
+            sig = _norm_digest(parsed, stmt)
+            if _is_named_import(parsed, stmt):
+                imports.add(sig)
+            else:
+                setup.append(sig)
+    return tuple(sorted(setup)), tuple(sorted(imports))
 
 
 def test_lock(path: StrPath, source: str, test: TestCase) -> TestLock:
-    """Formatter-independent lock of `test` and its file's setup/hook statements."""
+    """Formatter-independent lock of `test` and its enclosing scopes' setup and named imports."""
     parsed = parse(path, source)
     for case, node in _collect(parsed):
         if case == test:
-            setup, hooks = _cached_setup_and_hooks(parsed)
-            return TestLock(_norm_digest(parsed, node), setup, hooks)
+            setup, imports = _scope_setup_and_imports(parsed, node)
+            return TestLock(_norm_digest(parsed, node), setup, imports)
     raise ValueError(
         f"{parsed.path} has no test '{test.full_name}' on lines "
         f"{test.start_line} to {test.end_line}"

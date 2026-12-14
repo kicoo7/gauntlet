@@ -5,7 +5,7 @@ of each part."""
 import hashlib
 import re
 from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from gauntlet.errors import UsageError
@@ -92,7 +92,7 @@ class Absent:
     when it belongs to another branch, else None."""
 
     reason: str
-    branch: str | None = None
+    branch: str | None = field(default=None, compare=False)
 
 
 def _fenced(text: str) -> Iterator[tuple[str, str]]:

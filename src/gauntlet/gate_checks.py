@@ -14,17 +14,27 @@ from gauntlet.errors import UsageError
 TAIL_LINES = 40
 NAMED_FILES = 5
 _SUPPORT_DIRS = frozenset(
-    {"test", "tests", "spec", "specs", "__tests__", "fixtures", "__fixtures__", "__mocks__"}
+    {"test", "tests", "spec", "specs", "__tests__", "e2e", "fixtures", "__fixtures__", "__mocks__"}
 )
 _SUPPORT_FILES = frozenset({"conftest.py"})
+_WORKSPACE_ROOTS = frozenset({"packages", "apps"})
 
 
 def is_test_support(path: str) -> bool:
-    """Whether `path` is a test-support or fixture file inside a test folder (or `conftest.py`)."""
+    """Whether `path` lives under a top-level (or workspace-package) test root, or is
+    `conftest.py`. Paths under product roots such as `src/fixtures/` or `app/spec/` are False."""
     parts = PurePosixPath(path).parts
     if not parts:
         return False
-    return parts[-1] in _SUPPORT_FILES or any(part.lower() in _SUPPORT_DIRS for part in parts[:-1])
+    if parts[-1] in _SUPPORT_FILES:
+        return True
+    if len(parts) >= 2 and parts[0].lower() in _SUPPORT_DIRS:
+        return True
+    return (
+        len(parts) >= 4
+        and parts[0].lower() in _WORKSPACE_ROOTS
+        and parts[2].lower() in _SUPPORT_DIRS
+    )
 
 
 _PLACEHOLDER = re.compile(r"\{(files|tests|out)\}")

@@ -8,6 +8,7 @@ calls present in its file when locked, and any in-repo test helpers it imports. 
 test-only commit before the first product edit."""
 
 import json
+import os
 import posixpath
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -24,7 +25,7 @@ from gauntlet.errors import UsageError
 from gauntlet.gate_checks import NAMED_FILES, Result, is_test_support, matches_any
 from gauntlet.git_ops import Commit
 from gauntlet.plan import Absent, Plan
-from gauntlet.plan_checks import Story
+from gauntlet.plan_checks import Story, is_renamed_or_ancestor
 
 NAME = "scenario-tests-locked"
 LOCKS_FILE = "locks.json"
@@ -34,20 +35,22 @@ ALONE = f"commit the tests alone, or run {LOCK} before any product edit"
 _FIELDS = {"scenario": "scenario", "file": "file", "fullName": "full_name", "hash": "hash"}
 _HELPER_EXTS = ("", ".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs", ".py")
 _HELPER_INDEX = ("/index.ts", "/index.js", "/__init__.py")
+_WALK_SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "venv", ".tox", "dist", "build"})
 
 
 @dataclass(frozen=True)
 class Locked:
     """One scenario test: its scenario id, file, full name, formatter-normalised body hash,
-    and optional setup-statement digests, mock/hook digests, and imported test helper digests."""
+    enclosing-scope setup digests, named-import digests, and imported test helper digests."""
 
     scenario: str
     file: str
     full_name: str
     hash: str
     setup: tuple[str, ...] = ()
-    hooks: tuple[str, ...] = ()
+    imports: tuple[str, ...] = ()
     helpers: tuple[tuple[str, str], ...] = ()
+    has_scope: bool = False
 
     @property
     def place(self) -> tuple[str, str, str]:
@@ -121,8 +124,9 @@ def _locked(path: Path, branch: str, value: object) -> Locked:
     return Locked(
         **cast(dict[str, str], fields),
         setup=_str_tuple(entry.get("setup")),
-        hooks=_str_tuple(entry.get("hooks")),
+        imports=_str_tuple(entry.get("imports")),
         helpers=_helper_tuple(entry.get("helpers")),
+        has_scope="setup" in entry or "imports" in entry,
     )
 
 
@@ -194,8 +198,9 @@ def _in_source(
                     test.full_name,
                     tlock.body,
                     tlock.setup,
-                    tlock.hooks,
+                    tlock.imports,
                     helpers,
+                    has_scope=True,
                 )
             )
     return found
@@ -212,16 +217,19 @@ def _in_history(
         return []
 
 
-def _checkout_helpers(root: Path, settings: Config, files: Sequence[str]) -> dict[str, str]:
+def _checkout_helpers(root: Path, settings: Config) -> dict[str, str]:
+    """Read every in-repo test and test-support source file in the checkout (pruning dependency
+    and build folders) so relative helpers such as `./support/cart` or `../fixtures/cart`
+    resolve identically to `_commit_helpers`."""
     is_test = matches_any(settings.test_globs)
-    dirs = {Path(name).parent for name in files}
+    skip = _WALK_SKIP_DIRS | {Path(d).name for d in settings.dep_dirs}
     texts: dict[str, str] = {}
-    for rel_dir in dirs:
-        folder = root / rel_dir
-        if not folder.is_dir():
-            continue
-        for entry in folder.iterdir():
-            if not entry.is_file() or entry.is_symlink():
+    for folder, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in skip]
+        here = Path(folder)
+        for name in names:
+            entry = here / name
+            if entry.is_symlink():
                 continue
             rel = entry.relative_to(root).as_posix()
             if ast_engine.supported(rel) and (is_test(rel) or is_test_support(rel)):
@@ -235,7 +243,7 @@ def current(
     """The scenario tests the files of the checkout hold now. Raises SyntaxEngineError for a
     file that does not parse."""
     file_list = list(files)
-    helpers = _checkout_helpers(root, settings, file_list) if settings is not None else {}
+    helpers = _checkout_helpers(root, settings) if settings is not None else {}
     found: list[Locked] = []
     for name in file_list:
         source = (root / name).read_text(encoding="utf-8", errors="replace")
@@ -279,63 +287,23 @@ def _base_tests(scope: Scope, commits: Sequence[Commit], ids: Sequence[str]) -> 
     return [test for path, text in texts.items() for test in _in_history(path, text, ids)]
 
 
-def _split_prefix(settings: Config, commits: Sequence[Commit]) -> tuple[list[Commit], list[Commit]]:
-    """Split `commits` into the initial contiguous test-only prefix and the remaining commits
-    starting at the first commit that touches any product file."""
-    for idx, commit in enumerate(commits):
-        if any(not _is_test_or_support(settings, name) for name in commit.files):
-            return list(commits[:idx]), list(commits[idx:])
-    return list(commits), []
-
-
-def _prefix_locks(
-    root: Path,
-    settings: Config,
-    prefix: Sequence[Commit],
-    ids: Sequence[str],
-    places: set[tuple[str, str, str]],
-    contents: set[tuple[str, str]],
-) -> list[_First]:
-    if not prefix:
-        return []
-    last = prefix[-1]
-    helpers = _commit_helpers(root, settings, last.sha)
-    touched = sorted(
-        {
-            path
-            for commit in prefix
-            for path in commit.files
-            if path in helpers and _is_test_file(settings, path)
-        }
-    )
-    found: list[_First] = []
-    for path in touched:
-        for test in _in_history(path, helpers[path], ids, helpers):
-            if test.place not in places and test.content not in contents:
-                found.append(_First(test, last.sha, ()))
-            places.add(test.place)
-            contents.add(test.content)
-    return found
-
-
 def _first_commits(scope: Scope, ids: Sequence[str], known: Sequence[Locked]) -> list[_First]:
-    """Each scenario test the branch adds: tests in the initial test-only commit prefix are
-    locked from the last commit of that prefix; any test introduced later is locked from its
-    first commit, which must change no product file."""
+    """Each scenario test the branch adds, as the first of its commits that holds it wrote it.
+    A test of the base commit or of `known`, in the same place or with the same content in
+    another, is not added by the branch."""
     context = scope.context
     settings = context.settings
     commits = git_ops.commits_since(context.root, context.base)
-    seen = [*known, *_base_tests(scope, commits, ids)]
-    places, contents = {test.place for test in seen}, {test.content for test in seen}
-    prefix, later = _split_prefix(settings, commits)
-    found = _prefix_locks(context.root, settings, prefix, ids, places, contents)
     changes = [
         (commit, path, blob)
-        for commit in later
+        for commit in commits
         for path, blob in commit.files.items()
         if blob and _is_test_file(settings, path)
     ]
     blobs = git_ops.read_blobs(context.root, [blob for _, _, blob in changes])
+    seen = [*known, *_base_tests(scope, commits, ids)]
+    places, contents = {test.place for test in seen}, {test.content for test in seen}
+    found: list[_First] = []
     helper_cache: dict[str, dict[str, str]] = {}
     for (commit, path, _), blob in zip(changes, blobs, strict=True):
         if commit.sha not in helper_cache:
@@ -352,18 +320,21 @@ def _first_commits(scope: Scope, ids: Sequence[str], known: Sequence[Locked]) ->
     return found
 
 
+def _helpers_match(locked: Locked, candidate: Locked) -> bool:
+    if not locked.helpers:
+        return True
+    now_helpers = dict(candidate.helpers)
+    return all(now_helpers.get(hpath) == hdigest for hpath, hdigest in locked.helpers)
+
+
 def _lock_matches(locked: Locked, candidate: Locked) -> bool:
-    if candidate.content != locked.content:
+    if candidate.content != locked.content or not _helpers_match(locked, candidate):
         return False
-    if locked.setup and not set(locked.setup).issubset(candidate.setup):
-        return False
-    if locked.setup and (Counter(candidate.hooks) - Counter(locked.hooks)):
-        return False
-    if locked.helpers:
-        now_helpers = dict(candidate.helpers)
-        if any(now_helpers.get(hpath) != hdigest for hpath, hdigest in locked.helpers):
-            return False
-    return True
+    if not locked.has_scope:
+        return True
+    return Counter(candidate.setup) == Counter(locked.setup) and set(locked.imports).issubset(
+        candidate.imports
+    )
 
 
 def _change(locked: Locked, now: Sequence[Locked]) -> str | None:
@@ -411,20 +382,31 @@ def _test_files(story: Story, locked: Sequence[Locked]) -> list[str]:
     return [name for name in dict.fromkeys([*context.tests, *named]) if ast_engine.supported(name)]
 
 
-def _has_branch_records(root: Path, branch: str | None) -> bool:
-    if branch is None:
-        return False
-    return bool(recorded(root, branch)) or approvals.load(root, branch).plan_hash is not None
+def _has_renamed_lock_or_approval(story: Story, plan: Absent) -> bool:
+    root, base = story.scope.context.root, story.scope.context.base
+    hashes = approvals.plan_hashes(root)
+    if plan.branch is not None:
+        if not is_renamed_or_ancestor(root, base, plan.branch):
+            return False
+        return bool(recorded(root, plan.branch)) or plan.branch in hashes
+    lock_branches: set[str] = set()
+    with suppress(UsageError):
+        lock_branches = set(_records(locks_file(root)))
+    for other in sorted((lock_branches | set(hashes)) - {story.branch}):
+        if is_renamed_or_ancestor(root, base, other):
+            return True
+    return False
 
 
 def check(story: Story) -> Result:
     """Every scenario test is as it was locked: by the lock record of the branch, else by the
-    last test-only commit before the first product edit. A test with neither is not committed
-    yet, and a scenario without a test is left to the scenarios check."""
+    first commit of the branch that holds the test, which must change no product file. A test
+    with neither is not committed yet, and a scenario without a test is left to the scenarios
+    check."""
     plan, scope = story.plan, story.scope
     if isinstance(plan, Absent):
         root = scope.context.root
-        if recorded(root, story.branch) or _has_branch_records(root, plan.branch):
+        if recorded(root, story.branch) or _has_renamed_lock_or_approval(story, plan):
             return Result(
                 NAME,
                 "fail",
@@ -462,10 +444,9 @@ def _refused(reason: str, next_step: str) -> Verdict:
 
 def _dump_locked(test: Locked) -> dict[str, object]:
     entry: dict[str, object] = {key: getattr(test, name) for key, name in _FIELDS.items()}
-    if test.setup:
+    if test.has_scope:
         entry["setup"] = list(test.setup)
-    if test.hooks:
-        entry["hooks"] = list(test.hooks)
+        entry["imports"] = list(test.imports)
     if test.helpers:
         entry["helpers"] = dict(test.helpers)
     return entry
