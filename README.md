@@ -129,3 +129,35 @@ uv run ruff check .
 uv run ruff format --check .
 uv run pyright
 ```
+
+### Syntax engine
+
+`gauntlet.ast_engine` reads source files for the checks of the gate. It parses them in-process with [tree-sitter](https://tree-sitter.github.io/tree-sitter/) and never starts `node` or any other program. The checks listed under [The gate](#the-gate) do not call it yet.
+
+| Extension | Grammar |
+|---|---|
+| `.py` | Python |
+| `.js`, `.mjs`, `.cjs` | JavaScript, JSX included |
+| `.ts`, `.mts`, `.cts` | TypeScript |
+| `.tsx`, `.jsx` | TSX |
+
+| Function | Gives |
+|---|---|
+| `functions(path, source)` | Every function, method, arrow function and lambda with its lines and McCabe complexity. The same rules count Python and TypeScript, so equivalent code scores the same |
+| `imports(path, source)` | The module specifiers the file imports, with their lines |
+| `resolve_imports(root, files)` | The imports that lead to a file inside `root`: relative paths, `paths` and `baseUrl` of the nearest `tsconfig.json` or `jsconfig.json`, workspace package names, and Python modules under the root or a `src` folder |
+| `tests(path, source)` | The tests of a Jest, Vitest, pytest or unittest file: full name, lines, number of assertions, and whether the test is focused or skipped |
+| `scenario_tests(path, source, scenario_id)` | The tests whose name holds the scenario id as a whole word |
+| `body_hash(path, source, test)` | A hash of the test's syntax tree that whitespace, line breaks and comments do not change |
+| `mutants(path, source, lines)` | One-place changes to the code on the given lines, never inside comments, text, types, decorators or assertions |
+
+The caller passes the source text. Only `resolve_imports` reads files.
+
+A file is never skipped. When a source does not parse cleanly, every function raises `ParseError`, which names the file and the line of the first syntax error. For an extension without a grammar they raise `UnsupportedFileError`. A check catches their base class and fails:
+
+```python
+try:
+    found = ast_engine.functions(path, source)
+except ast_engine.SyntaxEngineError as error:
+    return ast_engine.failed_check("my-check", error)
+```
