@@ -4,12 +4,12 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-from gauntlet import gate_checks, git_ops, scenarios
+from gauntlet import gate_checks, git_ops, linters, scenarios
 from gauntlet.config import Config
 from gauntlet.gate_checks import Context, Result
 
-CHECKS = ("clean-tree", "lint", "types", "test", scenarios.NAME)
-_STOP_SCENARIOS = ("lint", "types", "test")
+CHECKS = ("clean-tree", "lint", linters.NAME, "types", "test", scenarios.NAME)
+_STOP_SCENARIOS = ("lint", linters.NAME, "types", "test")
 _AGAIN = "gauntlet-next gate"
 
 
@@ -27,6 +27,8 @@ def _scenarios(context: Context, done: Sequence[Result]) -> Result:
 def _check(name: str, context: Context, done: Sequence[Result]) -> Result:
     if name == "clean-tree":
         return gate_checks.clean_tree(context)
+    if name == linters.NAME:
+        return linters.check(context)
     if name == scenarios.NAME:
         return _scenarios(context, done)
     commands = context.settings.commands

@@ -17,6 +17,7 @@ def test_a_missing_file_gives_every_default(repo: Repo) -> None:
         commands=config.Commands(lint=None, types=None, test=None, scenario_test=None),
         source_exts=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"),
         test_globs=("**/*.spec.*", "**/*.test.*", "**/test_*.py", "**/*_test.py"),
+        linters={},
         extra={},
     )
 
@@ -72,6 +73,40 @@ def test_an_empty_commands_object_configures_no_command(repo: Repo) -> None:
     assert config.load(repo.root).commands == config.Commands()
 
 
+def test_a_lint_tool_is_switched_on_with_true_or_with_its_own_command_line(repo: Repo) -> None:
+    repo.write(
+        ".gauntlet.json",
+        '{"linters": {"ruff": true, "eslint": "pnpm exec eslint --format json", "ast-grep": true,'
+        ' "oxlint": "npx oxlint --format json --quiet"}}',
+    )
+
+    loaded = config.load(repo.root)
+
+    assert loaded.linters == {
+        "ruff": None,
+        "eslint": "pnpm exec eslint --format json",
+        "ast-grep": None,
+        "oxlint": "npx oxlint --format json --quiet",
+    }
+    assert loaded.extra == {}
+
+
+def test_an_empty_linters_object_switches_no_tool_on(repo: Repo) -> None:
+    repo.write(".gauntlet.json", '{"linters": {}}')
+
+    assert config.load(repo.root).linters == {}
+
+
+def test_a_lint_tool_the_gate_does_not_run_is_refused(repo: Repo) -> None:
+    repo.write(".gauntlet.json", '{"linters": {"ruff": true, "pylint": true, "biome": true}}')
+
+    with pytest.raises(UsageError, match="'linters.biome' is not a lint tool") as raised:
+        config.load(repo.root)
+
+    assert "eslint, oxlint, ruff, ast-grep" in str(raised.value)
+    assert ".gauntlet.json" in raised.value.next_step
+
+
 def test_a_command_the_gate_does_not_run_is_refused(repo: Repo) -> None:
     repo.write(".gauntlet.json", '{"commands": {"test": "npx jest", "scenarioTests": "npx jest"}}')
 
@@ -111,6 +146,15 @@ def test_unknown_keys_are_kept(repo: Repo) -> None:
         ("commands.types", '{"commands": {"types": null}}'),
         ("commands.test", '{"commands": {"test": "  "}}'),
         ("commands.scenarioTest", '{"commands": {"scenarioTest": ["npx", "jest"]}}'),
+        ("linters", '"ruff"'),
+        ("linters", '["ruff"]'),
+        ("linters", "true"),
+        ("linters.ruff", '{"linters": {"ruff": false}}'),
+        ("linters.eslint", '{"linters": {"eslint": ""}}'),
+        ("linters.oxlint", '{"linters": {"oxlint": " "}}'),
+        ("linters.ast-grep", '{"linters": {"ast-grep": 1}}'),
+        ("linters.ruff", '{"linters": {"ruff": ["ruff", "check"]}}'),
+        ("linters.ruff", '{"linters": {"ruff": null}}'),
         ("sourceExts", '".ts"'),
         ("sourceExts", '["ts"]'),
         ("sourceExts", '["."]'),

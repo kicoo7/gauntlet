@@ -1,0 +1,148 @@
+[
+{
+  "text": "console.log(\"x\")",
+  "range": {
+    "byteOffset": {
+      "start": 13,
+      "end": 29
+    },
+    "start": {
+      "line": 1,
+      "column": 0
+    },
+    "end": {
+      "line": 1,
+      "column": 16
+    }
+  },
+  "file": "src/a.ts",
+  "lines": "console.log(\"x\");",
+  "charCount": {
+    "leading": 0,
+    "trailing": 1
+  },
+  "language": "TypeScript",
+  "metaVariables": {
+    "single": {},
+    "multi": {
+      "ARGS": [
+        {
+          "text": "\"x\"",
+          "range": {
+            "byteOffset": {
+              "start": 25,
+              "end": 28
+            },
+            "start": {
+              "line": 1,
+              "column": 12
+            },
+            "end": {
+              "line": 1,
+              "column": 15
+            }
+          }
+        }
+      ]
+    },
+    "transformed": {}
+  },
+  "ruleId": "no-console",
+  "severity": "error",
+  "note": "Use logger.info instead.",
+  "message": "console.log is banned.\nFix: use the logger from src/log.ts\n",
+  "labels": [
+    {
+      "text": "console.log(\"x\")",
+      "range": {
+        "byteOffset": {
+          "start": 13,
+          "end": 29
+        },
+        "start": {
+          "line": 1,
+          "column": 0
+        },
+        "end": {
+          "line": 1,
+          "column": 16
+        }
+      },
+      "style": "primary"
+    }
+  ]
+},
+{
+  "text": "console.log(\"y\")",
+  "range": {
+    "byteOffset": {
+      "start": 41,
+      "end": 57
+    },
+    "start": {
+      "line": 3,
+      "column": 0
+    },
+    "end": {
+      "line": 3,
+      "column": 16
+    }
+  },
+  "file": "src/a.ts",
+  "lines": "console.log(\"y\");",
+  "charCount": {
+    "leading": 0,
+    "trailing": 1
+  },
+  "language": "TypeScript",
+  "metaVariables": {
+    "single": {},
+    "multi": {
+      "ARGS": [
+        {
+          "text": "\"y\"",
+          "range": {
+            "byteOffset": {
+              "start": 53,
+              "end": 56
+            },
+            "start": {
+              "line": 3,
+              "column": 12
+            },
+            "end": {
+              "line": 3,
+              "column": 15
+            }
+          }
+        }
+      ]
+    },
+    "transformed": {}
+  },
+  "ruleId": "no-console",
+  "severity": "error",
+  "note": "Use logger.info instead.",
+  "message": "console.log is banned.\nFix: use the logger from src/log.ts\n",
+  "labels": [
+    {
+      "text": "console.log(\"y\")",
+      "range": {
+        "byteOffset": {
+          "start": 41,
+          "end": 57
+        },
+        "start": {
+          "line": 3,
+          "column": 0
+        },
+        "end": {
+          "line": 3,
+          "column": 16
+        }
+      },
+      "style": "primary"
+    }
+  ]
+}
+]
