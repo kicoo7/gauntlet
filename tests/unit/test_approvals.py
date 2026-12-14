@@ -25,7 +25,14 @@ def test_the_record_of_a_branch_holds_its_approved_items_and_its_local_files(
 
     found = approvals.load(tmp_path, "feat/cart")
 
-    assert found == Approvals(frozenset(items), {".env": HASH})
+    assert found == Approvals(frozenset(items), {".env": HASH}, None)
+
+
+def test_the_record_of_a_branch_holds_the_hash_of_its_approved_plan(tmp_path: Path) -> None:
+    record(tmp_path, {"feat/cart": {"planHash": HASH}, "feat/other": {"planHash": "b" * 64}})
+
+    assert approvals.load(tmp_path, "feat/cart") == Approvals(plan_hash=HASH)
+    assert approvals.load(tmp_path, "feat/cart").local_files is None
 
 
 def test_a_missing_file_approves_nothing(tmp_path: Path) -> None:
@@ -74,6 +81,9 @@ def test_a_record_without_items_approves_nothing_and_keeps_its_local_files(
             {"feat/cart": {"items": ["assertions:a", 3]}},
             "must hold a list of approval ids in 'items' of the branch 'feat/cart'",
         ),
+        ({"feat/cart": {"planHash": "abc"}}, "must hold a SHA-256 in 'planHash' of the branch"),
+        ({"feat/cart": {"planHash": None}}, "must hold a SHA-256 in 'planHash' of the branch"),
+        ({"feat/cart": {"planHash": HASH + "a"}}, "must hold a SHA-256 in 'planHash'"),
         (
             {"feat/cart": {"localFiles": [".env"]}},
             "must hold an object of file paths with their SHA-256 in 'localFiles' of the branch "

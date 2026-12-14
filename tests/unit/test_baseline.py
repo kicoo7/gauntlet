@@ -209,7 +209,14 @@ def test_json_names_the_baseline_and_whether_it_was_cached(repo: Repo, run_cli: 
 
     assert json.loads(first.out)["baseline"] == {"sha": base, "cached": False}
     assert json.loads(second.out)["baseline"] == {"sha": base, "cached": True}
-    assert list(json.loads(second.out)) == ["ok", "base", "baseline", "checks", "approvalsUsed"]
+    assert list(json.loads(second.out)) == [
+        "ok",
+        "base",
+        "baseline",
+        "tier",
+        "checks",
+        "approvalsUsed",
+    ]
     assert (len(first.out.splitlines()), len(second.out.splitlines())) == (1, 1)
 
 

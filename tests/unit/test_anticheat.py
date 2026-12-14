@@ -15,9 +15,11 @@ from tests.stories import (
     checks,
     failed,
     only,
+    plan_text,
     publish,
     sha256,
     story,
+    write_plan,
 )
 
 RULE = "id: no-raw-fetch\nlanguage: TypeScript\nrule:\n  pattern: fetch($$$ARGS)\n"
@@ -102,6 +104,11 @@ def test_the_anti_cheat_checks_are_named_in_the_order_the_gate_runs_them() -> No
     assert list(gate.CHECKS) == [
         "clean-tree",
         *anticheat.NAMES,
+        "plan",
+        "plan-unchanged",
+        "plan-drift",
+        "part-size",
+        "scenario-tests-locked",
         "lint",
         "rules",
         "types",
@@ -115,7 +122,8 @@ def test_a_failed_anti_cheat_check_does_not_stop_the_later_checks_but_skips_the_
 ) -> None:
     publish(js_repo, {".gauntlet.json": json.dumps({"commands": {"lint": "true"}})})
     story(js_repo, {"src/cart.ts": CART + "// @ts-ignore\nexport const empty: number = '';\n"})
-    js_repo.write(".gauntlet/plan.md", "```gherkin\nScenario: S1 — an empty cart\n```\n")
+    scenario = "Scenario: S1 — an empty cart\n"
+    write_plan(js_repo, plan_text(scenario, ["src/cart.test.ts"], ["src/cart.ts"]))
 
     result = run_cli("gate", cwd=js_repo.root)
 
@@ -130,6 +138,11 @@ def test_a_failed_anti_cheat_check_does_not_stop_the_later_checks_but_skips_the_
         "SKIP protected-files",
         "PASS test-count",
         "PASS assertions-kept",
+        "PASS plan",
+        "SKIP plan-unchanged",
+        "PASS plan-drift",
+        "PASS part-size",
+        "SKIP scenario-tests-locked",
         "PASS lint",
         "SKIP rules",
         "SKIP types",

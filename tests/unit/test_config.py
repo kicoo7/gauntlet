@@ -20,6 +20,8 @@ def test_a_missing_file_gives_every_default(repo: Repo) -> None:
         test_globs=("**/*.spec.*", "**/*.test.*", "**/test_*.py", "**/*_test.py"),
         linters={},
         protected_local_globs=(".env*",),
+        risk_globs=(),
+        low_risk_globs=("**/*.md", "docs/**"),
         extra={},
     )
 
@@ -123,9 +125,9 @@ def test_a_command_the_gate_does_not_run_is_refused(repo: Repo) -> None:
 
 
 def test_unknown_keys_are_kept(repo: Repo) -> None:
-    repo.write(".gauntlet.json", '{"crapMax": 6, "riskGlobs": ["src/auth/**"], "bench": null}')
+    repo.write(".gauntlet.json", '{"crapMax": 6, "owners": ["src/auth/**"], "bench": null}')
 
-    assert config.load(repo.root).extra == {"riskGlobs": ["src/auth/**"], "bench": None}
+    assert config.load(repo.root).extra == {"owners": ["src/auth/**"], "bench": None}
 
 
 @pytest.mark.parametrize(
@@ -179,6 +181,10 @@ def test_unknown_keys_are_kept(repo: Repo) -> None:
         ("protectedLocalGlobs", '".env*"'),
         ("protectedLocalGlobs", '[""]'),
         ("protectedLocalGlobs", "[7]"),
+        ("riskGlobs", '"db/**"'),
+        ("riskGlobs", '[""]'),
+        ("lowRiskGlobs", "[null]"),
+        ("lowRiskGlobs", "{}"),
     ],
 )
 def test_a_wrong_value_fails_and_names_its_key(repo: Repo, key: str, value: str) -> None:
@@ -201,6 +207,24 @@ def test_a_wrong_list_of_globs_is_refused_with_an_example_of_its_own(repo: Repo)
         'not ".env"'
     )
     assert 'must be a list of glob patterns like "**/*.test.*"' in str(tests.value)
+
+
+def test_the_file_sets_the_risk_globs_and_an_empty_list_leaves_no_low_risk_file(
+    repo: Repo,
+) -> None:
+    repo.write(".gauntlet.json", '{"riskGlobs": ["db/**", "src/auth/**"], "lowRiskGlobs": []}')
+    loaded = config.load(repo.root)
+    repo.write(".gauntlet.json", '{"riskGlobs": "db", "lowRiskGlobs": ["notes/**"]}')
+    with pytest.raises(UsageError) as risk:
+        config.load(repo.root)
+    repo.write(".gauntlet.json", '{"lowRiskGlobs": 7}')
+    with pytest.raises(UsageError) as low:
+        config.load(repo.root)
+
+    assert (loaded.risk_globs, loaded.low_risk_globs) == (("db/**", "src/auth/**"), ())
+    assert loaded.extra == {}
+    assert 'must be a list of glob patterns like "db/migrations/**"' in str(risk.value)
+    assert 'must be a list of glob patterns like "docs/**"' in str(low.value)
 
 
 def test_an_empty_list_of_protected_local_globs_protects_no_file_by_name(repo: Repo) -> None:

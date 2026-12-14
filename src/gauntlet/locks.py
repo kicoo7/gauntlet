@@ -1,0 +1,699 @@
+"""Locked scenario tests. A scenario test is a test whose name carries a scenario id of the
+plan as a whole word. It is locked at a commit: either the first commit of the branch that adds
+it (which must change no product file), or the commit recorded by `gauntlet-next lock tests`.
+
+The `scenarios` check proves every locked scenario by running the locked commit's test and
+test-support files against the base commit and against a throwaway tree of HEAD. Later edits to
+test files are free: they cannot weaken the proof because the proof runs the locked version.
+Approving `unlock-test:<scenario>` moves that scenario's lock point to HEAD."""
+
+import json
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import NamedTuple, cast
+
+from gauntlet import approvals, ast_engine, atomic, git_ops
+from gauntlet import plan as plan_file
+from gauntlet.anticheat import Scope, many
+from gauntlet.config import Config
+from gauntlet.errors import UsageError
+from gauntlet.gate_checks import (
+    NAMED_FILES,
+    Result,
+    is_test_support,
+    matches_any,
+    product_support_files,
+)
+from gauntlet.git_ops import Commit
+from gauntlet.plan import Absent, Plan
+from gauntlet.plan_checks import Story, continues_record
+
+NAME = "scenario-tests-locked"
+LOCKS_FILE = "locks.json"
+LOCK = "gauntlet-next lock tests"
+ALONE = f"commit the tests alone, or run {LOCK} before any product edit"
+
+_FIELDS = {"scenario": "scenario", "file": "file", "fullName": "full_name", "commit": "commit"}
+
+
+@dataclass(frozen=True)
+class Locked:
+    """One scenario test locked at a commit: its scenario id, file, full name, the commit SHA
+    that holds the locked test and test-support files, and the optional plan hash."""
+
+    scenario: str
+    file: str
+    full_name: str
+    commit: str
+    plan_hash: str | None = None
+
+
+class _First(NamedTuple):
+    """A scenario test as the first commit that holds it wrote it. `product` are the files
+    that are no test or test-support files and that the commit changes too."""
+
+    test: Locked
+    commit: str
+    product: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Resolved:
+    """Lock resolution for a story with a valid Plan."""
+
+    locked: tuple[Locked, ...]
+    mixed: tuple[_First, ...]
+    invalid: tuple[str, ...]
+    unlocked: tuple[str, ...]
+    by_scenario: Mapping[str, tuple[str | None, tuple[str, ...]]]
+
+
+class Verdict(NamedTuple):
+    ok: bool
+    next_step: str
+
+
+def locks_file(root: Path) -> Path:
+    """The file that holds the lock records of every branch of the clone. It lies in the git
+    directory, so every worktree of the clone shares it and no checkout shows it."""
+    return git_ops.state_dir(root) / LOCKS_FILE
+
+
+def _malformed(path: Path, problem: str) -> UsageError:
+    return UsageError(
+        f"{path} {problem}",
+        f"delete {path}, then run the same command again: the scenario tests are then locked as "
+        "their first commits hold them",
+    )
+
+
+def _records(path: Path) -> dict[str, object]:
+    try:
+        raw = cast(object, json.loads(path.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        raise _malformed(path, f"cannot be read as JSON: {error}") from error
+    if not isinstance(raw, dict):
+        raise _malformed(path, "must hold one JSON object with the locked tests of each branch")
+    return cast(dict[str, object], raw)
+
+
+def _locked(path: Path, branch: str, value: object) -> Locked:
+    entry = cast(dict[str, object], value) if isinstance(value, dict) else {}
+    fields = {name: entry.get(key) for key, name in _FIELDS.items()}
+    if not all(isinstance(field, str) for field in fields.values()):
+        raise _malformed(
+            path, f"must hold scenario, file, fullName and commit for each test of '{branch}'"
+        )
+    raw_hash = entry.get("planHash")
+    plan_hash = raw_hash if isinstance(raw_hash, str) else None
+    return Locked(**cast(dict[str, str], fields), plan_hash=plan_hash)
+
+
+def recorded(root: Path, branch: str | None) -> tuple[Locked, ...]:
+    """The scenario tests `gauntlet-next lock tests` recorded for the branch. A missing file, a
+    branch without a record and a detached HEAD give none. A file that cannot be read as lock
+    records stops the command."""
+    path = locks_file(root)
+    records = _records(path)
+    if branch not in records:
+        return ()
+    tests = records[branch]
+    if not isinstance(tests, list):
+        raise _malformed(path, f"must hold a list of locked tests for the branch '{branch}'")
+    return tuple(_locked(path, branch, test) for test in cast(list[object], tests))
+
+
+def _in_source(
+    name: str, source: str, ids: Sequence[str], commit: str, plan_hash: str | None = None
+) -> list[Locked]:
+    return [
+        Locked(scenario, name, test.full_name, commit, plan_hash)
+        for scenario in ids
+        for test in ast_engine.scenario_tests(name, source, scenario)
+    ]
+
+
+def _in_source_quiet(
+    name: str, source: str, ids: Sequence[str], commit: str, plan_hash: str | None = None
+) -> list[Locked]:
+    try:
+        return _in_source(name, source, ids, commit, plan_hash)
+    except ast_engine.SyntaxEngineError:
+        return []
+
+
+def current(
+    root: Path, files: Iterable[str], ids: Sequence[str], commit: str, plan_hash: str | None = None
+) -> list[Locked]:
+    """The scenario tests the files of the checkout hold now, tagged with `commit`. Raises
+    SyntaxEngineError for a file that does not parse."""
+    found: list[Locked] = []
+    for name in files:
+        source = (root / name).read_text(encoding="utf-8", errors="replace")
+        found += _in_source(name, source, ids, commit, plan_hash)
+    return found
+
+
+def _scenario_ids(plan: Plan) -> list[str]:
+    return list(dict.fromkeys(scenario.id for scenario in plan.scenarios if scenario.id))
+
+
+def _is_test_file(settings: Config, path: str) -> bool:
+    return matches_any(settings.test_globs)(path) and ast_engine.supported(path)
+
+
+def _is_test_or_support(
+    settings: Config, path: str, promoted: frozenset[str] = frozenset()
+) -> bool:
+    return matches_any(settings.test_globs)(path) or (
+        is_test_support(path) and path not in promoted
+    )
+
+
+def _is_ancestor(root: Path, older: str, newer: str) -> bool:
+    return git_ops.try_git("merge-base", "--is-ancestor", older, newer, cwd=root) is not None
+
+
+def _history_product_files(
+    root: Path, settings: Config, base: str, end: str, promoted: frozenset[str]
+) -> list[str]:
+    """Non-test/support files touched by any commit from `base` to `end`."""
+    found: set[str] = set()
+    for commit in git_ops.commits_since(root, base, end):
+        for path in commit.files:
+            if not _is_test_or_support(settings, path, promoted):
+                found.add(path)
+    return sorted(found)
+
+
+def _read_at(root: Path, commit: str, paths: Sequence[str]) -> list[tuple[str, str]]:
+    blobs = git_ops.files_at(root, commit)
+    wanted = [(name, blobs[name]) for name in paths if name in blobs]
+    if not wanted:
+        return []
+    raw = git_ops.read_blobs(root, [sha for _, sha in wanted])
+    return [
+        (name, data.decode("utf-8", errors="replace"))
+        for (name, _), data in zip(wanted, raw, strict=True)
+    ]
+
+
+def _at_base(
+    root: Path, settings: Config, base: str, commits: Sequence[Commit], ids: Sequence[str]
+) -> set[tuple[str, str]]:
+    """(scenario, full_name) for every scenario test the base commit already holds in any file
+    the branch touched."""
+    present, deleted = git_ops.changed_files(root, base)
+    from_commits = {path for commit in commits for path in commit.files}
+    files = sorted(
+        path
+        for path in {*present, *deleted, *git_ops.renamed(root, base), *from_commits}
+        if _is_test_file(settings, path)
+    )
+    seen: set[tuple[str, str]] = set()
+    for name, source in _read_at(root, base, files):
+        for test in _in_source_quiet(name, source, ids, base):
+            seen.add((test.scenario, test.full_name))
+    return seen
+
+
+def _tests_in_commit(
+    root: Path, settings: Config, commit: Commit, ids: Sequence[str]
+) -> list[Locked]:
+    wanted = [name for name in commit.files if _is_test_file(settings, name)]
+    found: list[Locked] = []
+    for name, source in _read_at(root, commit.sha, wanted):
+        found += _in_source_quiet(name, source, ids, commit.sha)
+    return found
+
+
+def _first_commits(
+    scope: Scope, ids: Sequence[str], record: Sequence[Locked], promoted: frozenset[str]
+) -> list[_First]:
+    """First commit on the branch that adds each scenario test not already on the base or in the
+    lock record."""
+    root, settings, base = scope.context.root, scope.context.settings, scope.context.base
+    commits = git_ops.commits_since(root, base)
+    seen = _at_base(root, settings, base, commits, ids) | {
+        (t.scenario, t.full_name) for t in record
+    }
+    found: list[_First] = []
+    for commit in commits:
+        product = tuple(
+            path for path in commit.files if not _is_test_or_support(settings, path, promoted)
+        )
+        for test in _tests_in_commit(root, settings, commit, ids):
+            key = (test.scenario, test.full_name)
+            if key not in seen:
+                seen.add(key)
+                found.append(_First(test, commit.sha, product))
+    return found
+
+
+def _add_scenario_point(
+    by_scenario: dict[str, tuple[str | None, tuple[str, ...]]], test: Locked
+) -> None:
+    existing = by_scenario.get(test.scenario)
+    if existing is None:
+        by_scenario[test.scenario] = (test.commit, (test.file,))
+    elif existing[0] == test.commit and test.file not in existing[1]:
+        by_scenario[test.scenario] = (existing[0], (*existing[1], test.file))
+
+
+def _is_merged_old(root: Path, base: str, test: Locked, plan_hash: str) -> bool:
+    """Whether `test` is a stale lock record from an earlier merged story on the same branch."""
+    if not _is_ancestor(root, test.commit, base):
+        return False
+    if test.plan_hash is not None:
+        return test.plan_hash != plan_hash
+    return test.commit != base
+
+
+def _support_delta(
+    root: Path, settings: Config, base_sha: str, target_sha: str, promoted: frozenset[str]
+) -> tuple[dict[str, str], set[str]]:
+    base_blobs = {
+        p: sha
+        for p, sha in git_ops.files_at(root, base_sha).items()
+        if _is_test_or_support(settings, p, promoted)
+    }
+    target_blobs = {
+        p: sha
+        for p, sha in git_ops.files_at(root, target_sha).items()
+        if _is_test_or_support(settings, p, promoted)
+    }
+    changed = {p: sha for p, sha in target_blobs.items() if base_blobs.get(p) != sha}
+    deleted = {p for p in base_blobs if p not in target_blobs}
+    return changed, deleted
+
+
+def _first_test_only_commits(
+    root: Path, settings: Config, base: str, promoted: frozenset[str]
+) -> list[Commit]:
+    found: list[Commit] = []
+    for commit in git_ops.commits_since(root, base):
+        if any(not _is_test_or_support(settings, p, promoted) for p in commit.files):
+            break
+        found.append(commit)
+    return found
+
+
+def _rebased_commit(
+    root: Path, settings: Config, base: str, recorded_sha: str, promoted: frozenset[str]
+) -> str | None:
+    """If `recorded_sha` was rebased onto `base` without changing its test/support files,
+    return the matching pure test-only commit SHA in `base..HEAD`."""
+    if git_ops.try_git("cat-file", "-e", f"{recorded_sha}^{{commit}}", cwd=root) is None:
+        return None
+    old_base = git_ops.try_git("merge-base", recorded_sha, base, cwd=root)
+    if old_base is None:
+        return None
+    old_base_sha = old_base.strip()
+    if _history_product_files(root, settings, old_base_sha, recorded_sha, promoted):
+        return None
+    wanted = _support_delta(root, settings, old_base_sha, recorded_sha, promoted)
+    for commit in _first_test_only_commits(root, settings, base, promoted):
+        if _support_delta(root, settings, base, commit.sha, promoted) == wanted:
+            return commit.sha
+    return None
+
+
+def _record_problem(
+    root: Path, settings: Config, base: str, test: Locked, promoted: frozenset[str]
+) -> tuple[str | None, str | None]:
+    """Return `(effective_commit, error_message)` for a recorded lock."""
+    if _is_ancestor(root, test.commit, base):
+        return None, (
+            f'scenario test {test.scenario} "{test.full_name}" in {test.file} was locked at '
+            f"{test.commit[:12]}, which is not in the history of HEAD [unlock-test:{test.scenario}]"
+        )
+    if not _is_ancestor(root, test.commit, "HEAD"):
+        rebased = _rebased_commit(root, settings, base, test.commit, promoted)
+        if rebased is not None:
+            return rebased, None
+        return None, (
+            f'scenario test {test.scenario} "{test.full_name}" in {test.file} was locked at '
+            f"{test.commit[:12]}, which is not in the history of HEAD [unlock-test:{test.scenario}]"
+        )
+    touched = _history_product_files(root, settings, base, test.commit, promoted)
+    if touched:
+        return None, (
+            f'scenario test {test.scenario} "{test.full_name}" in {test.file} was locked at '
+            f"{test.commit[:12]}, after product code was already changed ({_format_many(touched)}) "
+            f"[unlock-test:{test.scenario}]"
+        )
+    return test.commit, None
+
+
+def _is_stale_record(
+    root: Path,
+    settings: Config,
+    base: str,
+    test: Locked,
+    plan_hash: str,
+    promoted: frozenset[str],
+) -> bool:
+    """Whether `test` is a stale record from an earlier merged or squash-merged story on the
+    same branch name."""
+    if _is_merged_old(root, base, test, plan_hash):
+        return True
+    return (
+        test.plan_hash is not None
+        and test.plan_hash != plan_hash
+        and not _is_ancestor(root, test.commit, "HEAD")
+        and _rebased_commit(root, settings, base, test.commit, promoted) is None
+    )
+
+
+def _sync_records(
+    root: Path,
+    settings: Config,
+    base: str,
+    branch: str | None,
+    plan_hash: str,
+    pure_firsts: Sequence[Locked],
+    resolved_scenarios: set[str],
+    promoted: frozenset[str],
+) -> None:
+    if branch is None:
+        return
+    raw_existing = recorded(root, branch)
+    kept = [
+        t
+        for t in raw_existing
+        if not _is_stale_record(root, settings, base, t, plan_hash, promoted)
+    ]
+    retagged = [
+        Locked(t.scenario, t.file, t.full_name, t.commit, plan_hash)
+        if t.scenario in resolved_scenarios and t.plan_hash != plan_hash
+        else t
+        for t in kept
+    ]
+    known = {(t.scenario, t.full_name) for t in retagged}
+    added = [
+        Locked(t.scenario, t.file, t.full_name, t.commit, plan_hash)
+        for t in pure_firsts
+        if (t.scenario, t.full_name) not in known
+        and not _history_product_files(root, settings, base, t.commit, promoted)
+    ]
+    updated = [*retagged, *added]
+    if updated != list(raw_existing):
+        _save(root, branch, updated)
+
+
+def _settle_locked(
+    scope: Scope,
+    record: Sequence[Locked],
+    pure_firsts: Sequence[Locked],
+    promoted: frozenset[str],
+) -> tuple[list[str], list[str], dict[str, tuple[str | None, tuple[str, ...]]]]:
+    root, settings, base = scope.context.root, scope.context.settings, scope.context.base
+    invalid: list[str] = []
+    unlocked: list[str] = []
+    by_scenario: dict[str, tuple[str | None, tuple[str, ...]]] = {}
+    for is_recorded, test in [*((True, t) for t in record), *((False, t) for t in pure_firsts)]:
+        approval = f"unlock-test:{test.scenario}"
+        if approval in scope.approved:
+            unlocked.append(approval)
+            by_scenario[test.scenario] = (None, ())
+        elif is_recorded:
+            effective, problem = _record_problem(root, settings, base, test, promoted)
+            if problem is not None:
+                invalid.append(problem)
+            elif effective is not None:
+                _add_scenario_point(
+                    by_scenario,
+                    Locked(test.scenario, test.file, test.full_name, effective, test.plan_hash),
+                )
+        else:
+            _add_scenario_point(by_scenario, test)
+    return invalid, unlocked, by_scenario
+
+
+def resolve(story: Story, *, persist: bool = False) -> Resolved:
+    """Resolve every scenario test lock point for `story` (which must have a valid `Plan`)."""
+    plan = story.plan
+    assert isinstance(plan, Plan)
+    scope = story.scope
+    root, settings, base = scope.context.root, scope.context.settings, scope.context.base
+    promoted = product_support_files(root, settings, scope.context.changed)
+    ids = _scenario_ids(plan)
+    record = [
+        test
+        for test in recorded(root, story.branch)
+        if test.scenario in ids
+        and not _is_stale_record(root, settings, base, test, plan.content_hash, promoted)
+    ]
+    firsts = _first_commits(scope, ids, record, promoted)
+    mixed = tuple(first for first in firsts if first.product)
+    pure_firsts = [first.test for first in firsts if not first.product]
+    invalid, unlocked, by_scenario = _settle_locked(scope, record, pure_firsts, promoted)
+    if persist:
+        _sync_records(
+            root,
+            settings,
+            base,
+            story.branch,
+            plan.content_hash,
+            pure_firsts,
+            set(by_scenario),
+            promoted,
+        )
+    return Resolved(
+        locked=tuple([*record, *pure_firsts]),
+        mixed=mixed,
+        invalid=tuple(invalid),
+        unlocked=tuple(dict.fromkeys(unlocked)),
+        by_scenario=by_scenario,
+    )
+
+
+def _mixed(first: _First) -> str:
+    test = first.test
+    return (
+        f'scenario test {test.scenario} "{test.full_name}" in {test.file} was first committed '
+        f"together with product code ({', '.join(first.product[:NAMED_FILES])} in "
+        f"{first.commit[:12]}): {ALONE}"
+    )
+
+
+def _lock_sha(root: Path, branch: str) -> str | None:
+    tests = recorded(root, branch)
+    return tests[0].commit if tests else None
+
+
+def _has_continued_other(story: Story, app_records: dict[str, tuple[str, str | None]]) -> bool:
+    root, base = story.scope.context.root, story.scope.context.base
+    for other in sorted(_records(locks_file(root))):
+        if other != story.branch and continues_record(root, base, other, _lock_sha(root, other)):
+            return True
+    return any(
+        other != story.branch and sha is not None and continues_record(root, base, other, sha)
+        for other, (_, sha) in sorted(app_records.items())
+    )
+
+
+def _has_renamed_lock_or_approval(story: Story, plan: Absent) -> bool:
+    root, base = story.scope.context.root, story.scope.context.base
+    app_records = approvals.plan_records(root)
+    if plan.branch is not None:
+        sha = _lock_sha(root, plan.branch) or (
+            app_records[plan.branch][1] if plan.branch in app_records else None
+        )
+        if not continues_record(root, base, plan.branch, sha):
+            return False
+        return bool(recorded(root, plan.branch)) or plan.branch in app_records
+    return _has_continued_other(story, app_records)
+
+
+def check(story: Story) -> Result:
+    """Every locked scenario test was first committed alone (or locked via `lock tests`) at a
+    commit in the history of HEAD. Edits after the lock commit are free because `scenarios`
+    proves the story using the locked commit's test and test-support files."""
+    plan, scope = story.plan, story.scope
+    if isinstance(plan, Absent):
+        root, base = scope.context.root, scope.context.base
+        has_active = any(
+            not _is_ancestor(root, t.commit, base) for t in recorded(root, story.branch)
+        )
+        if has_active or _has_renamed_lock_or_approval(story, plan):
+            return Result(
+                NAME,
+                "fail",
+                f"scenario tests are locked for this branch, and now {plan.reason}: restore "
+                f"{plan_file.PLAN_FILE}",
+            )
+        return Result(NAME, "skip", plan.reason)
+    resolved = resolve(story, persist=True)
+    if not resolved.locked and not resolved.mixed:
+        return Result(NAME, "skip", "no scenario test is committed or locked yet")
+    failures = [
+        *(_mixed(first) for first in resolved.mixed),
+        *resolved.invalid,
+    ]
+    if failures:
+        return Result(NAME, "fail", "; ".join(failures), approvals=resolved.unlocked)
+    note = f", {len(resolved.unlocked)} approved" if resolved.unlocked else ""
+    return Result(
+        NAME,
+        "pass",
+        f"{many(len(resolved.locked), 'scenario test')} as locked{note}",
+        approvals=resolved.unlocked,
+    )
+
+
+def _product_files(
+    root: Path, settings: Config, base: str, promoted: frozenset[str]
+) -> tuple[list[str], list[str]]:
+    """(the files that are no test or test-support files and differ from the base commit, the
+    test files the syntax engine reads that differ from it and exist)."""
+    present, deleted = git_ops.changed_files(root, base)
+    touched = sorted({*present, *deleted, *git_ops.renamed(root, base)})
+    tests = [name for name in present if _is_test_file(settings, name) and (root / name).is_file()]
+    return [name for name in touched if not _is_test_or_support(settings, name, promoted)], tests
+
+
+def _refused(reason: str, next_step: str) -> Verdict:
+    print(f"FAIL lock tests: {reason}", flush=True)
+    return Verdict(False, next_step)
+
+
+def _dump_locked(test: Locked) -> dict[str, object]:
+    entry: dict[str, object] = {key: getattr(test, name) for key, name in _FIELDS.items()}
+    if test.plan_hash is not None:
+        entry["planHash"] = test.plan_hash
+    return entry
+
+
+def _save(root: Path, branch: str, tests: Sequence[Locked]) -> None:
+    path = locks_file(root)
+    records = _records(path)
+    records[branch] = [_dump_locked(test) for test in tests]
+    try:
+        atomic.write(path, json.dumps(records, indent=2) + "\n")
+    except OSError as error:
+        raise UsageError(f"the lock record could not be saved as {path}: {error}") from error
+
+
+def _plan_of(root: Path, branch: str | None) -> tuple[str, Plan]:
+    if branch is None:
+        raise UsageError(
+            "HEAD is on no branch, and scenario tests are locked for a branch",
+            f"switch to the story branch, then run {LOCK} again",
+        )
+    plan = plan_file.read(root, branch)
+    if isinstance(plan, Absent):
+        raise UsageError(
+            f"{plan.reason}, so the scenarios of this branch are not known",
+            f"write the plan of this branch to {plan_file.PLAN_FILE}, then run {LOCK} again",
+        )
+    return branch, plan
+
+
+def _format_many(names: Sequence[str]) -> str:
+    more = f", and {len(names) - NAMED_FILES} more" if len(names) > NAMED_FILES else ""
+    return ", ".join(names[:NAMED_FILES]) + more
+
+
+def _lock_precheck(
+    root: Path, settings: Config, base: str, promoted: frozenset[str]
+) -> tuple[Verdict | None, list[str]]:
+    product, files = _product_files(root, settings, base, promoted)
+    if product:
+        differ = "differs" if len(product) == 1 else "differ"
+        return (
+            _refused(
+                f"{many(len(product), 'non-test file')} already {differ} from the base commit: "
+                f"{_format_many(product)}",
+                "keep the scenario tests as they are: they can be locked only before the first "
+                "product edit, and without a lock record they must be committed alone, before any "
+                "product file",
+            ),
+            [],
+        )
+    history_product = _history_product_files(root, settings, base, "HEAD", promoted)
+    if history_product:
+        return (
+            _refused(
+                f"{many(len(history_product), 'non-test file')} already touched in branch history "
+                f"since the base commit: {_format_many(history_product)}",
+                "keep the scenario tests as they are: they can be locked only before any product "
+                "commit on the branch",
+            ),
+            [],
+        )
+    dirty = git_ops.uncommitted(root)
+    if dirty:
+        return (
+            _refused(
+                f"uncommitted or untracked files exist: {_format_many(dirty)}",
+                f"commit the test files first, then run {LOCK} again",
+            ),
+            [],
+        )
+    return None, files
+
+
+def _save_new_locks(
+    root: Path,
+    settings: Config,
+    branch: str,
+    base: str,
+    plan_hash: str,
+    tests: Sequence[Locked],
+    promoted: frozenset[str],
+) -> Verdict:
+    active = [
+        t
+        for t in recorded(root, branch)
+        if not _is_stale_record(root, settings, base, t, plan_hash, promoted)
+    ]
+    known_scenarios = {t.scenario for t in active}
+    added = [t for t in tests if t.scenario not in known_scenarios]
+    if not added:
+        return _refused(
+            f"scenario tests already locked for branch '{branch}': changing a locked test "
+            "requires unlock-test:<scenario>",
+            "keep the locked scenario tests as they are, or ask the user for "
+            "unlock-test:<scenario>",
+        )
+    _save(root, branch, [*active, *added])
+    print(f"locked {many(len(added), 'scenario test')} of the branch '{branch}':", flush=True)
+    for test in added:
+        print(f'  {test.scenario} {test.file} "{test.full_name}"', flush=True)
+    return Verdict(True, "write the product code")
+
+
+def lock(root: Path, settings: Config, base_ref: str | None = None) -> Verdict:
+    """Record the current HEAD commit as the lock point of every unrecorded scenario test in the
+    changed test files of the branch. Refused once a file that is no test or test-support file
+    differs from the base commit, was touched in branch history since base, or while uncommitted
+    files exist. Existing active lock records are never overwritten."""
+    git_ops.exclude_local_paths(root)
+    branch, plan = _plan_of(root, git_ops.current_branch(root))
+    base = git_ops.base_commit(root, settings.default_branch, base_ref)
+    present, _ = git_ops.changed_files(root, base)
+    promoted = product_support_files(root, settings, present)
+    stop, files = _lock_precheck(root, settings, base, promoted)
+    if stop is not None:
+        return stop
+    head = git_ops.git("rev-parse", "HEAD", cwd=root).strip()
+    if _is_ancestor(root, head, base):
+        return _refused(
+            "HEAD has no commit since the base commit",
+            f"commit the test files first, then run {LOCK} again",
+        )
+    try:
+        tests = current(root, files, _scenario_ids(plan), head, plan.content_hash)
+    except ast_engine.SyntaxEngineError as error:
+        return _refused(str(error), f"make the file parse, then run {LOCK} again")
+    if not tests:
+        return _refused(
+            "no changed test file holds a scenario test",
+            "write the scenario tests with the scenario id in each name, as in 'S1 — applies "
+            f"the discount', then run {LOCK} again",
+        )
+    return _save_new_locks(root, settings, branch, base, plan.content_hash, tests, promoted)

@@ -2,6 +2,7 @@ import os
 import re
 import shlex
 import subprocess
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal, NamedTuple
@@ -12,6 +13,95 @@ from gauntlet.errors import UsageError
 
 TAIL_LINES = 40
 NAMED_FILES = 5
+_SUPPORT_DIRS = frozenset(
+    {
+        "test",
+        "tests",
+        "spec",
+        "specs",
+        "e2e",
+        "cypress",
+        "fixtures",
+        "__tests__",
+        "__fixtures__",
+        "__mocks__",
+    }
+)
+_ANY_DEPTH_SUPPORT_DIRS = frozenset({"__tests__", "__mocks__", "__fixtures__"})
+_SUPPORT_FILES = frozenset({"conftest.py"})
+_WORKSPACE_ROOTS = frozenset({"packages", "apps", "libs", "modules", "services"})
+
+
+def is_test_support(path: str) -> bool:
+    """Whether `path` is a test-support file: `conftest.py`, inside `__tests__`/`__mocks__`/
+    `__fixtures__` at any depth, or under a top-level (or workspace-package) test root. Paths
+    such as `src/fixtures/pricing.ts` or `app/spec/page.tsx` are False."""
+    parts = PurePosixPath(path).parts
+    if not parts:
+        return False
+    if parts[-1] in _SUPPORT_FILES:
+        return True
+    if any(part.lower() in _ANY_DEPTH_SUPPORT_DIRS for part in parts[:-1]):
+        return True
+    if len(parts) >= 2 and parts[0].lower() in _SUPPORT_DIRS:
+        return True
+    return (
+        len(parts) >= 4
+        and parts[0].lower() in _WORKSPACE_ROOTS
+        and parts[2].lower() in _SUPPORT_DIRS
+    )
+
+
+_STORY_FILE = re.compile(r"\.stor(?:y|ies)\.[^./]+$", re.IGNORECASE)
+
+
+def _is_story_file(path: str) -> bool:
+    return _STORY_FILE.search(PurePosixPath(path).name) is not None
+
+
+def _edges_quiet(root: Path, files: Sequence[str]) -> list[str]:
+    from gauntlet import ast_engine
+
+    targets: list[str] = []
+    for path in files:
+        try:
+            targets.extend(edge.target for edge in ast_engine.resolve_imports(root, [path]))
+        except (ast_engine.SyntaxEngineError, UsageError):
+            continue
+    return targets
+
+
+def product_support_files(root: Path, settings: Config, changed: Sequence[str]) -> frozenset[str]:
+    """Test-support files reachable via imports/re-exports from any changed non-test file
+    (excluding Storybook `*.stories.*`/`*.story.*` files). These count as product code, never as
+    test support."""
+    from gauntlet import ast_engine
+
+    is_test = matches_any(settings.test_globs)
+    queue = [
+        path
+        for path in changed
+        if not is_test(path)
+        and not is_test_support(path)
+        and not _is_story_file(path)
+        and ast_engine.supported(path)
+        and (root / path).is_file()
+    ]
+    visited: set[str] = set(queue)
+    promoted: set[str] = set()
+    while queue:
+        next_queue: list[str] = []
+        for target in _edges_quiet(root, queue):
+            if target in visited or is_test(target):
+                continue
+            visited.add(target)
+            if is_test_support(target):
+                promoted.add(target)
+            if ast_engine.supported(target) and (root / target).is_file():
+                next_queue.append(target)
+        queue = next_queue
+    return frozenset(promoted)
+
 
 _PLACEHOLDER = re.compile(r"\{(files|tests|out)\}")
 _GLOB_TOKEN = re.compile(r"\*\*/|\*\*|\*|\?|[^*?]+")
@@ -63,17 +153,23 @@ def glob_pattern(glob: str) -> re.Pattern[str]:
     return re.compile("".join(parts))
 
 
+def matches_any(globs: Sequence[str]) -> Callable[[str], bool]:
+    """A test that tells whether a whole path matches one of the globs."""
+    patterns = [glob_pattern(glob) for glob in globs]
+    return lambda path: any(pattern.fullmatch(path) for pattern in patterns)
+
+
 def context(root: Path, settings: Config, base: str, scratch: Path) -> Context:
     present, _ = git_ops.changed_files(root, base)
     here = [name for name in present if (root / name).is_file()]
-    globs = [glob_pattern(glob) for glob in settings.test_globs]
+    is_test = matches_any(settings.test_globs)
     return Context(
         root=root,
         settings=settings,
         base=base,
         changed=tuple(here),
         files=tuple(name for name in here if PurePosixPath(name).suffix in settings.source_exts),
-        tests=tuple(name for name in here if any(glob.fullmatch(name) for glob in globs)),
+        tests=tuple(name for name in here if is_test(name)),
         scratch=scratch,
     )
 

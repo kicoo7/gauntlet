@@ -3,10 +3,12 @@ tests of the secret scan."""
 
 import hashlib
 import json
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 
 from gauntlet import git_ops
 from gauntlet.approvals import APPROVALS_FILE
+from gauntlet.plan import PLAN_FILE
 from tests.conftest import Repo, Result, RunCli
 
 BRANCH = "feat/cart"
@@ -55,6 +57,41 @@ def approve(repo: Repo, branch: str = BRANCH, **record: object) -> None:
     """Write the local approvals file with this record for the branch."""
     git_ops.exclude_local_paths(repo.root)
     repo.write(APPROVALS_FILE, json.dumps({branch: record}))
+
+
+def _listed(paths: Sequence[str]) -> str:
+    return ", ".join(f"`{path}`" for path in paths)
+
+
+def plan_text(
+    scenarios: str, tests: Sequence[str], product: Sequence[str], branch: str = BRANCH
+) -> str:
+    """A whole plan as the planner writes it, with these lines in its gherkin block and one
+    part of two tasks: the first changes the test files and the second the product files."""
+    ids = ", ".join(re.findall(r"Scenario(?: Outline)?: (S\d+)", scenarios))
+    return (
+        "# Plan: Change the shop\n\n"
+        f"- **Branch:** `{branch}` · **Base:** `origin/main`\n\n"
+        "## 1. Problem & Goal\nThe shop must change. Nothing else does.\n\n"
+        f"## 2. Gherkin Scenarios\n```gherkin\nFeature: Shop\n\n{scenarios}```\n\n"
+        "## 3. Tasks\n\n"
+        f"### Part 1 of 1 · Change the shop · [{ids}]\n\n"
+        f"<details>\n<summary><strong>TASK-01</strong> · [{ids}] · Commit failing scenario "
+        "tests</summary>\n\n"
+        f"- **Read:** {_listed(product)}\n- **Change:** {_listed(tests)}\n"
+        "- **Steps:**\n  1. Write the failing tests.\n  2. Commit the test files alone.\n\n"
+        "</details>\n\n"
+        f"<details>\n<summary><strong>TASK-02</strong> · [{ids}] · Change the shop</summary>\n\n"
+        f"- **Read:** {_listed(tests)}\n- **Change:** {_listed(product)}\n"
+        "- **Steps:**\n  1. Make the tests pass.\n  2. Commit the task.\n\n"
+        "</details>\n"
+    )
+
+
+def write_plan(repo: Repo, text: str) -> None:
+    """Write the local plan file, which git leaves alone as in a real run."""
+    git_ops.exclude_local_paths(repo.root)
+    repo.write(PLAN_FILE, text)
 
 
 def sha256(repo: Repo, name: str) -> str:

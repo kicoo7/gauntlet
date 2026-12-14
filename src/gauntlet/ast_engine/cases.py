@@ -843,12 +843,12 @@ def _gap(parsed: Parsed, node: Node, start: int, end: int) -> bytes:
     return text if node.type in _RAW_GAPS else b"".join(text.split())
 
 
-def _parts(parsed: Parsed, node: Node) -> list[Node | bytes]:
+def _parts(parsed: Parsed, node: Node, omitted: frozenset[int] = frozenset()) -> list[Node | bytes]:
     parts: list[Node | bytes] = []
     position = node.start_byte
     for child in node.children:
         parts.append(_gap(parsed, node, position, child.start_byte))
-        if not child.is_extra:
+        if not child.is_extra and child.id not in omitted:
             parts.append(child)
         position = child.end_byte
     if node.children:
@@ -856,7 +856,7 @@ def _parts(parsed: Parsed, node: Node) -> list[Node | bytes]:
     return [part for part in parts if part]
 
 
-def _digest(parsed: Parsed, top: Node) -> str:
+def _digest(parsed: Parsed, top: Node, omitted: frozenset[int] = frozenset()) -> str:
     digest = hashlib.sha256()
     pending: list[Node | bytes] = [top]
     while pending:
@@ -864,8 +864,8 @@ def _digest(parsed: Parsed, top: Node) -> str:
         if isinstance(item, bytes):
             digest.update(b"\x00" + item)
             continue
-        parts = _parts(parsed, item)
-        token = b"" if parts else parsed.data[item.start_byte : item.end_byte]
+        parts = _parts(parsed, item, omitted)
+        token = b"" if item.children else parsed.data[item.start_byte : item.end_byte]
         digest.update(f"\x01{item.type}\x02{len(parts)}\x03".encode() + token)
         pending.extend(parts[::-1])
     return digest.hexdigest()

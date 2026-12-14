@@ -1,11 +1,12 @@
 """What the user approved for a story branch, read from `.gauntlet/approvals.json`, a local file
 that is never committed. This module only reads the file:
 
-    {"<branch>": {"localFiles": {"<path>": "<sha256>"}, "items": ["<approval id>"]}}
+    {"<branch>": {"planHash": "<sha256>", "localFiles": {"<path>": "<sha256>"},
+                  "items": ["<approval id>"]}}
 
-`localFiles` holds the SHA-256 of each protected local file as it was when the plan was approved,
-and `items` the ids of the exceptions the user approved since, such as
-`protected-path:package.json`."""
+`planHash` is the hash of the plan's scenarios and tasks as the user approved them, `localFiles`
+holds the SHA-256 of each protected local file as it was when the plan was approved, and `items`
+the ids of the exceptions the user approved since, such as `protected-path:package.json`."""
 
 import json
 import re
@@ -22,14 +23,17 @@ FIX = (
 )
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_COMMIT_SHA = re.compile(r"[0-9a-f]{7,64}")
 
 
 @dataclass(frozen=True)
 class Approvals:
-    """The record of one branch. `local_files` is None when no plan approval is recorded."""
+    """The record of one branch. `local_files` is None when no plan approval is recorded, and
+    `plan_hash` when the record holds no hash of the approved plan."""
 
     items: frozenset[str] = frozenset()
     local_files: Mapping[str, str] | None = None
+    plan_hash: str | None = None
 
 
 def _malformed(problem: str) -> UsageError:
@@ -69,6 +73,12 @@ def _local_files(branch: str, value: object) -> dict[str, str]:
     return cast(dict[str, str], files)
 
 
+def _plan_hash(branch: str, value: object) -> str:
+    if not _is_hash(value):
+        raise _malformed(f"must hold a SHA-256 in 'planHash' of the branch '{branch}'")
+    return cast(str, value)
+
+
 def load(root: Path, branch: str | None) -> Approvals:
     """What `.gauntlet/approvals.json` of the checkout records for `branch`. A missing file, a
     branch without a record and a detached HEAD give a record that approves nothing. A file
@@ -83,4 +93,29 @@ def load(root: Path, branch: str | None) -> Approvals:
     return Approvals(
         items=_items(branch, fields.get("items", [])),
         local_files=_local_files(branch, fields["localFiles"]) if "localFiles" in fields else None,
+        plan_hash=_plan_hash(branch, fields["planHash"]) if "planHash" in fields else None,
     )
+
+
+def plan_records(root: Path) -> dict[str, tuple[str, str | None]]:
+    """{branch: (planHash, commit_sha)} for every valid branch record in
+    `.gauntlet/approvals.json`. Malformed entries of other branches are ignored."""
+    try:
+        records = _records(root / APPROVALS_FILE)
+    except UsageError:
+        return {}
+    found: dict[str, tuple[str, str | None]] = {}
+    for branch, raw in records.items():
+        if isinstance(raw, dict):
+            fields = cast(dict[str, object], raw)
+            digest = fields.get("planHash")
+            commit = fields.get("commit")
+            sha = commit if isinstance(commit, str) and _COMMIT_SHA.fullmatch(commit) else None
+            if _is_hash(digest):
+                found[branch] = (cast(str, digest), sha)
+    return found
+
+
+def plan_hashes(root: Path) -> dict[str, str]:
+    """{branch: planHash} for every valid branch record in `.gauntlet/approvals.json`."""
+    return {branch: digest for branch, (digest, _) in plan_records(root).items()}

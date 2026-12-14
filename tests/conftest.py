@@ -203,14 +203,16 @@ class Result(NamedTuple):
 
 
 _BASELINE_LINE = re.compile(r"baseline [0-9a-f]{12}: (cached|measured in \d+\.\ds)")
+_TIER_LINE = re.compile(r"tier [012]: ")
 
 
 def check_lines(result: Result) -> list[str]:
-    """The lines a whole gate run printed about its checks: all but the first, which is about
-    the baseline."""
+    """The lines a gate run that loaded the baseline printed about its checks: all but the
+    first, which is about the baseline, and the line about the risk tier, which a whole gate
+    run prints after it."""
     first, *rest = result.out.splitlines()
     assert _BASELINE_LINE.fullmatch(first), first
-    return rest
+    return rest[1:] if rest and _TIER_LINE.match(rest[0]) else rest
 
 
 class RunCli(Protocol):
