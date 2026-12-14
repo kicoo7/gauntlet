@@ -23,6 +23,7 @@ FIX = (
 )
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_COMMIT_SHA = re.compile(r"[0-9a-f]{7,64}")
 
 
 @dataclass(frozen=True)
@@ -96,17 +97,25 @@ def load(root: Path, branch: str | None) -> Approvals:
     )
 
 
-def plan_hashes(root: Path) -> dict[str, str]:
-    """{branch: planHash} for every valid branch record in `.gauntlet/approvals.json`. Malformed
-    entries of other branches are ignored here."""
+def plan_records(root: Path) -> dict[str, tuple[str, str | None]]:
+    """{branch: (planHash, commit_sha)} for every valid branch record in
+    `.gauntlet/approvals.json`. Malformed entries of other branches are ignored."""
     try:
         records = _records(root / APPROVALS_FILE)
     except UsageError:
         return {}
-    found: dict[str, str] = {}
+    found: dict[str, tuple[str, str | None]] = {}
     for branch, raw in records.items():
         if isinstance(raw, dict):
-            digest = cast(dict[str, object], raw).get("planHash")
+            fields = cast(dict[str, object], raw)
+            digest = fields.get("planHash")
+            commit = fields.get("commit")
+            sha = commit if isinstance(commit, str) and _COMMIT_SHA.fullmatch(commit) else None
             if _is_hash(digest):
-                found[branch] = cast(str, digest)
+                found[branch] = (cast(str, digest), sha)
     return found
+
+
+def plan_hashes(root: Path) -> dict[str, str]:
+    """{branch: planHash} for every valid branch record in `.gauntlet/approvals.json`."""
+    return {branch: digest for branch, (digest, _) in plan_records(root).items()}

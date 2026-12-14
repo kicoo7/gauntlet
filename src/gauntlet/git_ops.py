@@ -560,20 +560,33 @@ def rewind_files(tree: Path, commit: str, gone: Sequence[str], wanted: Sequence[
     """In the throwaway tree, delete the files `gone` and then give each file of `wanted` the
     content it has in `commit`. Returns the files of `wanted` the commit has: the others are
     not there afterwards."""
-    git(
-        "--literal-pathspecs",
-        "rm",
-        "-r",
-        "--force",
-        "--quiet",
-        "--ignore-unmatch",
-        "--",
-        *gone,
-        cwd=tree,
+    if gone:
+        git(
+            "--literal-pathspecs",
+            "rm",
+            "-r",
+            "--force",
+            "--quiet",
+            "--ignore-unmatch",
+            "--",
+            *gone,
+            cwd=tree,
+        )
+    if not wanted:
+        return []
+    listed = set(
+        git(
+            "--literal-pathspecs",
+            "ls-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            commit,
+            "--",
+            *wanted,
+            cwd=tree,
+        ).split("\0")
     )
-    listed = git(
-        "--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", commit, "--", *wanted, cwd=tree
-    ).split("\0")
     found = [path for path in wanted if path in listed]
     if found:
         # No hooks, as in create_tree.

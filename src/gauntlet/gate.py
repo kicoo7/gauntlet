@@ -52,7 +52,7 @@ class Verdict(NamedTuple):
 def _scenarios(story: Story, done: Sequence[Result]) -> Result:
     if any(result.status == "fail" and result.name in _STOP_SCENARIOS for result in done):
         return Result(scenarios.NAME, "skip", "earlier checks failed")
-    return scenarios.check(story.scope.context, story.plan, story.part)
+    return scenarios.check(story)
 
 
 def _command(name: str, story: Story) -> Result:

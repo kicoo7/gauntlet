@@ -197,33 +197,49 @@ def _plan(story: Story) -> Result:
     return Result(PLAN, "pass", shape + part_note(story, plan))
 
 
-def is_renamed_or_ancestor(root: Path, base: str, other: str) -> bool:
-    """Whether `other` was renamed away (no longer a local branch) or has commits above `base`
-    that are ancestors of HEAD. A live unrelated branch returns False."""
+def _is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
+    return (
+        git_ops.try_git("merge-base", "--is-ancestor", ancestor, descendant, cwd=root) is not None
+    )
+
+
+def continues_record(root: Path, base: str, other: str, recorded_sha: str | None) -> bool:
+    """Whether HEAD continues the story recorded under `other`. When a commit SHA was stored
+    with the record, HEAD continues it iff that SHA is an ancestor of HEAD and NOT of `base`
+    (so merged/deleted earlier stories never false-alarm, while branch-ref rewrites are caught)."""
+    if recorded_sha is not None:
+        return not _is_ancestor(root, recorded_sha, base) and _is_ancestor(
+            root, recorded_sha, "HEAD"
+        )
     sha = git_ops.try_git("rev-parse", "--verify", "--quiet", f"refs/heads/{other}", cwd=root)
     if sha is None:
         return True
-    if sha.strip() == base:
-        return False
-    return git_ops.try_git("merge-base", "--is-ancestor", sha.strip(), "HEAD", cwd=root) is not None
+    return sha.strip() != base and _is_ancestor(root, sha.strip(), "HEAD")
 
 
 def _renamed_approval(story: Story, plan: Absent) -> str | None:
     root, base = story.scope.context.root, story.scope.context.base
-    hashes = approvals.plan_hashes(root)
+    records = approvals.plan_records(root)
     if plan.branch is not None:
-        if plan.branch in hashes and is_renamed_or_ancestor(root, base, plan.branch):
+        if plan.branch in records and continues_record(
+            root, base, plan.branch, records[plan.branch][1]
+        ):
             return plan.branch
         return None
-    for other in sorted(hashes):
-        if other != story.branch and is_renamed_or_ancestor(root, base, other):
+    for other, (_, sha) in sorted(records.items()):
+        if other != story.branch and sha is not None and continues_record(root, base, other, sha):
             return other
     return None
 
 
 def _reheaded_approval(story: Story, plan: Plan) -> str | None:
-    for other, digest in sorted(approvals.plan_hashes(story.scope.context.root).items()):
-        if other != story.branch and digest == plan.content_hash:
+    root, base = story.scope.context.root, story.scope.context.base
+    for other, (digest, sha) in sorted(approvals.plan_records(root).items()):
+        if other == story.branch:
+            continue
+        if digest == plan.content_hash and (sha is None or not _is_ancestor(root, sha, base)):
+            return other
+        if sha is not None and continues_record(root, base, other, sha):
             return other
     return None
 

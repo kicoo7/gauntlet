@@ -3,14 +3,24 @@ import re
 import secrets
 import shutil
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from gauntlet import git_ops, test_reports
+from gauntlet import git_ops, locks, test_reports
 from gauntlet import plan as plan_file
+from gauntlet.config import Config
 from gauntlet.errors import UsageError
-from gauntlet.gate_checks import Context, Result, expand, run_shell, tail
+from gauntlet.gate_checks import (
+    Context,
+    Result,
+    expand,
+    is_test_support,
+    matches_any,
+    run_shell,
+    tail,
+)
 from gauntlet.plan import PASSES_ON_BASE, Absent, Plan, Scenario
+from gauntlet.plan_checks import Story
 from gauntlet.test_reports import Case, Report
 
 NAME = "scenarios"
@@ -62,8 +72,8 @@ def _report_problem(error: Exception) -> str:
     return f"wrote a report that cannot be read as Jest/Vitest JSON or pytest JUnit XML ({error})"
 
 
-def _run(context: Context, line: str, cwd: Path, side: str) -> Report:
-    out = context.scratch / f"{NAME}-{side.replace(' ', '-')}.json"
+def _run(context: Context, line: str, cwd: Path, side: str, tag: str) -> Report:
+    out = context.scratch / f"{NAME}-{tag}.json"
     ran = run_shell(expand(line, context, out), cwd)
     try:
         return test_reports.read(out, cwd)
@@ -83,7 +93,8 @@ def _place_test(source: Path, target: Path, inside: Path) -> None:
 
 def _copy_tests(context: Context, tree: Path) -> None:
     inside = tree.resolve()
-    for name in context.tests:
+    names = dict.fromkeys([*context.tests, *(n for n in context.changed if is_test_support(n))])
+    for name in names:
         try:
             _place_test(context.root / name, tree / name, inside)
         except OSError as error:
@@ -100,7 +111,34 @@ def _base_report(context: Context, line: str) -> Report:
     )
     try:
         _copy_tests(context, tree)
-        return _run(context, line, tree, "the base commit")
+        return _run(context, line, tree, "the base commit", "base")
+    finally:
+        git_ops.remove_tree(context.root, name, settings.dep_dirs)
+
+
+def _test_and_support_at(root: Path, settings: Config, commit: str) -> set[str]:
+    is_test = matches_any(settings.test_globs)
+    return {p for p in git_ops.files_at(root, commit) if is_test(p) or is_test_support(p)}
+
+
+def _run_locked_tree(
+    context: Context,
+    line: str,
+    base_commit: str,
+    lock_sha: str,
+    lock_files: set[str],
+    side: str,
+    tag: str,
+) -> Report:
+    settings = context.settings
+    name = f"gate-{tag}-{secrets.token_hex(3)}"
+    tree = git_ops.create_tree(
+        context.root, base_commit, name, settings.dep_dirs, settings.link_paths
+    )
+    try:
+        present = _test_and_support_at(context.root, settings, base_commit)
+        git_ops.rewind_files(tree, lock_sha, sorted(present - lock_files), sorted(lock_files))
+        return _run(context, line, tree, side, tag)
     finally:
         git_ops.remove_tree(context.root, name, settings.dep_dirs)
 
@@ -144,29 +182,77 @@ def _unproven(scenario: Scenario, head: Report, base: _Base) -> str | None:
     return f'{scenario.id} {rule}, but "{off[0].full_name}" {_ON_BASE[base.state(off[0])]}'
 
 
-def _summary(found: Sequence[Scenario], head: Report, base: _Base) -> str:
+def _summary(found: Sequence[Scenario], unloaded: Sequence[str]) -> str:
     kept = sum(scenario.passes_on_base for scenario in found)
     text = f"{len(found)} scenarios: {len(found) - kept} fail on the base and pass now"
-    unloaded = [
-        scenario.id
-        for scenario in found
-        if any(base.state(case) == "unloaded" for case in _tests_of(scenario, head))
-    ]
     note = f" ({', '.join(unloaded)}: the test file does not load on the base)" if unloaded else ""
     return f"{text}, {kept} pass on both{note}"
 
 
-def _prove(context: Context, found: Sequence[Scenario], line: str) -> Result:
-    head = _run(context, line, context.root, "HEAD")
-    base = _base(_base_report(context, line))
-    reasons = [
-        f"{error.file} does not load now: {error.message[:_MESSAGE_LIMIT]}"
-        for error in head.load_errors
-    ]
-    reasons += [reason for scenario in found if (reason := _unproven(scenario, head, base))]
+def _group_by_lock(
+    found: Sequence[Scenario],
+    by_scenario: Mapping[str, tuple[str | None, tuple[str, ...]]],
+) -> list[tuple[str | None, list[Scenario], tuple[str, ...]]]:
+    groups: dict[str | None, list[Scenario]] = {}
+    files: dict[str | None, list[str]] = {}
+    for scenario in found:
+        point = by_scenario.get(scenario.id)
+        sha = point[0] if point is not None else None
+        groups.setdefault(sha, []).append(scenario)
+        if point is not None and sha is not None:
+            files.setdefault(sha, []).extend(point[1])
+    return [(sha, items, tuple(dict.fromkeys(files.get(sha, ())))) for sha, items in groups.items()]
+
+
+def _run_group(
+    context: Context, line: str, lock_sha: str | None, group_files: tuple[str, ...]
+) -> tuple[Report, _Base]:
+    if lock_sha is None:
+        return _run(context, line, context.root, "HEAD", "head"), _base(_base_report(context, line))
+    run_ctx = replace(context, tests=group_files)
+    lock_support = _test_and_support_at(context.root, context.settings, lock_sha)
+    head_sha = git_ops.git("rev-parse", "HEAD", cwd=context.root).strip()
+    head = _run_locked_tree(
+        run_ctx, line, head_sha, lock_sha, lock_support, "HEAD", f"head-{lock_sha[:8]}"
+    )
+    base_report = _run_locked_tree(
+        run_ctx,
+        line,
+        context.base,
+        lock_sha,
+        lock_support,
+        "the base commit",
+        f"base-{lock_sha[:8]}",
+    )
+    return head, _base(base_report)
+
+
+def _prove(story: Story, found: Sequence[Scenario], line: str) -> Result:
+    context = story.scope.context
+    resolved = locks.resolve(story)
+    used = tuple(a for s in found if (a := f"unlock-test:{s.id}") in resolved.unlocked)
+    groups = _group_by_lock(found, resolved.by_scenario)
+    if any(sha is None for sha, _, _ in groups) and not context.tests:
+        return Result(NAME, "fail", "no changed test file", approvals=used)
+    reasons: list[str] = []
+    unloaded: list[str] = []
+    for lock_sha, group_scenarios, group_files in groups:
+        head, base = _run_group(context, line, lock_sha, group_files)
+        reasons += [
+            f"{error.file} does not load now: {error.message[:_MESSAGE_LIMIT]}"
+            for error in head.load_errors
+        ]
+        reasons += [
+            reason for scenario in group_scenarios if (reason := _unproven(scenario, head, base))
+        ]
+        unloaded += [
+            scenario.id
+            for scenario in group_scenarios
+            if any(base.state(case) == "unloaded" for case in _tests_of(scenario, head))
+        ]
     if reasons:
-        return Result(NAME, "fail", "; ".join(reasons))
-    return Result(NAME, "pass", _summary(found, head, base))
+        return Result(NAME, "fail", "; ".join(reasons), approvals=used)
+    return Result(NAME, "pass", _summary(found, unloaded), approvals=used)
 
 
 def _wanted(plan: Plan, part: int | None) -> tuple[list[Scenario], str | None]:
@@ -182,21 +268,21 @@ def _wanted(plan: Plan, part: int | None) -> tuple[list[Scenario], str | None]:
     return found, None if found else f"part {number} names no scenario of the plan"
 
 
-def check(context: Context, plan: Plan | Absent, part: int | None = None) -> Result:
+def check(story: Story) -> Result:
     """Every scenario of the story plan has a test that fails on the base commit and passes now,
-    or passes on both when the plan tags the scenario as behaviour that exists already. With
-    `part`, only the scenarios of that part of the plan count."""
+    or passes on both when the plan tags the scenario as behaviour that exists already. Locked
+    scenarios are proven by running the locked commit's test and test-support files against both
+    the base commit and a throwaway tree of HEAD."""
+    plan = story.plan
     if isinstance(plan, Absent):
         return Result(NAME, "skip", plan.reason)
-    found, problem = _wanted(plan, part)
+    found, problem = _wanted(plan, story.part)
     if problem:
         return Result(NAME, "fail", problem)
-    line = context.settings.commands.scenario_test
+    line = story.scope.context.settings.commands.scenario_test
     if not line:
         return Result(NAME, "skip", "no command configured")
-    if not context.tests:
-        return Result(NAME, "fail", "no changed test file")
     try:
-        return _prove(context, found, line)
+        return _prove(story, found, line)
     except _NoReport as stop:
         return Result(NAME, "fail", stop.detail, stop.output)

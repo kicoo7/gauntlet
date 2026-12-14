@@ -14,19 +14,34 @@ from gauntlet.errors import UsageError
 TAIL_LINES = 40
 NAMED_FILES = 5
 _SUPPORT_DIRS = frozenset(
-    {"test", "tests", "spec", "specs", "__tests__", "e2e", "fixtures", "__fixtures__", "__mocks__"}
+    {
+        "test",
+        "tests",
+        "spec",
+        "specs",
+        "e2e",
+        "cypress",
+        "fixtures",
+        "__tests__",
+        "__fixtures__",
+        "__mocks__",
+    }
 )
+_ANY_DEPTH_SUPPORT_DIRS = frozenset({"__tests__", "__mocks__", "__fixtures__"})
 _SUPPORT_FILES = frozenset({"conftest.py"})
-_WORKSPACE_ROOTS = frozenset({"packages", "apps"})
+_WORKSPACE_ROOTS = frozenset({"packages", "apps", "libs", "modules", "services"})
 
 
 def is_test_support(path: str) -> bool:
-    """Whether `path` lives under a top-level (or workspace-package) test root, or is
-    `conftest.py`. Paths under product roots such as `src/fixtures/` or `app/spec/` are False."""
+    """Whether `path` is a test-support file: `conftest.py`, inside `__tests__`/`__mocks__`/
+    `__fixtures__` at any depth, or under a top-level (or workspace-package) test root. Paths
+    such as `src/fixtures/pricing.ts` or `app/spec/page.tsx` are False."""
     parts = PurePosixPath(path).parts
     if not parts:
         return False
     if parts[-1] in _SUPPORT_FILES:
+        return True
+    if any(part.lower() in _ANY_DEPTH_SUPPORT_DIRS for part in parts[:-1]):
         return True
     if len(parts) >= 2 and parts[0].lower() in _SUPPORT_DIRS:
         return True
