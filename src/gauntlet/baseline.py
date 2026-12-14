@@ -1,10 +1,12 @@
 """The baseline: what the base commit of a story branch measures, taken once per base commit
-and kept in `.gauntlet/cache/` of the checkout, so that a check can compare the branch with it
-without measuring the base commit again."""
+and kept in the clone's local git state folder (`.git/gauntlet/cache/`), so that a check can
+compare the branch with it without measuring the base commit again or writing into the
+checkout."""
 
 import hashlib
 import json
 import os
+import re
 import secrets
 import tempfile
 import time
@@ -23,8 +25,9 @@ from gauntlet.gate_checks import Context
 
 SCHEMA = 1
 KEPT = 5
-CACHE_DIR = ".gauntlet/cache"
 OUTPUT_LINES = 20
+
+_CACHE_NAME = re.compile(r"baseline-[0-9a-f]+\.json")
 
 type _Record = Mapping[str, object]
 
@@ -97,8 +100,14 @@ class Baseline:
     imports: BaseImports
 
 
+def cache_dir(root: Path) -> Path:
+    """Where baseline cache files live: inside the clone's git state folder, outside the
+    checkout so linters and formatters never see them and linked worktrees share them."""
+    return git_ops.state_dir(root) / "cache"
+
+
 def cache_file(root: Path, base_sha: str) -> Path:
-    return root / CACHE_DIR / f"baseline-{base_sha}.json"
+    return cache_dir(root) / f"baseline-{base_sha}.json"
 
 
 def config_hash(settings: Config) -> str:
@@ -159,7 +168,7 @@ def _imports(tree: Path, settings: Config, paths: Sequence[str]) -> BaseImports:
     return BaseImports(tuple(pairs), tuple(unparsed))
 
 
-def _type_errors(tree: Path, settings: Config, base_sha: str, line: str) -> BaseTypes:
+def _type_errors(root: Path, tree: Path, settings: Config, base_sha: str, line: str) -> BaseTypes:
     with tempfile.TemporaryDirectory(prefix="gauntlet-baseline-") as scratch:
         context = Context(tree, settings, base_sha, (), (), (), Path(scratch).resolve())
         try:
@@ -168,7 +177,7 @@ def _type_errors(tree: Path, settings: Config, base_sha: str, line: str) -> Base
             )
         except UsageError as error:
             return BaseTypes(unmeasured=str(error))
-    found = type_reports.diagnostics(ran.output, tree)
+    found = type_reports.diagnostics(ran.output, tree, root)
     if not found and ran.code != 0:
         return BaseTypes(
             unmeasured=f"commands.types printed no error the gate can read and exited with "
@@ -178,7 +187,7 @@ def _type_errors(tree: Path, settings: Config, base_sha: str, line: str) -> Base
     return BaseTypes(tuple(type_reports.fingerprint(found)))
 
 
-def _types(tree: Path, settings: Config, base_sha: str) -> BaseTypes:
+def _types(root: Path, tree: Path, settings: Config, base_sha: str) -> BaseTypes:
     line = settings.commands.types
     if not line:
         return BaseTypes(unmeasured="no commands.types configured")
@@ -188,7 +197,7 @@ def _types(tree: Path, settings: Config, base_sha: str) -> BaseTypes:
             unmeasured=f"commands.types names {{{changed[0]}}}, the changed files, and a base "
             "commit has none"
         )
-    return _type_errors(tree, settings, base_sha, line)
+    return _type_errors(root, tree, settings, base_sha, line)
 
 
 def _in_tree(
@@ -202,7 +211,7 @@ def _in_tree(
     try:
         # The imports are read first, from files no command has touched yet.
         imports = _imports(tree, settings, paths)
-        return _types(tree, settings, base_sha), imports
+        return _types(root, tree, settings, base_sha), imports
     finally:
         git_ops.remove_tree(root, name, settings.dep_dirs)
 
@@ -387,14 +396,12 @@ def _write(path: Path, text: str) -> None:
 
 
 def _save(root: Path, path: Path, baseline: Baseline, config: str) -> None:
-    git_ops.exclude_local_paths(root)
     try:
         _write(path, json.dumps(_encoded(baseline, config)))
     except OSError as error:
         raise UsageError(
             f"the baseline could not be saved as {path}: {error}",
-            f"make {CACHE_DIR} in the checkout a folder you can write to, then run the same "
-            "command again",
+            f"make {path.parent} a folder you can write to, then run the same command again",
         ) from error
 
 
@@ -406,14 +413,20 @@ def _used(path: Path) -> float:
 
 
 def _prune(kept: Path) -> None:
-    others = [path for path in kept.parent.glob("baseline-*.json") if path != kept]
+    others = [
+        path
+        for path in kept.parent.glob("baseline-*.json")
+        if path != kept and _CACHE_NAME.fullmatch(path.name)
+    ]
     for stale in sorted(others, key=_used, reverse=True)[KEPT - 1 :]:
         with suppress(OSError):
             stale.unlink()
+        with suppress(OSError):
+            stale.with_suffix(".sha256").unlink()
 
 
 def _seal_file(root: Path, base_sha: str) -> Path:
-    return git_ops.state_dir(root) / "cache" / f"baseline-{base_sha}.sha256"
+    return cache_dir(root) / f"baseline-{base_sha}.sha256"
 
 
 def _digest(baseline: Baseline, config: str) -> str:
@@ -437,6 +450,22 @@ def _sealed(root: Path, baseline: Baseline, config: str) -> bool:
     return stored == _digest(baseline, config)
 
 
+def _tests_match(root: Path, settings: Config, base_sha: str, cached: BaseTests) -> bool:
+    try:
+        files = git_ops.files_at(root, base_sha)
+    except UsageError:
+        return cached.unmeasured is not None
+    return _tests(root, settings, files) == cached
+
+
+def _usable(root: Path, settings: Config, found: Baseline | None, config: str) -> bool:
+    return (
+        found is not None
+        and _sealed(root, found, config)
+        and _tests_match(root, settings, found.sha, found.tests)
+    )
+
+
 def load(root: Path, settings: Config, base_sha: str, fresh: bool = False) -> Baseline:
     """The baseline of the commit `base_sha`: the one in the cache when it was measured from
     this commit with these settings by this version, else one measured now in a throwaway tree
@@ -445,7 +474,7 @@ def load(root: Path, settings: Config, base_sha: str, fresh: bool = False) -> Ba
     path = cache_file(root, base_sha)
     config = config_hash(settings)
     found = None if fresh else _read(path, base_sha, config)
-    if found is not None and _sealed(root, found, config):
+    if _usable(root, settings, found, config) and found is not None:
         with suppress(OSError):
             os.utime(path)
         return found

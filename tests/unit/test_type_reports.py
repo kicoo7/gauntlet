@@ -124,6 +124,22 @@ def test_windows_drive_paths_from_pyright_mypy_and_tsc_get_paths_from_the_root()
     ]
 
 
+def test_a_symlinked_dependency_error_in_a_throwaway_tree_maps_back_to_origin(
+    tmp_path: Path,
+) -> None:
+    origin = tmp_path / "checkout"
+    bad = origin / "node_modules" / "badlib" / "index.d.ts"
+    bad.parent.mkdir(parents=True)
+    bad.write_text("export type X = Missing;\n", encoding="utf-8")
+    tree = tmp_path / "cache" / "tree"
+    tree.mkdir(parents=True)
+    line = f"{bad}(1,1): error TS2304: Cannot find name 'Missing'.\n"
+
+    assert type_reports.diagnostics(line, tree, origin) == [
+        Diagnostic("node_modules/badlib/index.d.ts", 1, "TS2304", "Cannot find name 'Missing'.")
+    ]
+
+
 def test_a_line_that_ends_in_white_space_keeps_its_code() -> None:
     lines = (
         'src/shop/cart.py:2: error: Name "rate" is not defined  [name-defined]\r\n'

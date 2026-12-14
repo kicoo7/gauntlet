@@ -836,3 +836,24 @@ def test_read_blobs_refuses_an_id_that_holds_no_file_content(repo: Repo) -> None
 def test_read_blobs_reports_a_git_that_fails(tmp_path: Path) -> None:
     with pytest.raises(UsageError, match="git cat-file --batch failed: fatal: not a git repo"):
         git_ops.read_blobs(tmp_path, ["0" * 40])
+
+
+def test_copy_local_merges_into_an_existing_folder_without_overwriting_tracked_files(
+    repo: Repo, tmp_path: Path
+) -> None:
+    repo.write("generated/.gitignore", "*\n!.gitignore\n")
+    base = repo.commit("Track generated folder")
+    repo.write("generated/types.d.ts", "export type T = 1;\n")
+    outside = tmp_path / "secret.txt"
+    outside.write_text("outside\n", encoding="utf-8")
+    (repo.root / "escape.txt").symlink_to(outside)
+
+    tree = git_ops.create_tree(repo.root, base, "merge-t", (), ["generated", "escape.txt"])
+    try:
+        assert (tree / "generated" / ".gitignore").read_text(encoding="utf-8") == "*\n!.gitignore\n"
+        assert (tree / "generated" / "types.d.ts").read_text(encoding="utf-8") == (
+            "export type T = 1;\n"
+        )
+        assert not (tree / "escape.txt").exists()
+    finally:
+        git_ops.remove_tree(repo.root, "merge-t", ())

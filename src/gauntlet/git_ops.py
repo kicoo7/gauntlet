@@ -413,25 +413,47 @@ def _has_record(root: Path, tree: Path) -> bool:
     return os.path.realpath(tree) in {os.path.realpath(path) for path in recorded}
 
 
+def _merge_dir(source: Path, target: Path) -> bool:
+    """Copy entries from `source` into existing folder `target` without overwriting anything
+    `target` already holds. Returns whether anything was copied."""
+    changed = False
+    for entry in source.iterdir():
+        dest = target / entry.name
+        if entry.is_dir() and not entry.is_symlink():
+            if dest.is_dir() and not dest.is_symlink():
+                changed |= _merge_dir(entry, dest)
+            elif not os.path.lexists(dest):
+                shutil.copytree(entry, dest, symlinks=True)
+                changed = True
+        elif not os.path.lexists(dest):
+            shutil.copy2(entry, dest, follow_symlinks=False)
+            changed = True
+    return changed
+
+
+def _copy_one(source: Path, target: Path, home: Path, inside: Path) -> bool:
+    if not source.exists() or not source.resolve().is_relative_to(home):
+        return False
+    if not existing_parent(target.parent).resolve().is_relative_to(inside):
+        return False
+    if os.path.lexists(target):
+        if source.is_dir() and target.is_dir() and not target.is_symlink():
+            return _merge_dir(source, target)
+        return False
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if source.is_dir():
+        shutil.copytree(source, target, symlinks=True)
+    else:
+        shutil.copy2(source, target)
+    return True
+
+
 def copy_local(root: Path, tree: Path, link_paths: Sequence[str]) -> list[str]:
     """Copy each local file or folder of `link_paths` that the checkout at `root` has into the
-    throwaway tree, and return the ones copied. A path the tree has already keeps what the
-    commit holds there, and nothing is written through a link that leads out of the tree."""
-    copied: list[str] = []
-    inside = tree.resolve()
-    for name in link_paths:
-        source, target = root / name, tree / name
-        if not source.exists() or not target.parent.resolve().is_relative_to(inside):
-            continue
-        if os.path.lexists(target):
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if source.is_dir():
-            shutil.copytree(source, target, symlinks=True)
-        else:
-            shutil.copy2(source, target)
-        copied.append(name)
-    return copied
+    throwaway tree, and return the ones copied. Existing folders are merge-copied without
+    overwriting tracked files, and nothing is read or written through a link outside the tree."""
+    home, inside = root.resolve(), tree.resolve()
+    return [name for name in link_paths if _copy_one(root / name, tree / name, home, inside)]
 
 
 def create_tree(

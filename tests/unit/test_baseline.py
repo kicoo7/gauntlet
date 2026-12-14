@@ -120,8 +120,10 @@ def story(repo: Repo, **keys: object) -> str:
 
 
 def cache(repo: Repo) -> list[str]:
-    folder = repo.root / baseline.CACHE_DIR
-    return sorted(os.listdir(folder)) if folder.is_dir() else []
+    folder = baseline.cache_dir(repo.root)
+    if not folder.is_dir():
+        return []
+    return sorted(name for name in os.listdir(folder) if not name.endswith(".sha256"))
 
 
 def stored(repo: Repo, commit: str) -> dict[str, object]:
@@ -170,6 +172,7 @@ def test_a_gate_run_leaves_git_status_clean(repo: Repo, run_cli: RunCli) -> None
     result = run_cli("gate", cwd=repo.root)
 
     assert cache(repo) != []
+    assert not (repo.root / ".gauntlet" / "cache").exists()
     assert repo.git("status", "--porcelain", "--untracked-files=all") == ""
     assert check_lines(result)[0] == "PASS clean-tree: nothing uncommitted or untracked"
     assert "PASS clean-tree" in run_cli("gate", cwd=repo.root).out
@@ -611,7 +614,7 @@ def test_a_tree_that_cannot_be_created_leaves_types_and_imports_unmeasured(
 def test_the_tree_is_removed_when_measuring_breaks_off(
     js_repo: Repo, monkeypatch: pytest.MonkeyPatch, created: list[str]
 ) -> None:
-    def broken(text: str, root: Path) -> list[type_reports.Diagnostic]:
+    def broken(text: str, root: Path, origin: Path | None = None) -> list[type_reports.Diagnostic]:
         raise RuntimeError(f"cannot read the output in {root}")
 
     base = publish(js_repo, JS_BASE)
@@ -934,13 +937,13 @@ def test_a_cache_file_that_is_a_folder_stops_the_command(repo: Repo, run_cli: Ru
     assert f"the baseline could not be saved as {baseline.cache_file(repo.root, base)}: " in (
         result.err
     )
-    assert "make .gauntlet/cache in the checkout a folder you can write to" in result.next_lines[0]
+    assert f"make {baseline.cache_dir(repo.root)} a folder you can write to" in result.next_lines[0]
     assert cache(repo) == [f"baseline-{base}.json"]
     assert trees(repo) == []
 
 
 def test_a_cache_folder_that_cannot_be_made_stops_the_command(repo: Repo) -> None:
-    repo.write(".gauntlet/cache", "a file where the folder belongs\n")
+    baseline.cache_dir(repo.root).write_text("a file where the folder belongs\n", encoding="utf-8")
 
     with pytest.raises(UsageError, match="the baseline could not be saved as "):
         baseline.load(repo.root, config.Config(), repo.head())
@@ -992,7 +995,7 @@ def test_a_write_that_fails_leaves_no_temporary_file_and_keeps_the_old_cache_fil
 
 def aged(repo: Repo, name: str, age: int) -> Path:
     """A file in the cache folder that was last used `age` hours ago."""
-    path = repo.root / baseline.CACHE_DIR / name
+    path = baseline.cache_dir(repo.root) / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("{}", encoding="utf-8")
     then = path.stat().st_mtime - age * 3600
@@ -1005,6 +1008,7 @@ def test_the_cache_keeps_the_5_baselines_used_last(repo: Repo) -> None:
     for age in (3, 1, 6, 2, 5, 4):
         aged(repo, f"baseline-{age}{UNKNOWN[1:]}.json", age)
     aged(repo, "baseline-notes.txt", 9)
+    aged(repo, "baseline-report-1.json", 9)
     aged(repo, f"baseline-{UNKNOWN}.json.x1.tmp", 9)
     aged(repo, "review.json", 9)
 
@@ -1015,6 +1019,7 @@ def test_the_cache_keeps_the_5_baselines_used_last(repo: Repo) -> None:
             f"baseline-{base}.json",
             *[f"baseline-{age}{UNKNOWN[1:]}.json" for age in (1, 2, 3, 4)],
             "baseline-notes.txt",
+            "baseline-report-1.json",
             f"baseline-{UNKNOWN}.json.x1.tmp",
             "review.json",
         ]
@@ -1063,20 +1068,60 @@ def test_fresh_measures_again_and_replaces_the_cache_file(repo: Repo, created: l
     assert len(created) == 2
 
 
-def test_a_tampered_cache_file_with_valid_totals_is_ignored_and_replaced(
+def test_tampering_any_part_or_deleting_the_seal_forces_remeasure(
     js_repo: Repo, created: list[str]
 ) -> None:
     base = publish(js_repo, JS_BASE)
     chosen = settings(js_repo, commands={"types": TYPES})
     measured = baseline.load(js_repo.root, chosen, base)
     path = baseline.cache_file(js_repo.root, base)
+    seal = path.with_suffix(".sha256")
+
+    # 1. Tamper types only -> seal mismatch forces re-measure.
     forged = json.loads(path.read_text(encoding="utf-8"))
-    forged["tests"] = {"files": [], "totals": {"tests": 0, "assertions": 0}}
     forged["types"] = {"count": 2, "fingerprints": ["src/cart.ts: TS2322", "src/cart.ts: TS9999"]}
     path.write_text(json.dumps(forged), encoding="utf-8")
+    after_types = baseline.load(js_repo.root, chosen, base)
 
-    again = baseline.load(js_repo.root, chosen, base)
+    # 2. Tamper imports only -> seal mismatch forces re-measure.
+    forged = json.loads(path.read_text(encoding="utf-8"))
+    forged["imports"] = {"edges": [], "unparsed": []}
+    path.write_text(json.dumps(forged), encoding="utf-8")
+    after_imports = baseline.load(js_repo.root, chosen, base)
 
-    assert again.cached is False
-    assert (again.tests, again.types) == (measured.tests, measured.types)
-    assert len(created) == 2
+    # 3. Delete the seal -> missing seal forces re-measure.
+    seal.unlink()
+    after_unsealed = baseline.load(js_repo.root, chosen, base)
+
+    # 4. Tamper tests AND recompute seal -> live blob cross-check still forces re-measure.
+    forged = json.loads(path.read_text(encoding="utf-8"))
+    forged["tests"] = {"files": [], "totals": {"tests": 0, "assertions": 0}}
+    path.write_text(json.dumps(forged), encoding="utf-8")
+    payload = {key: value for key, value in forged.items() if key != "seconds"}
+    import hashlib
+
+    seal.write_text(hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest())
+    after_forged_tests = baseline.load(js_repo.root, chosen, base)
+
+    assert [
+        res.cached for res in (after_types, after_imports, after_unsealed, after_forged_tests)
+    ] == [False, False, False, False]
+    assert (after_forged_tests.tests, after_forged_tests.types, after_forged_tests.imports) == (
+        measured.tests,
+        measured.types,
+        measured.imports,
+    )
+    assert len(created) == 5
+
+
+def test_linked_worktrees_share_the_cached_baseline(js_repo: Repo, created: list[str]) -> None:
+    base = publish(js_repo, JS_BASE)
+    chosen = settings(js_repo)
+    first = baseline.load(js_repo.root, chosen, base)
+    linked = js_repo.linked_worktree("feat/linked")
+
+    second = baseline.load(linked, chosen, base)
+
+    assert (first.cached, second.cached) == (False, True)
+    assert len(created) == 1
+    assert not (linked / ".gauntlet" / "cache").exists()
