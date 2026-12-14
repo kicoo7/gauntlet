@@ -19,6 +19,7 @@ def test_a_missing_file_gives_every_default(repo: Repo) -> None:
         source_exts=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"),
         test_globs=("**/*.spec.*", "**/*.test.*", "**/test_*.py", "**/*_test.py"),
         linters={},
+        protected_local_globs=(".env*",),
         extra={},
     )
 
@@ -58,7 +59,8 @@ def test_the_file_sets_the_commands_and_the_file_lists(repo: Repo) -> None:
     repo.write(
         ".gauntlet.json",
         '{"commands": {"lint": "npx eslint {files}", "scenarioTest": "npx jest {tests}"},'
-        ' "sourceExts": [".vue", ".ts"], "testGlobs": ["e2e/**"]}',
+        ' "sourceExts": [".vue", ".ts"], "testGlobs": ["e2e/**"],'
+        ' "protectedLocalGlobs": ["**/.env*", "config/*.local.json"]}',
     )
 
     loaded = config.load(repo.root)
@@ -67,6 +69,7 @@ def test_the_file_sets_the_commands_and_the_file_lists(repo: Repo) -> None:
         lint="npx eslint {files}", scenario_test="npx jest {tests}"
     )
     assert (loaded.source_exts, loaded.test_globs) == ((".vue", ".ts"), ("e2e/**",))
+    assert loaded.protected_local_globs == ("**/.env*", "config/*.local.json")
     assert loaded.extra == {}
 
 
@@ -173,6 +176,9 @@ def test_unknown_keys_are_kept(repo: Repo) -> None:
         ("testGlobs", '"**/*.test.*"'),
         ("testGlobs", '[""]'),
         ("testGlobs", "[null]"),
+        ("protectedLocalGlobs", '".env*"'),
+        ("protectedLocalGlobs", '[""]'),
+        ("protectedLocalGlobs", "[7]"),
     ],
 )
 def test_a_wrong_value_fails_and_names_its_key(repo: Repo, key: str, value: str) -> None:
@@ -180,6 +186,27 @@ def test_a_wrong_value_fails_and_names_its_key(repo: Repo, key: str, value: str)
 
     with pytest.raises(UsageError, match=f"'{key}' must be"):
         config.load(repo.root)
+
+
+def test_a_wrong_list_of_globs_is_refused_with_an_example_of_its_own(repo: Repo) -> None:
+    repo.write(".gauntlet.json", '{"protectedLocalGlobs": ".env"}')
+    with pytest.raises(UsageError) as local:
+        config.load(repo.root)
+    repo.write(".gauntlet.json", '{"testGlobs": "tests"}')
+    with pytest.raises(UsageError) as tests:
+        config.load(repo.root)
+
+    assert str(local.value) == (
+        ".gauntlet.json: 'protectedLocalGlobs' must be a list of glob patterns like \".env*\", "
+        'not ".env"'
+    )
+    assert 'must be a list of glob patterns like "**/*.test.*"' in str(tests.value)
+
+
+def test_an_empty_list_of_protected_local_globs_protects_no_file_by_name(repo: Repo) -> None:
+    repo.write(".gauntlet.json", '{"protectedLocalGlobs": []}')
+
+    assert config.load(repo.root).protected_local_globs == ()
 
 
 @pytest.mark.parametrize(

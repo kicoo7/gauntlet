@@ -3,6 +3,7 @@ import os
 import shlex
 import shutil
 import sys
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -47,7 +48,12 @@ JS_BASE = {
 JS_TESTS = BaseTests(
     (
         BaseTestFile("src/cart.test.ts", ("adds the prices",), 1),
-        BaseTestFile("src/tax.spec.tsx", ("tax > adds the tax", "tax > rounds down"), 2),
+        BaseTestFile(
+            "src/tax.spec.tsx",
+            ("tax > adds the tax", "tax > rounds down"),
+            2,
+            skipped=("tax > rounds down",),
+        ),
     )
 )
 JS_EDGES = (
@@ -109,11 +115,10 @@ def settings(repo: Repo, **keys: object) -> Config:
 
 
 def story(repo: Repo, **keys: object) -> str:
-    """A committed story branch whose `.gauntlet.json` holds these keys. Returns its base
-    commit."""
-    base = repo.head()
+    """A committed story branch off a base commit whose `.gauntlet.json` holds these keys.
+    Returns that base commit."""
+    base = publish(repo, {".gauntlet.json": json.dumps(keys)})
     repo.story_branch()
-    repo.write(".gauntlet.json", json.dumps(keys))
     repo.write(repo.source, "changed\n")
     repo.commit("Change the cart")
     return base
@@ -192,7 +197,7 @@ def test_only_loads_no_baseline(repo: Repo, run_cli: RunCli, created: list[str])
     )
 
     assert lines.out == "PASS clean-tree: nothing uncommitted or untracked\n"
-    assert sorted(json.loads(as_json.out)) == ["base", "checks", "ok"]
+    assert sorted(json.loads(as_json.out)) == ["approvalsUsed", "base", "checks", "ok"]
     assert (created, cache(repo)) == ([], [])
 
 
@@ -204,7 +209,7 @@ def test_json_names_the_baseline_and_whether_it_was_cached(repo: Repo, run_cli: 
 
     assert json.loads(first.out)["baseline"] == {"sha": base, "cached": False}
     assert json.loads(second.out)["baseline"] == {"sha": base, "cached": True}
-    assert list(json.loads(second.out)) == ["ok", "base", "baseline", "checks"]
+    assert list(json.loads(second.out)) == ["ok", "base", "baseline", "checks", "approvalsUsed"]
     assert (len(first.out.splitlines()), len(second.out.splitlines())) == (1, 1)
 
 
@@ -289,6 +294,39 @@ def test_test_globs_decide_which_files_are_test_files(js_repo: Repo) -> None:
     found = baseline.load(js_repo.root, settings(js_repo, testGlobs=["checks/**"]), base)
 
     assert found.tests == BaseTests((BaseTestFile("checks/cart.ts", ("checks",), 0),))
+
+
+def test_the_skipped_tests_of_a_python_base_commit_are_named(python_repo: Repo) -> None:
+    source = (
+        "import pytest\n"
+        "\n"
+        "\n"
+        "@pytest.mark.skip\n"
+        "def test_rounds_down() -> None:\n"
+        "    assert round(1.5) == 1\n"
+        "\n"
+        "\n"
+        "def test_rounds_up() -> None:\n"
+        "    assert round(2.5) == 3\n"
+    )
+    base = publish(python_repo, {"tests/test_rounding.py": source})
+
+    found = baseline.load(python_repo.root, settings(python_repo), base).tests.files[1]
+
+    assert found == BaseTestFile(
+        "tests/test_rounding.py",
+        ("test_rounds_down", "test_rounds_up"),
+        2,
+        skipped=("test_rounds_down",),
+    )
+    assert found.active == Counter(["test_rounds_up"])
+
+
+def test_the_active_tests_of_a_file_are_the_ones_that_are_not_skipped() -> None:
+    file = BaseTestFile("src/cart.test.ts", ("a", "b", "b", "c"), 3, skipped=("b", "c"))
+
+    assert file.active == Counter({"a": 1, "b": 1})
+    assert file.active.total() == 2
 
 
 def test_a_test_file_that_cannot_be_read_as_tests_is_recorded_with_its_error(
@@ -640,7 +678,7 @@ def test_the_cache_file_holds_every_part_with_its_totals(js_repo: Repo) -> None:
     found = baseline.load(js_repo.root, with_types, base)
 
     assert stored(js_repo, base) == {
-        "schema": 1,
+        "schema": 2,
         "sha": base,
         "configHash": baseline.config_hash(with_types),
         "seconds": found.seconds,
@@ -655,12 +693,14 @@ def test_the_cache_file_holds_every_part_with_its_totals(js_repo: Repo) -> None:
                     "tests": 1,
                     "assertions": 1,
                     "names": ["adds the prices"],
+                    "skipped": [],
                 },
                 {
                     "path": "src/tax.spec.tsx",
                     "tests": 2,
                     "assertions": 2,
                     "names": ["tax > adds the tax", "tax > rounds down"],
+                    "skipped": ["tax > rounds down"],
                 },
             ],
             "totals": {"tests": 3, "assertions": 3},
@@ -772,10 +812,10 @@ def test_a_cache_of_another_schema_is_ignored_and_replaced(
     base, chosen = repo.head(), settings(repo)
     baseline.load(repo.root, chosen, base)
 
-    monkeypatch.setattr(baseline, "SCHEMA", 2)
+    monkeypatch.setattr(baseline, "SCHEMA", baseline.SCHEMA + 1)
 
     assert baseline.load(repo.root, chosen, base).cached is False
-    assert stored(repo, base)["schema"] == 2
+    assert stored(repo, base)["schema"] == baseline.SCHEMA
     assert baseline.load(repo.root, chosen, base).cached is True
 
 
@@ -874,6 +914,19 @@ DAMAGE: dict[str, Callable[[str], bytes]] = {
     "assertions as text": damaged(_in_first_test_file("assertions", "1")),
     "names as text": damaged(_in_first_test_file("names", "adds the prices")),
     "a name that is a number": damaged(_in_first_test_file("names", [1])),
+    "no skipped names": damaged(
+        lambda record: _with_first_test_file(
+            record,
+            {key: value for key, value in _first_test_file(record).items() if key != "skipped"},
+        )
+    ),
+    "skipped names as text": damaged(_in_first_test_file("skipped", "adds the prices")),
+    "a skipped test that is not among the names": damaged(
+        _in_first_test_file("skipped", ["rounds down"])
+    ),
+    "a test skipped more often than it is named": damaged(
+        _in_first_test_file("skipped", ["adds the prices", "adds the prices"])
+    ),
     "an error that is a number, with totals that fit": damaged(
         lambda record: (
             _in_first_test_file("error", 1)(record),

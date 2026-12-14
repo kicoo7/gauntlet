@@ -47,6 +47,7 @@ _DIFF = ("--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-tex
 # diff.mnemonicPrefix say.
 _PATCH = (
     "-U0",
+    "--text",
     "--src-prefix=a/",
     "--dst-prefix=b/",
     "--output-indicator-new=>",
@@ -239,6 +240,14 @@ def renamed(root: Path, base: str) -> dict[str, str]:
     """{old path: new path} for the files git sees as renamed since `base`, counting uncommitted
     and untracked work."""
     return {old: new for status, old, new in _name_status(root, base) if status == "R"}
+
+
+def tracked(root: Path, paths: Sequence[str]) -> set[str]:
+    """The files among `paths` that git tracks."""
+    if not paths:
+        return set()
+    out = git("--literal-pathspecs", "ls-files", "-z", "--", *paths, cwd=root)
+    return {name for name in out.split("\0") if name}
 
 
 def _unquote(name: str) -> str:

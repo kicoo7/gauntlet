@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import linters
+from gauntlet import linters, rules
+from gauntlet.errors import UsageError
 from tests.conftest import Repo, RunCli, add_program, add_script
 
 FAKE = Path(__file__).parents[1] / "fake_ast_grep.py"
@@ -515,6 +516,44 @@ def test_the_folders_come_from_sgconfig(js_repo: Repo, run_cli: RunCli, runs: Pa
 
 
 @pytest.mark.usefixtures("runs")
+def test_the_rule_folders_are_the_rule_utility_and_test_folders_of_sgconfig(
+    js_repo: Repo,
+) -> None:
+    js_repo.write(
+        "sgconfig.yml",
+        "ruleDirs:\n  - lint/rules\n  - ./more/rules/\nutilDirs:\n  - lint/utils\n"
+        "testConfigs:\n  - testDir: lint/tests\n  - testDir: lint/rules\n",
+    )
+
+    assert rules.folders(js_repo.root) == ("lint/rules", "more/rules", "lint/utils", "lint/tests")
+
+
+def test_without_sgconfig_the_rule_folder_is_rules(js_repo: Repo) -> None:
+    without = rules.folders(js_repo.root)
+    js_repo.write("sgconfig.yml", "testConfigs:\n  - testDir: checks\n")
+
+    assert without == ("rules",)
+    assert rules.folders(js_repo.root) == ("rules", "checks")
+
+
+def test_a_rule_folder_outside_the_repository_or_at_its_root_is_left_out(js_repo: Repo) -> None:
+    js_repo.write(
+        "sgconfig.yml",
+        "ruleDirs:\n  - .\n  - ..\n  - ../shared\n  - /etc/rules\n  - .rules\n  - a/../..\n",
+    )
+
+    assert rules.folders(js_repo.root) == (".rules",)
+
+
+def test_the_rule_folders_of_an_sgconfig_that_is_not_yaml_are_a_usage_error(
+    js_repo: Repo,
+) -> None:
+    js_repo.write("sgconfig.yml", "ruleDirs: [\n")
+
+    with pytest.raises(UsageError, match="sgconfig.yml cannot be read as YAML"):
+        rules.folders(js_repo.root)
+
+
 def test_a_missing_rule_is_looked_for_in_the_first_folders_of_sgconfig(
     js_repo: Repo, run_cli: RunCli
 ) -> None:

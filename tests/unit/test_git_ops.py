@@ -155,6 +155,22 @@ def test_changed_files_counts_committed_uncommitted_and_untracked_work(repo: Rep
     assert repo.source not in present
 
 
+def test_tracked_names_the_files_git_tracks_among_the_given_ones(repo: Repo) -> None:
+    repo.write("notes.txt", "untracked\n")
+    repo.write(f"{repo.dep_dir}/extra.txt", "ignored\n")
+    repo.write("docs/*.md", "a file with a pattern as its name\n")
+    repo.write("docs/guide.md", "tracked\n")
+    repo.git("add", "docs/guide.md")
+    paths = ["README.md", "notes.txt", f"{repo.dep_dir}/extra.txt", "gone.txt", "docs/*.md"]
+
+    assert git_ops.tracked(repo.root, paths) == {"README.md"}
+    assert git_ops.tracked(repo.root, [repo.source, "docs/guide.md"]) == {
+        repo.source,
+        "docs/guide.md",
+    }
+    assert git_ops.tracked(repo.root, []) == set()
+
+
 def test_changed_files_is_empty_when_nothing_changed(repo: Repo) -> None:
     repo.story_branch()
 

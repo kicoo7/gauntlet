@@ -603,7 +603,7 @@ def test_a_skipping_decorator_marks_a_python_test(decorator: str) -> None:
     "decorator",
     [
         "@pytest.mark.slow",
-        '@pytest.mark.parametrize("skip", [pytest.param(1, marks=pytest.mark.skip)])',
+        '@pytest.mark.parametrize("skip", [1, 2])',
         '@pytest.mark.usefixtures("xfail")',
         "@patch.object(cart, skip)",
         "@skipper",
@@ -1111,3 +1111,206 @@ def test_a_test_from_another_source_is_refused() -> None:
         ast_engine.body_hash("a.test.ts", SPEC_A, moved)
     with pytest.raises(ValueError, match="on lines 2 to 5"):
         ast_engine.body_hash("a.test.ts", "const nothing = 1;\n", case)
+
+
+def test_m2_non_test_skip_and_fixme_calls_in_body_do_not_flag_test() -> None:
+    source = (
+        'test("pagination", () => {\n'
+        "  const rows = db.select().from(users).skip(10);\n"
+        '  linter.fixme("x");\n'
+        "  expect(rows).toBeDefined();\n"
+        "});\n"
+    )
+    assert flags("query.test.ts", source) == {"pagination": (False, False)}
+
+
+def test_m4_only_top_level_return_before_assertion_marks_skipped() -> None:
+    js = (
+        'test("trailing", () => { expect(1).toBe(1); return; });\n'
+        'test("guard", () => { if (!ready) return; expect(1).toBe(1); });\n'
+        'test("early-undef", () => { return undefined; expect(1).toBe(1); });\n'
+        'test("early-zero", () => { return 0; expect(1).toBe(1); });\n'
+    )
+    assert flags("ret.test.ts", js) == {
+        "trailing": (False, False),
+        "guard": (False, False),
+        "early-undef": (False, True),
+        "early-zero": (False, True),
+    }
+
+    py = (
+        "def test_trailing():\n    assert True\n    return\n"
+        "def test_guard():\n    if not ready:\n        return\n    assert True\n"
+        "def test_early_none():\n    return None\n    assert True\n"
+    )
+    assert flags("test_ret.py", py) == {
+        "test_trailing": (False, False),
+        "test_guard": (False, False),
+        "test_early_none": (False, True),
+    }
+
+
+def test_m6_python_alias_importorskip_skiptest_dunder_test_and_module_if() -> None:
+    assert flags(
+        "test_alias.py",
+        "import pytest as pt\nif True:\n    pt.skip('nope')\ndef test_a():\n    assert True\n",
+    ) == {"test_a": (False, True)}
+    imp_src = (
+        "import pytest\nmod = pytest.importorskip('missing')\ndef test_b():\n    assert True\n"
+    )
+    assert flags("test_imp.py", imp_src) == {"test_b": (False, False)}
+    assert len(ast_engine.conditional_skips("test_imp.py", imp_src)) == 1
+    assert '"missing"' in ast_engine.conditional_skips("test_imp.py", imp_src)[0]
+    assert flags(
+        "test_ut.py",
+        "import unittest\nraise unittest.SkipTest('no')\ndef test_c():\n    assert True\n",
+    ) == {"test_c": (False, True)}
+    assert flags(
+        "test_off.py",
+        "__test__ = False\ndef test_d():\n    assert True\n",
+    ) == {"test_d": (False, True)}
+
+
+def test_m6_js_options_destructured_playwright_annotations_fail_and_conditionals() -> None:
+    source = (
+        "const opts = { skip: true };\n"
+        'test("opt-var", opts, () => { expect(1).toBe(1); });\n'
+        'test("opt-spread", { ...opts }, () => { expect(1).toBe(1); });\n'
+        'test("opt-short", { skip }, () => { expect(1).toBe(1); });\n'
+        'test("destr", ({ skip }) => { skip(); expect(1).toBe(1); });\n'
+        'test.fail("pw-fail", () => { expect(1).toBe(1); });\n'
+        'cond && test("and-cond", () => { expect(1).toBe(1); });\n'
+        'cond ? test("tern", () => { expect(1).toBe(1); }) : null;\n'
+        'test.describe("pw-suite", () => {\n'
+        "  test.fixme(true);\n"
+        '  test("inside-pw", () => { expect(1).toBe(1); });\n'
+        "});\n"
+    )
+    assert flags("m6.test.ts", source) == {
+        "opt-var": (False, True),
+        "opt-spread": (False, True),
+        "opt-short": (False, True),
+        "destr": (False, True),
+        "pw-fail": (False, True),
+        "and-cond": (False, True),
+        "tern": (False, True),
+        "pw-suite > inside-pw": (False, True),
+    }
+
+
+def test_n3_n4_n5_wrapped_returns_body_aliases_subscripts_and_hoisted_functions() -> None:
+    js = (
+        'test("if-true", () => { if (true) return; expect(1).toBe(1); });\n'
+        'test("block-ret", () => { { return; } expect(1).toBe(1); });\n'
+        'test("try-ret", () => { try { return; } finally {} expect(1).toBe(1); });\n'
+        'test("alias-ctx", (ctx) => { const c = ctx; c.skip(); expect(1).toBe(1); });\n'
+        'test("args0", function () { arguments[0].skip(); expect(1).toBe(1); });\n'
+        'test("alias-test", () => { const T = test; T.skip(); expect(1).toBe(1); });\n'
+        'test("sub-skip", (ctx) => { ctx["skip"](); expect(1).toBe(1); });\n'
+        'test("destr-body", (ctx) => { const { skip } = ctx; skip(); expect(1).toBe(1); });\n'
+        'test("hoisted", () => {\n'
+        "  return run().then(verify);\n"
+        "  function verify(r) { expect(r).toBe(1); }\n"
+        "});\n"
+    )
+    assert flags("n345.test.ts", js) == {
+        "if-true": (False, True),
+        "block-ret": (False, True),
+        "try-ret": (False, True),
+        "alias-ctx": (False, True),
+        "args0": (False, True),
+        "alias-test": (False, True),
+        "sub-skip": (False, True),
+        "destr-body": (False, True),
+        "hoisted": (False, False),
+    }
+
+    py = (
+        "def test_if_true():\n    if True:\n        return\n    assert True\n"
+        "def test_with_ret():\n    with ctx():\n        return\n    assert True\n"
+        "def test_try_ret():\n    try:\n        return\n    finally:\n        pass\n"
+        "    assert True\n"
+    )
+    assert flags("test_n3.py", py) == {
+        "test_if_true": (False, True),
+        "test_with_ret": (False, True),
+        "test_try_ret": (False, True),
+    }
+
+
+def test_q1_q2_q3_q4_q6_structural_conditional_skip_keys_distinguish_bypasses() -> None:
+    if_base = "if sys.platform == 'win32':\n    pytest.skip('r', allow_module_level=True)\n"
+    if_else = if_base + "else:\n    pytest.skip('r', allow_module_level=True)\n"
+    assert ast_engine.conditional_skips("t.py", if_base) != ast_engine.conditional_skips(
+        "t.py", if_else
+    )
+
+    try_base = "try:\n    import x\nexcept ImportError:\n    pytest.skip('r')\n"
+    try_else = try_base + "else:\n    pytest.skip('r')\n"
+    assert ast_engine.conditional_skips("t.py", try_base) != ast_engine.conditional_skips(
+        "t.py", try_else
+    )
+
+    assert ast_engine.conditional_skips(
+        "t.py", "pytest.importorskip('numpy')\n"
+    ) != ast_engine.conditional_skips("t.py", "pytest.importorskip('numpy', '999.0')\n")
+
+    assert ast_engine.conditional_skips(
+        "t.py", "if not os.environ.get('DATABASE_URL'):\n    pytest.skip('r')\n"
+    ) != ast_engine.conditional_skips(
+        "t.py", "if (not os.environ.get, 'DATABASE_URL'):\n    pytest.skip('r')\n"
+    )
+    assert ast_engine.conditional_skips(
+        "t.py", "if not (A or B):\n    pytest.skip('r')\n"
+    ) != ast_engine.conditional_skips("t.py", "if not A or B:\n    pytest.skip('r')\n")
+    assert ast_engine.conditional_skips(
+        "t.test.ts", "test.skip(!(a && b), 'r');\n"
+    ) != ast_engine.conditional_skips("t.test.ts", "test.skip(!a && b, 'r');\n")
+
+    nested = 'describe("a", () => { describe("b", () => { test.skip(cond); }); });\n'
+    flat = 'describe("a > b", () => { test.skip(cond); });\n'
+    assert ast_engine.conditional_skips("t.test.ts", nested) != ast_engine.conditional_skips(
+        "t.test.ts", flat
+    )
+
+
+def test_s1_s2_nested_call_second_args_preserved_and_nested_defs_omitted() -> None:
+    # S1: second string arg on nested calls inside a JS condition must not be dropped.
+    assert ast_engine.conditional_skips(
+        "t.test.ts",
+        'test.skip(!fs.existsSync(path.join(__dirname, ".auth/user.json")), "needs auth");\n',
+    ) != ast_engine.conditional_skips(
+        "t.test.ts",
+        'test.skip(!fs.existsSync(path.join(__dirname, ".auth/nope.json")), "needs auth");\n',
+    )
+    assert ast_engine.conditional_skips(
+        "t.test.ts", 'test.skip(semver.lt(process.version, "18.0.0"));\n'
+    ) != ast_engine.conditional_skips(
+        "t.test.ts", 'test.skip(semver.lt(process.version, "999.0.0"));\n'
+    )
+    assert ast_engine.conditional_skips(
+        "t.test.ts", 'test.skip(!Object.hasOwn(process.env, "DATABASE_URL"));\n'
+    ) != ast_engine.conditional_skips(
+        "t.test.ts", 'test.skip(!Object.hasOwn(process.env, "NOPE"));\n'
+    )
+
+    # S2: adding a test or editing a fixture inside an if/else-skip block keeps the same key.
+    before = (
+        "if HAS_DOCKER:\n"
+        "    def test_a():\n"
+        "        assert True\n"
+        "else:\n"
+        "    pytest.skip('no docker', allow_module_level=True)\n"
+    )
+    after = (
+        "if HAS_DOCKER:\n"
+        "    def test_a():\n"
+        "        assert True\n"
+        "    def test_b():\n"
+        "        assert 1 + 1 == 2\n"
+        "else:\n"
+        "    pytest.skip('no docker', allow_module_level=True)\n"
+    )
+    assert ast_engine.conditional_skips("t.py", before) == ast_engine.conditional_skips(
+        "t.py", after
+    )

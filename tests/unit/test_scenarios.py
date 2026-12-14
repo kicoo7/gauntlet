@@ -49,6 +49,18 @@ def story(
         repo.write(".gauntlet/plan.md", plan)
 
 
+def configured_on_the_base(repo: Repo, **commands: str) -> None:
+    """Put the commands on main and on origin/main, where the gate lets a story find them."""
+    repo.write(".gauntlet.json", json.dumps({"commands": commands}))
+    repo.commit("Configure the gate")
+    repo.git("push", "origin", "main")
+
+
+def as_comments(tests: str) -> str:
+    """The instructions of a test file as comments, so that the file parses as TypeScript."""
+    return "".join(f"// {line}\n" for line in tests.splitlines())
+
+
 def only_with_the_discount_module(otherwise: str) -> str:
     """A command that runs the tests where the story's new module exists, so on HEAD, and
     `otherwise` on the base commit."""
@@ -62,7 +74,8 @@ def gate(run_cli: RunCli, repo: Repo) -> Result:
 def test_scenarios_that_fail_on_the_base_or_are_tagged_as_passing_there_are_proven(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
-    story(js_repo, S1 + S2)
+    configured_on_the_base(js_repo, scenarioTest=SCENARIO_TEST)
+    story(js_repo, as_comments(S1 + S2))
 
     result = run_cli("gate", cwd=js_repo.root)
 
@@ -412,16 +425,18 @@ def test_a_runner_that_finds_no_tests_below_a_git_folder_still_runs_on_the_base(
 
 
 def test_the_check_is_skipped_after_a_failed_command_check(js_repo: Repo, run_cli: RunCli) -> None:
+    configured_on_the_base(js_repo, test="false", scenarioTest=SCENARIO_TEST)
     js_repo.story_branch()
-    commands = {"test": "false", "scenarioTest": SCENARIO_TEST}
-    js_repo.write(".gauntlet.json", json.dumps({"commands": commands}))
-    js_repo.write(TEST_FILE, S1 + S2)
+    js_repo.write(TEST_FILE, as_comments(S1 + S2))
     js_repo.commit("Add the tests")
     js_repo.write(".gauntlet/plan.md", PLAN)
 
     result = run_cli("gate", cwd=js_repo.root)
 
     assert result.code == 1
+    assert [line for line in check_lines(result) if line.startswith("FAIL")] == [
+        "FAIL test: exit code 1: false"
+    ]
     assert result.out.splitlines()[-1] == "SKIP scenarios: earlier checks failed"
     assert "failing 'test' check" in result.next_lines[0]
 

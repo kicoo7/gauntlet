@@ -37,6 +37,7 @@ class Config:
     source_exts: tuple[str, ...] = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py")
     test_globs: tuple[str, ...] = ("**/*.spec.*", "**/*.test.*", "**/test_*.py", "**/*_test.py")
     linters: Mapping[str, str | None] = field(default_factory=dict[str, str | None])
+    protected_local_globs: tuple[str, ...] = (".env*",)
     extra: Mapping[str, Json] = field(default_factory=dict[str, Json])
 
 
@@ -125,10 +126,18 @@ def _source_exts(key: str, value: Json) -> tuple[str, ...]:
     return tuple(cast(str, item) for item in value)
 
 
-def _test_globs(key: str, value: Json) -> tuple[str, ...]:
+def _globs(key: str, value: Json, example: str) -> tuple[str, ...]:
     if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
-        raise _invalid(key, 'a list of glob patterns like "**/*.test.*"', value)
+        raise _invalid(key, f'a list of glob patterns like "{example}"', value)
     return tuple(cast(str, item) for item in value)
+
+
+def _test_globs(key: str, value: Json) -> tuple[str, ...]:
+    return _globs(key, value, "**/*.test.*")
+
+
+def _protected_local_globs(key: str, value: Json) -> tuple[str, ...]:
+    return _globs(key, value, ".env*")
 
 
 def _linter(key: str, value: Json) -> str | None:
@@ -164,6 +173,7 @@ _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "sourceExts": ("source_exts", _source_exts),
     "testGlobs": ("test_globs", _test_globs),
     "linters": ("linters", _linters),
+    "protectedLocalGlobs": ("protected_local_globs", _protected_local_globs),
 }
 
 

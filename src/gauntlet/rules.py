@@ -111,6 +111,21 @@ def _inside_root(root: Path, name: str) -> str:
     return name
 
 
+def _in_repository(folder: str) -> bool:
+    return folder not in (".", "..") and not folder.startswith(("../", "/"))
+
+
+def folders(root: Path) -> tuple[str, ...]:
+    """The folders `sgconfig.yml` names for the rules, their utilities and their tests, as paths
+    from the repository root. Without the file they are `rules` alone, whose tests lie inside
+    it. A folder outside the repository, or the root itself, is left out."""
+    project = _project(root)
+    rule_dirs = [_join(folder) for folder in _folders(project.get("ruleDirs"))] or ["rules"]
+    utils = [_join(folder) for folder in _folders(project.get("utilDirs"))]
+    tests = [_join(folder) for folder, _ in _test_folders(project.get("testConfigs"))]
+    return tuple(dict.fromkeys(filter(_in_repository, (*rule_dirs, *utils, *tests))))
+
+
 def _files(root: Path, rule_id: str) -> _Files:
     project = _project(root)
     rule_dirs = [_join(folder) for folder in _folders(project.get("ruleDirs"))] or ["rules"]

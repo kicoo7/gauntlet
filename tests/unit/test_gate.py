@@ -1,4 +1,5 @@
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -10,18 +11,40 @@ from tests.conftest import Repo, Result, RunCli, check_lines
 
 NO_PLAN = "SKIP scenarios: no .gauntlet/plan.md"
 NO_LINTER = "SKIP rules: no linter configured"
+CLEAN = "PASS clean-tree: nothing uncommitted or untracked"
+ANTI_CHEAT = [
+    "PASS secrets: no credential on the added lines of 1 file",
+    "SKIP no-skip-only: no changed test file",
+    "PASS no-suppressions: no new suppression marker in 1 changed source file",
+    "PASS checks-unchanged: no file that decides how the checks run changed",
+    "SKIP protected-files: no plan approval recorded",
+    "PASS test-count: 1 test, 1 on the base commit",
+    "PASS assertions-kept: no test file has fewer assertions than on the base commit",
+]
 
 
 def configure(repo: Repo, **commands: str) -> None:
     repo.write(".gauntlet.json", json.dumps({"commands": commands}))
 
 
-def story(repo: Repo, **commands: str) -> None:
-    """A story branch with the commands configured and one changed source file, all committed."""
-    repo.story_branch()
+def story(repo: Repo, **commands: str) -> str:
+    """A committed story branch with one changed source file, off a base commit that has the
+    commands configured. Returns that base commit."""
     configure(repo, **commands)
+    base = repo.commit("Configure the gate")
+    repo.git("push", "origin", "main")
+    repo.story_branch()
     repo.write(repo.source, "changed\n")
     repo.commit("Change the cart")
+    return base
+
+
+def as_json(lines: list[str]) -> list[dict[str, str]]:
+    """What `--json` holds for the checks that print these lines."""
+    found = [re.fullmatch(r"(\w+) ([\w-]+): (.*)", line) for line in lines]
+    return [
+        {"name": line[2], "status": line[1].lower(), "detail": line[3]} for line in found if line
+    ]
 
 
 def checks(result: Result) -> dict[str, dict[str, str]]:
@@ -39,7 +62,8 @@ def test_a_story_branch_with_nothing_configured_passes_with_skips(
 
     assert result.code == 0
     assert check_lines(result) == [
-        "PASS clean-tree: nothing uncommitted or untracked",
+        CLEAN,
+        *ANTI_CHEAT,
         "SKIP lint: no command configured",
         NO_LINTER,
         "SKIP types: no command configured",
@@ -56,7 +80,8 @@ def test_every_command_that_exits_with_0_passes(repo: Repo, run_cli: RunCli) -> 
 
     assert result.code == 0
     assert check_lines(result) == [
-        "PASS clean-tree: nothing uncommitted or untracked",
+        CLEAN,
+        *ANTI_CHEAT,
         "PASS lint: true",
         NO_LINTER,
         "PASS types: exit 0",
@@ -74,7 +99,8 @@ def test_a_failing_command_fails_the_gate_and_later_checks_still_run(
 
     assert result.code == 1
     assert check_lines(result) == [
-        "PASS clean-tree: nothing uncommitted or untracked",
+        CLEAN,
+        *ANTI_CHEAT,
         "FAIL lint: exit code 3: echo 'cart.ts: unused variable'; exit 3",
         "cart.ts: unused variable",
         NO_LINTER,
@@ -140,7 +166,7 @@ def test_clean_tree_does_not_stop_the_other_checks(js_repo: Repo, run_cli: RunCl
     result = run_cli("gate", cwd=js_repo.root)
 
     assert result.code == 1
-    assert check_lines(result)[1:] == [
+    assert check_lines(result)[-5:] == [
         "PASS lint: true",
         NO_LINTER,
         "SKIP types: no command configured",
@@ -226,16 +252,17 @@ def test_the_configured_extensions_and_globs_decide_what_files_and_tests_hold(
 def test_a_command_with_an_empty_list_is_skipped_with_the_reason(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
-    js_repo.story_branch()
     configure(js_repo, lint="eslint {files}", types="true", test="jest {tests} --json {out}")
+    js_repo.commit("Configure the gate")
+    js_repo.git("push", "origin", "main")
+    js_repo.story_branch()
     js_repo.write("README.md", "# Shop\n\nReworded.\n")
     js_repo.commit("Reword the README")
 
     result = run_cli("gate", cwd=js_repo.root)
 
     assert result.code == 0
-    assert check_lines(result) == [
-        "PASS clean-tree: nothing uncommitted or untracked",
+    assert check_lines(result)[-5:] == [
         "SKIP lint: no changed source file",
         NO_LINTER,
         "PASS types: true",
@@ -290,15 +317,17 @@ def test_only_refuses_an_unknown_check(js_repo: Repo, run_cli: RunCli) -> None:
     result = run_cli("gate", "--only", "coverage", cwd=js_repo.root)
 
     assert result.code == 2
-    assert "clean-tree, lint, rules, types, test, scenarios" in result.err.replace("'", "")
+    assert (
+        "clean-tree, secrets, no-skip-only, no-suppressions, checks-unchanged, protected-files, "
+        "test-count, assertions-kept, lint, rules, types, test, scenarios"
+    ) in result.err.replace("'", "")
     assert result.out == ""
 
 
 def test_json_prints_one_object_and_keeps_the_next_line_on_stderr(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
-    fork = js_repo.head()
-    story(js_repo, lint="true", types="echo wrong; exit 2")
+    fork = story(js_repo, lint="true", types="echo wrong; exit 2")
 
     result = run_cli("gate", "--json", cwd=js_repo.root)
 
@@ -313,6 +342,7 @@ def test_json_prints_one_object_and_keeps_the_next_line_on_stderr(
                 "status": "pass",
                 "detail": "nothing uncommitted or untracked",
             },
+            *as_json(ANTI_CHEAT),
             {"name": "lint", "status": "pass", "detail": "true"},
             {"name": "rules", "status": "skip", "detail": "no linter configured"},
             {
@@ -324,6 +354,7 @@ def test_json_prints_one_object_and_keeps_the_next_line_on_stderr(
             {"name": "test", "status": "skip", "detail": "no command configured"},
             {"name": "scenarios", "status": "skip", "detail": "earlier checks failed"},
         ],
+        "approvalsUsed": [],
     }
     assert len(result.out.splitlines()) == 1
     assert "failing 'types' check" in result.next_lines[0]
