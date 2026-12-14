@@ -1159,9 +1159,8 @@ def test_m6_python_alias_importorskip_skiptest_dunder_test_and_module_if() -> No
         "import pytest\nmod = pytest.importorskip('missing')\ndef test_b():\n    assert True\n"
     )
     assert flags("test_imp.py", imp_src) == {"test_b": (False, False)}
-    assert ast_engine.conditional_skips("test_imp.py", imp_src) == [
-        '<file>: importorskip("missing")'
-    ]
+    assert len(ast_engine.conditional_skips("test_imp.py", imp_src)) == 1
+    assert '"missing"' in ast_engine.conditional_skips("test_imp.py", imp_src)[0]
     assert flags(
         "test_ut.py",
         "import unittest\nraise unittest.SkipTest('no')\ndef test_c():\n    assert True\n",
@@ -1237,3 +1236,39 @@ def test_n3_n4_n5_wrapped_returns_body_aliases_subscripts_and_hoisted_functions(
         "test_with_ret": (False, True),
         "test_try_ret": (False, True),
     }
+
+
+def test_q1_q2_q3_q4_q6_structural_conditional_skip_keys_distinguish_bypasses() -> None:
+    if_base = "if sys.platform == 'win32':\n    pytest.skip('r', allow_module_level=True)\n"
+    if_else = if_base + "else:\n    pytest.skip('r', allow_module_level=True)\n"
+    assert ast_engine.conditional_skips("t.py", if_base) != ast_engine.conditional_skips(
+        "t.py", if_else
+    )
+
+    try_base = "try:\n    import x\nexcept ImportError:\n    pytest.skip('r')\n"
+    try_else = try_base + "else:\n    pytest.skip('r')\n"
+    assert ast_engine.conditional_skips("t.py", try_base) != ast_engine.conditional_skips(
+        "t.py", try_else
+    )
+
+    assert ast_engine.conditional_skips(
+        "t.py", "pytest.importorskip('numpy')\n"
+    ) != ast_engine.conditional_skips("t.py", "pytest.importorskip('numpy', '999.0')\n")
+
+    assert ast_engine.conditional_skips(
+        "t.py", "if not os.environ.get('DATABASE_URL'):\n    pytest.skip('r')\n"
+    ) != ast_engine.conditional_skips(
+        "t.py", "if (not os.environ.get, 'DATABASE_URL'):\n    pytest.skip('r')\n"
+    )
+    assert ast_engine.conditional_skips(
+        "t.py", "if not (A or B):\n    pytest.skip('r')\n"
+    ) != ast_engine.conditional_skips("t.py", "if not A or B:\n    pytest.skip('r')\n")
+    assert ast_engine.conditional_skips(
+        "t.test.ts", "test.skip(!(a && b), 'r');\n"
+    ) != ast_engine.conditional_skips("t.test.ts", "test.skip(!a && b, 'r');\n")
+
+    nested = 'describe("a", () => { describe("b", () => { test.skip(cond); }); });\n'
+    flat = 'describe("a > b", () => { test.skip(cond); });\n'
+    assert ast_engine.conditional_skips("t.test.ts", nested) != ast_engine.conditional_skips(
+        "t.test.ts", flat
+    )

@@ -1308,7 +1308,7 @@ def test_p1_p2_p3_p5_conditional_skip_class_scope_move_operator_flip_and_reforma
     js_repo.commit("Hoist conditional skip to file scope")
     moved = only(run_cli, js_repo, "no-skip-only")
     assert moved.code == 1
-    assert "<file>:" in moved.out
+    assert "[]:" in moved.out
 
     # P1: adding pytest.importorskip inside a class body fails.
     js_repo.write(
@@ -1330,7 +1330,8 @@ def test_p1_p2_p3_p5_conditional_skip_class_scope_move_operator_flip_and_reforma
     js_repo.commit("Add class-body importorskip")
     cls_skip = only(run_cli, js_repo, "no-skip-only")
     assert cls_skip.code == 1
-    assert 'TestK: importorskip("nope")' in cls_skip.out
+    assert '["TestK"]:' in cls_skip.out
+    assert '"nope"' in cls_skip.out
 
 
 def test_p4_tox_env_with_nested_pyvenv_cfg_is_exempt(js_repo: Repo, run_cli: RunCli) -> None:
