@@ -19,6 +19,9 @@ CI = (
     "bitbucket-pipelines.yml",
     "Jenkinsfile",
     ".buildkite/**",
+    "turbo.json",
+    "nx.json",
+    "Makefile",
 )
 LINT = (
     "**/.eslintrc*",
@@ -31,6 +34,10 @@ LINT = (
     "**/prettier.config.*",
     "**/biome.json*",
     "**/tsconfig*.json",
+    "**/jsconfig.json",
+    "**/babel.config.*",
+    "**/.babelrc*",
+    "**/.npmrc",
     "**/.flake8",
     "**/ruff.toml",
     "**/.ruff.toml",

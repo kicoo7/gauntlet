@@ -10,7 +10,9 @@ REDACTED = "[redacted]"
 PRIVATE_KEY = "private-key"
 SHOWN_CHARS = 160
 
-_NAMED = r"(?i)(?:passw(?:or)?d|pwd|secret|api[_-]?key|token|credentials?)"
+_NAMED = (
+    r"(?i)(?:passw(?:or)?d|pwd|secret(?:[_-]?key)?|private[_-]?key|api[_-]?key|token|credentials?)"
+)
 
 # A pattern with a group finds a place where a secret may stand: the group is the value, and it
 # counts only when it looks random. A pattern without a group finds a credential by its format.
@@ -37,6 +39,9 @@ PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("slack-token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b")),
     ("stripe-key", re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{20,}\b")),
     ("openai-key", re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_\-]{32,}\b")),
+    ("gitlab-token", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}\b")),
+    ("sendgrid-key", re.compile(r"\bSG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{40,}\b")),
+    ("huggingface-token", re.compile(r"\bhf_[A-Za-z0-9]{30,}\b")),
     (
         "jwt",
         re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
@@ -63,6 +68,7 @@ IN_LOGS = (
 
 # In a file that is not source code, such as a YAML or an env file, a value needs no quotes.
 _UNQUOTED = ("assigned-secret", re.compile(_NAMED + r"\s*[:=]\s*([^\s\"'`,;()=]{8,})"))
+_BEARER = ("bearer-token", re.compile(r"(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{20,})"))
 _STAND_IN = re.compile(
     r"(?i)x{4,}|\*{3,}|<[^<>]*>|example|sample|changeme|change[-_]me|placeholder|dummy|fake"
     r"|redacted|your[-_]"
@@ -74,7 +80,29 @@ _ENV_REFERENCE = re.compile(
 # a path seldom is.
 _KEY_BODY = re.compile(r"(?=[A-Za-z+/]*[0-9])[A-Za-z0-9+/]{40,}")
 _KEY_LINES = 2
-_LOCK_FILE = re.compile(r".*[.-]lock(?:\.json|\.ya?ml|b)?|npm-shrinkwrap\.json|go\.sum")
+_LOCK_FILES = frozenset(
+    {
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "pnpm-lock.yml",
+        "bun.lock",
+        "bun.lockb",
+        "uv.lock",
+        "poetry.lock",
+        "Pipfile.lock",
+        "pdm.lock",
+        "Cargo.lock",
+        "Gemfile.lock",
+        "composer.lock",
+        "flake.lock",
+        "Podfile.lock",
+        "mix.lock",
+        "pubspec.lock",
+        "go.sum",
+    }
+)
 
 
 class Hit(NamedTuple):
@@ -96,7 +124,7 @@ def redact(text: str) -> str:
 
 def lock_file(path: str) -> bool:
     """Whether the file is the lock file of a package manager: its hashes are no secrets."""
-    return _LOCK_FILE.fullmatch(PurePosixPath(path).name) is not None
+    return PurePosixPath(path).name in _LOCK_FILES
 
 
 def _stands_in(value: str) -> bool:
@@ -129,7 +157,7 @@ def _secret(kind: str, found: re.Match[str], after: Sequence[str]) -> str | None
 
 
 def _found(line: str, after: Sequence[str], code: bool) -> Iterator[tuple[str, str]]:
-    patterns = PATTERNS if code else (*PATTERNS, _UNQUOTED)
+    patterns = (*PATTERNS, _BEARER) if code else (*PATTERNS, _BEARER, _UNQUOTED)
     for kind, pattern in patterns:
         for found in pattern.finditer(line):
             secret = _secret(kind, found, after)

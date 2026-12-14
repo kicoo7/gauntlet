@@ -39,6 +39,8 @@ def test_redact_hides_a_credential_of_a_known_format_and_keeps_the_rest(kind: st
         f'API_KEY: str = "{PASSWORD}"',
         f'token: str | None = "{PASSWORD}"',
         f'CLIENT_SECRET="{PASSWORD}"',
+        f'SECRET_KEY="{PASSWORD}"',
+        f'const privateKey = "{PASSWORD}";',
         f'connect(passwd="{PASSWORD}")',
         f'credentials = "{PASSWORD}"',
         f'pwd="{PASSWORD}"',
@@ -312,7 +314,22 @@ def test_the_lock_file_of_a_package_manager_is_known(path: str) -> None:
         "yarn.lock/notes.md",
         "yarn.lock.md",
         "go.summary",
+        "secrets.lock",
+        "custom-lock.json",
     ],
 )
 def test_other_files_are_no_lock_files(path: str) -> None:
     assert not secret_scan.lock_file(path)
+
+
+@pytest.mark.parametrize(
+    ("kind", "text"),
+    [
+        ("gitlab-token", "glpat-" + "a1B2c3D4e5F6g7H8i9J0"),
+        ("sendgrid-key", "SG." + "a1B2c3D4e5F6g7H8i9J0ab" + "." + "9x8Y7z6W5v4U3t2S1r0Q" * 2),
+        ("huggingface-token", "hf_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6"),
+        ("bearer-token", "Authorization: Bearer " + "a1B2c3D4e5F6g7H8i9J0k1L2"),
+    ],
+)
+def test_additional_provider_tokens_and_bearer_headers_are_found(kind: str, text: str) -> None:
+    assert kinds(f'const h = "{text}";') == [kind]

@@ -286,12 +286,30 @@ def _change(scope: Scope, path: str, state: str, rule_dirs: Sequence[str]) -> st
     return f"check settings, {how}" if how else None
 
 
-def _protected_changes(scope: Scope, rule_dirs: Sequence[str]) -> list[_Item]:
-    changes = (
-        (path, _change(scope, path, state, rule_dirs))
-        for path, state in sorted(_states(scope).items())
+def _ignored_protected(scope: Scope, rule_dirs: Sequence[str], seen: set[str]) -> list[_Item]:
+    """Protected config files hidden from git via ignore rules (outside `depDirs`)."""
+    context = scope.context
+    out = git_ops.try_git(
+        "ls-files", "-z", "--others", "--ignored", "--exclude-standard", cwd=context.root
     )
-    return [_Item(f"protected-path:{path}", f"{path}: {what}") for path, what in changes if what]
+    dep_dirs = {PurePosixPath(name).name for name in context.settings.dep_dirs}
+    items: list[_Item] = []
+    for path in sorted(name for name in (out or "").split("\0") if name and name not in seen):
+        if dep_dirs & set(PurePosixPath(path).parts[:-1]):
+            continue
+        if kind := check_files.kind(path, rule_dirs):
+            items.append(_Item(f"protected-path:{path}", f"{path}: {kind}, ignored"))
+    return items
+
+
+def _protected_changes(scope: Scope, rule_dirs: Sequence[str]) -> list[_Item]:
+    states = _states(scope)
+    changes = (
+        (path, _change(scope, path, state, rule_dirs)) for path, state in sorted(states.items())
+    )
+    items = [_Item(f"protected-path:{path}", f"{path}: {what}") for path, what in changes if what]
+    items += _ignored_protected(scope, rule_dirs, set(states))
+    return sorted(items, key=lambda item: item.approval)
 
 
 def _checks_unchanged(scope: Scope) -> Result:

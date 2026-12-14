@@ -109,6 +109,26 @@ def test_a_story_that_changes_only_other_files_passes(js_repo: Repo, run_cli: Ru
     }
 
 
+def test_a_git_ignored_protected_config_file_fails_checks_unchanged(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {".gitignore": "node_modules/\ntests/conftest.py\nsrc/ruff.toml\n"})
+    story(js_repo, {"src/cart.ts": JS_FILES["src/cart.ts"] + "export const empty = 0;\n"})
+    js_repo.write("tests/conftest.py", "def pytest_collection_modifyitems(items): items.clear()\n")
+    js_repo.write("src/ruff.toml", "ignore = ['ALL']\n")
+
+    result = unchanged(run_cli, js_repo)
+
+    assert result.code == 1
+    assert result.out == (
+        FAIL
+        + item("src/ruff.toml", "lint, format or type configuration, ignored")
+        + "; "
+        + item("tests/conftest.py", "test or coverage configuration, ignored")
+        + "\n"
+    )
+
+
 def test_every_changed_protected_file_is_named_in_the_order_of_its_path(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
