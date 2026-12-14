@@ -115,6 +115,14 @@ def exclude_local_paths(root: Path) -> None:
         handle.write(lead + "\n".join(missing) + "\n")
 
 
+def tracked_local_paths(root: Path) -> list[str]:
+    """Any of Gauntlet's local `.gauntlet/` paths that git currently tracks in the index or
+    committed history."""
+    specs = [path.lstrip("/").rstrip("/") for path in LOCAL_PATHS]
+    out = git("--literal-pathspecs", "ls-files", "-z", "--", *specs, cwd=root)
+    return sorted(name for name in out.split("\0") if name)
+
+
 def current_branch(root: Path) -> str | None:
     out = try_git("symbolic-ref", "--quiet", "--short", "HEAD", cwd=root)
     return out.strip() if out else None

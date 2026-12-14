@@ -12,7 +12,7 @@ You write one file, `.gauntlet/plan.md`. You change no other file.
 1. Read `.gauntlet/setup.md` if it exists, then every source file and test the story touches. Do not guess what code does.
 2. List what you are not sure of: business rules, edge cases, error states, permissions, and what must stay unchanged.
 3. If that list is not empty, ask the user those questions and stop. Never write a plan on an assumption.
-4. When every answer is known, write `.gauntlet/plan.md` in the format below, then ask the user once to confirm it.
+4. When every answer is known, run `gauntlet-next exclude-local` so git ignores Gauntlet's local `.gauntlet/` files, write `.gauntlet/plan.md` in the format below, then ask the user once to confirm it.
 
 ## Rules for the plan
 
