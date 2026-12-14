@@ -230,7 +230,7 @@ Scenario: S1 — a discount code lowers the total
 
 What the gate reads of it:
 
-- The branch is the first `**Branch:**` followed by a name in backticks. A plan that names another branch than the one HEAD is on counts as absent when that branch has no approval or lock record; if an approval or lock record exists for either branch, `plan-unchanged` and `scenario-tests-locked` fail. A plan that names no branch counts for every branch.
+- The branch is the first `**Branch:**` followed by a name in backticks. A plan that names another branch than the one HEAD is on counts as absent when that branch has no approval or lock record; when a lock record (or an approval carrying a `commit` SHA) exists for a branch that HEAD continues, `plan-unchanged` and `scenario-tests-locked` fail even if the plan is deleted or re-headed and edited (an approval without `commit` is checked by hash only until the approvals command writes `commit`). A plan that names no branch counts for every branch.
 - The three sections start at second-level headings whose text, after a number, starts with `Problem`, with `Scenarios` or `Gherkin`, and with `Tasks`.
 - A part starts at a heading of the third level or deeper that reads `Part <n>`, and the square brackets at its end hold the ids of its scenarios. A plan without such a heading is one part.
 - A task is a `<summary>` with `<strong>TASK-<n></strong>`, the ids of the scenarios it serves in square brackets, and a title. Up to its `</details>`, a line with `**Change:**` or `**Modify / Create Files:**` lists the files it changes and a line with `**Read:**` or `**Read Directories / Reference Files:**` the files it reads, each path in backticks. A path that ends with `/` stands for every file below that folder, and one with `*` is a pattern like those of `testGlobs`.
@@ -267,8 +267,8 @@ A scenario test is a test whose name carries a scenario id of the plan as a whol
 
 A lock point comes from one of two places:
 
-1. **A lock record.** `gauntlet-next lock tests` records every scenario test in the changed test files — scenario, file, full name and the current `HEAD` commit SHA — in `<git-common-dir>/gauntlet/locks.json`, outside every checkout. It exits with 1 when any non-test/non-support file differs from the base commit, when any commit from the base to `HEAD` touched product code, or when uncommitted files exist. While history from the base is test-only, running it again replaces the record.
-2. **The first commit.** A scenario test without a record is locked at the first commit of the branch that adds it, which must change test and test-support files only. The first time `gauntlet-next gate` sees such a test-only commit, it also records that commit SHA in `locks.json` so rewriting branch history later cannot weaken the lock.
+1. **A lock record.** `gauntlet-next lock tests` records every scenario test in the changed test files — scenario, file, full name, the current `HEAD` commit SHA and the plan hash — in `<git-common-dir>/gauntlet/locks.json`, outside every checkout. It exits with 1 when any non-test/non-support file differs from the base commit, when any commit from the base to `HEAD` touched product code, or when uncommitted files exist. Running it again only adds scenarios that have no active record; changing a recorded test requires `unlock-test:<scenario>`.
+2. **The first commit.** A scenario test without a record is locked at the first commit of the branch that adds it, which must change test and test-support files only. The first time `gauntlet-next gate` sees such a test-only commit, it also records that commit SHA in `locks.json`.
 
 ```
 locked 2 scenario tests of the branch 'feat/cart':
@@ -276,7 +276,7 @@ locked 2 scenario tests of the branch 'feat/cart':
   S2 tests/discount.test.ts "S2 — refuses an unknown code"
 ```
 
-**How the proof works.** Rather than comparing AST hashes of setup, hooks or imports, the `scenarios` check runs the locked scenario tests from the lock commit itself. For each lock commit, it restores every test file and test-support file (files matching `testGlobs`, `conftest.py`, `__tests__`/`__mocks__`/`__fixtures__` at any depth, and top-level or workspace `test`/`tests`/`spec`/`specs`/`e2e`/`cypress`/`fixtures` directories — excluding any support file imported by a non-test file, which counts as product code) to their exact state at the lock commit and removes any test or support files added later:
+**How the proof works.** Rather than comparing AST hashes of setup, hooks or imports, the `scenarios` check runs the locked scenario tests from the lock commit itself. For each lock commit, it restores every test file and test-support file (files matching `testGlobs`, `conftest.py`, `__tests__`/`__mocks__`/`__fixtures__` at any depth, and top-level or workspace `test`/`tests`/`spec`/`specs`/`e2e`/`cypress`/`fixtures` directories — excluding any support file imported by a changed non-test file other than `*.stories.*`/`*.story.*`, which counts as product code; files matching `testGlobs` are never promoted) to their exact state at the lock commit and removes any test or support files added later:
 
 - in a throwaway tree of the base commit, each locked scenario test must fail (or pass when tagged `@passes-on-base`);
 - in a throwaway tree of `HEAD` (today's product code and protected configuration, with test and support files rewound to the lock commit), each locked scenario test must pass. If a test fails to load there because it needs gitignored generated files, add those paths to `linkPaths` in `.gauntlet.json`.

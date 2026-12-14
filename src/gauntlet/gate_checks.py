@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal, NamedTuple
 
-from gauntlet import ast_engine, git_ops
+from gauntlet import git_ops
 from gauntlet.config import Config
 from gauntlet.errors import UsageError
 
@@ -52,36 +52,49 @@ def is_test_support(path: str) -> bool:
     )
 
 
-def _edges_quiet(root: Path, files: Sequence[str]) -> list[ast_engine.Edge]:
-    found: list[ast_engine.Edge] = []
+_STORY_FILE = re.compile(r"\.stor(?:y|ies)\.[^./]+$", re.IGNORECASE)
+
+
+def _is_story_file(path: str) -> bool:
+    return _STORY_FILE.search(PurePosixPath(path).name) is not None
+
+
+def _edges_quiet(root: Path, files: Sequence[str]) -> list[str]:
+    from gauntlet import ast_engine
+
+    targets: list[str] = []
     for path in files:
         try:
-            found.extend(ast_engine.resolve_imports(root, [path]))
+            targets.extend(edge.target for edge in ast_engine.resolve_imports(root, [path]))
         except (ast_engine.SyntaxEngineError, UsageError):
             continue
-    return found
+    return targets
 
 
 def product_support_files(root: Path, settings: Config, changed: Sequence[str]) -> frozenset[str]:
-    """Test-support files reachable via imports/re-exports from any changed non-test file.
-    These count as product code, never as test support."""
+    """Test-support files reachable via imports/re-exports from any changed non-test file
+    (excluding Storybook `*.stories.*`/`*.story.*` files). These count as product code, never as
+    test support."""
+    from gauntlet import ast_engine
+
     is_test = matches_any(settings.test_globs)
     queue = [
         path
         for path in changed
         if not is_test(path)
         and not is_test_support(path)
+        and not _is_story_file(path)
         and ast_engine.supported(path)
         and (root / path).is_file()
     ]
     promoted: set[str] = set()
     while queue:
         next_queue: list[str] = []
-        for edge in _edges_quiet(root, queue):
-            if is_test_support(edge.target) and edge.target not in promoted:
-                promoted.add(edge.target)
-                if ast_engine.supported(edge.target) and (root / edge.target).is_file():
-                    next_queue.append(edge.target)
+        for target in _edges_quiet(root, queue):
+            if is_test_support(target) and target not in promoted:
+                promoted.add(target)
+                if ast_engine.supported(target) and (root / target).is_file():
+                    next_queue.append(target)
         queue = next_queue
     return frozenset(promoted)
 

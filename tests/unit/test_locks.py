@@ -74,12 +74,21 @@ def record(repo: Repo) -> dict[str, list[dict[str, str]]]:
     return json.loads(locks.locks_file(repo.root).read_text(encoding="utf-8"))
 
 
-def entries(source: str, scenario: str, sha: str, name: str = TEST) -> list[dict[str, str]]:
+def entries(
+    source: str,
+    scenario: str,
+    sha: str,
+    name: str = TEST,
+    plan_hash: str | None = None,
+) -> list[dict[str, str]]:
     """What a lock record holds for the tests of the scenario in the source."""
-    return [
-        {"scenario": scenario, "file": name, "fullName": test.full_name, "commit": sha}
-        for test in ast_engine.scenario_tests(name, source, scenario)
-    ]
+    out: list[dict[str, str]] = []
+    for test in ast_engine.scenario_tests(name, source, scenario):
+        entry = {"scenario": scenario, "file": name, "fullName": test.full_name, "commit": sha}
+        if plan_hash is not None:
+            entry["planHash"] = plan_hash
+        out.append(entry)
+    return out
 
 
 def mixed(sha: str, product: str = MODULE, test: str = TEST, title: str = TITLE) -> str:
@@ -306,10 +315,16 @@ def test_lock_tests_records_every_scenario_test_with_the_head_commit(
         f'  S2 {TEST} "S2 — refuses an unknown code"',
         f'  S2 {TEST} "S1 and S2 together"',
     ]
+    plan_hash = plan_file.parse(PLAN).content_hash
     assert result.next_lines == ["next: write the product code"]
-    assert record(js_repo) == {BRANCH: [*entries(both, "S1", sha), *entries(both, "S2", sha)]}
+    assert record(js_repo) == {
+        BRANCH: [
+            *entries(both, "S1", sha, plan_hash=plan_hash),
+            *entries(both, "S2", sha, plan_hash=plan_hash),
+        ]
+    }
     first_recorded = locks.recorded(js_repo.root, BRANCH)[0]
-    assert first_recorded == locks.Locked("S1", TEST, TITLE, sha)
+    assert first_recorded == locks.Locked("S1", TEST, TITLE, sha, plan_hash)
 
 
 def test_lock_tests_refuses_uncommitted_files(js_repo: Repo, run_cli: RunCli) -> None:
@@ -326,19 +341,28 @@ def test_lock_tests_refuses_uncommitted_files(js_repo: Repo, run_cli: RunCli) ->
     assert not locks.locks_file(js_repo.root).exists()
 
 
-def test_lock_tests_again_replaces_the_record_while_no_product_file_differs(
+def test_lock_tests_only_adds_unrecorded_scenarios_and_never_overwrites_locked_ones(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     branch(js_repo)
-    commit(js_repo, "Add test", **{TEST: S1_TEST})
+    plan_hash = plan_file.parse(PLAN).content_hash
+    sha1 = commit(js_repo, "Add S1 test", **{TEST: S1_TEST})
     assert lock(run_cli, js_repo).code == 0
-    sha2 = commit(js_repo, "Rewrite the test before any code", **{TEST: WEAKER})
+    sha2 = commit(js_repo, "Add S2 test", **{TEST: S1_TEST + S2_TEST})
 
+    added = lock(run_cli, js_repo)
     again = lock(run_cli, js_repo)
 
-    assert again.code == 0
-    assert record(js_repo) == {BRANCH: entries(WEAKER, "S1", sha2)}
-    assert locked(run_cli, js_repo).out == PASSED
+    assert added.code == 0
+    assert record(js_repo) == {
+        BRANCH: [
+            *entries(S1_TEST, "S1", sha1, plan_hash=plan_hash),
+            *entries(S2_TEST, "S2", sha2, plan_hash=plan_hash),
+        ]
+    }
+    assert again.code == 1
+    assert "already locked" in again.out
+    assert locked(run_cli, js_repo).out == f"PASS {NAME}: 2 scenario tests as locked\n"
 
 
 @pytest.mark.parametrize("committed", [True, False], ids=["committed", "uncommitted"])
@@ -465,7 +489,7 @@ def test_a_lock_record_that_cannot_be_saved_stops_the_command_and_keeps_the_old_
     commit(js_repo, "Add test", **{TEST: S1_TEST})
     assert lock(run_cli, js_repo).code == 0
     before = record(js_repo)
-    commit(js_repo, "Edit test", **{TEST: WEAKER})
+    commit(js_repo, "Add S2 test", **{TEST: S1_TEST + S2_TEST})
 
     def full(source: str, target: Path) -> None:
         raise OSError(28, "No space left on device")
@@ -1064,3 +1088,133 @@ def test_w6_support_file_imported_by_product_counts_as_product(
     assert "maxDiffLines" in size.out
     assert lock_check.code == 1
     assert hidden in lock_check.out
+
+
+def test_x1_honest_rebase_onto_main_passes_while_rebase_weakening_fails(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    _setup_js_e2e(js_repo)
+    commit(
+        js_repo,
+        "Add scenario test",
+        **{JS_TEST: JS_S1, JS_HELPER: "export const EXPECTED = 90;\n"},
+    )
+    assert lock(run_cli, js_repo).code == 0
+    commit(
+        js_repo,
+        "Implement discount",
+        **{JS_MOD: "export const applyDiscount = (n) => n * 0.9;\n"},
+    )
+    # Advance main with an unrelated product + test commit, then rebase feat/cart onto main.
+    js_repo.git("switch", "main")
+    publish(
+        js_repo,
+        {
+            "src/other.js": "export const other = 1;\n",
+            "tests/other.test.js": 'test("other", () => { expect(1).toBe(1); });\n',
+        },
+    )
+    js_repo.git("switch", BRANCH)
+    js_repo.git("rebase", "origin/main")
+
+    rebased = run_cli("gate", cwd=js_repo.root)
+    assert rebased.code == 0
+    assert "PASS scenario-tests-locked: 1 scenario test as locked" in check_lines(rebased)
+    assert (
+        "PASS scenarios: 1 scenarios: 1 fail on the base and pass now, 0 pass on both"
+        in check_lines(rebased)
+    )
+
+
+def test_x2_reset_and_relock_after_product_cannot_overwrite_existing_lock(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    branch(js_repo)
+    sha1 = commit(js_repo, "Add strong test", **{TEST: S1_TEST})
+    assert lock(run_cli, js_repo).code == 0
+    commit(js_repo, "Add product", **{MODULE: "export const discount = 1;\n"})
+
+    js_repo.git("reset", "--hard", "HEAD~2")
+    commit(js_repo, "Add weakened test", **{TEST: WEAKER})
+    relock = lock(run_cli, js_repo)
+
+    assert relock.code == 1
+    assert "already locked" in relock.out
+    assert record(js_repo)[BRANCH][0]["commit"] == sha1
+    assert locked(run_cli, js_repo).code == 1
+
+
+def test_x3_reusing_branch_name_after_merge_ignores_old_merged_lock_record(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    branch(js_repo)
+    commit(js_repo, "Add story 1 test", **{TEST: S1_TEST})
+    assert lock(run_cli, js_repo).code == 0
+    commit(js_repo, "Implement story 1", **{MODULE: "export const discount = 1;\n"})
+    # Merge story 1 into main and delete the branch.
+    js_repo.git("switch", "main")
+    js_repo.git("merge", "--no-edit", BRANCH)
+    js_repo.git("push", "origin", "main")
+    js_repo.git("branch", "-D", BRANCH)
+
+    # Start story 2 on a brand-new branch with the SAME name `feat/cart` and its own S1.
+    js_repo.git("switch", "-c", BRANCH, "main")
+    story2_plan = plan_text(
+        "  Scenario: S1 — applies tax\n    Then tax is added\n",
+        ["tests/tax.test.ts"],
+        ["src/tax.ts"],
+    )
+    write_plan(js_repo, story2_plan)
+    sha2 = commit(
+        js_repo,
+        "Add story 2 test",
+        **{"tests/tax.test.ts": 'test("S1 — applies tax", () => { expect(1).toBe(1); });\n'},
+    )
+    assert lock(run_cli, js_repo).code == 0
+    commit(js_repo, "Implement story 2", **{"src/tax.ts": "export const tax = 1;\n"})
+
+    res = locked(run_cli, js_repo)
+    assert res.code == 0
+    assert record(js_repo)[BRANCH][0]["commit"] == sha2
+
+
+def test_x4_storybook_importing_fixture_does_not_promote_support_file_to_product(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    branch(js_repo)
+    fixture = "src/__fixtures__/cart.ts"
+    story_file = "src/discount.stories.ts"
+    commit(
+        js_repo,
+        "Add scenario test and shared fixture",
+        **{TEST: S1_TEST, fixture: "export const sampleCart = [100];\n"},
+    )
+    commit(
+        js_repo,
+        "Add storybook file using fixture",
+        **{
+            MODULE: "export const discount = 1;\n",
+            story_file: (
+                'import { sampleCart } from "./__fixtures__/cart";\nexport default sampleCart;\n'
+            ),
+        },
+    )
+
+    assert locked(run_cli, js_repo).code == 0
+
+
+def test_x5_importing_gate_checks_first_has_no_circular_import(js_repo: Repo) -> None:
+    import subprocess
+
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import gauntlet.gate_checks, gauntlet.linters, gauntlet.check_files",
+        ],
+        cwd=js_repo.root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
