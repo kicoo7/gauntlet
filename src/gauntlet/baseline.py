@@ -412,6 +412,31 @@ def _prune(kept: Path) -> None:
             stale.unlink()
 
 
+def _seal_file(root: Path, base_sha: str) -> Path:
+    return git_ops.state_dir(root) / "cache" / f"baseline-{base_sha}.sha256"
+
+
+def _digest(baseline: Baseline, config: str) -> str:
+    payload = _encoded(baseline, config)
+    payload.pop("seconds", None)
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def _write_seal(root: Path, baseline: Baseline, config: str) -> None:
+    seal = _seal_file(root, baseline.sha)
+    with suppress(OSError):
+        seal.parent.mkdir(parents=True, exist_ok=True)
+        seal.write_text(_digest(baseline, config), encoding="utf-8")
+
+
+def _sealed(root: Path, baseline: Baseline, config: str) -> bool:
+    try:
+        stored = _seal_file(root, baseline.sha).read_text(encoding="utf-8").strip()
+    except OSError:
+        return False
+    return stored == _digest(baseline, config)
+
+
 def load(root: Path, settings: Config, base_sha: str, fresh: bool = False) -> Baseline:
     """The baseline of the commit `base_sha`: the one in the cache when it was measured from
     this commit with these settings by this version, else one measured now in a throwaway tree
@@ -420,7 +445,7 @@ def load(root: Path, settings: Config, base_sha: str, fresh: bool = False) -> Ba
     path = cache_file(root, base_sha)
     config = config_hash(settings)
     found = None if fresh else _read(path, base_sha, config)
-    if found is not None:
+    if found is not None and _sealed(root, found, config):
         with suppress(OSError):
             os.utime(path)
         return found
@@ -429,5 +454,6 @@ def load(root: Path, settings: Config, base_sha: str, fresh: bool = False) -> Ba
     seconds = round(time.monotonic() - started, 3)
     measured = Baseline(base_sha, False, seconds, tests, types, imports)
     _save(root, path, measured, config)
+    _write_seal(root, measured, config)
     _prune(path)
     return measured

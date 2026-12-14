@@ -108,6 +108,22 @@ def test_a_windows_path_comes_back_with_forward_slashes() -> None:
     assert [found.file for found in type_reports.diagnostics(line, ROOT)] == ["src/cart.ts"]
 
 
+def test_windows_drive_paths_from_pyright_mypy_and_tsc_get_paths_from_the_root() -> None:
+    win_root = Path("C:/work/shop")
+    lines = (
+        '  C:\\work\\shop\\src\\shop\\cart.py:7:5 - error: "rate" is not defined '
+        "(reportUndefinedVariable)\r\n"
+        'C:\\work\\shop\\src\\shop\\tax.py:9: error: Name "rate" is not defined  [name-defined]\r\n'
+        "C:\\work\\shop\\src\\cart.ts:3:5 - error TS2322: Wrong type.\r\n"
+    )
+
+    assert type_reports.diagnostics(lines, win_root) == [
+        Diagnostic("src/shop/cart.py", 7, "reportUndefinedVariable", '"rate" is not defined'),
+        Diagnostic("src/shop/tax.py", 9, "name-defined", 'Name "rate" is not defined'),
+        Diagnostic("src/cart.ts", 3, "TS2322", "Wrong type."),
+    ]
+
+
 def test_a_line_that_ends_in_white_space_keeps_its_code() -> None:
     lines = (
         'src/shop/cart.py:2: error: Name "rate" is not defined  [name-defined]\r\n'

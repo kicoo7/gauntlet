@@ -1061,3 +1061,22 @@ def test_fresh_measures_again_and_replaces_the_cache_file(repo: Repo, created: l
     assert (fresh.cached, fresh.seconds < 4000) == (False, True)
     assert stored(repo, base)["seconds"] == fresh.seconds
     assert len(created) == 2
+
+
+def test_a_tampered_cache_file_with_valid_totals_is_ignored_and_replaced(
+    js_repo: Repo, created: list[str]
+) -> None:
+    base = publish(js_repo, JS_BASE)
+    chosen = settings(js_repo, commands={"types": TYPES})
+    measured = baseline.load(js_repo.root, chosen, base)
+    path = baseline.cache_file(js_repo.root, base)
+    forged = json.loads(path.read_text(encoding="utf-8"))
+    forged["tests"] = {"files": [], "totals": {"tests": 0, "assertions": 0}}
+    forged["types"] = {"count": 2, "fingerprints": ["src/cart.ts: TS2322", "src/cart.ts: TS9999"]}
+    path.write_text(json.dumps(forged), encoding="utf-8")
+
+    again = baseline.load(js_repo.root, chosen, base)
+
+    assert again.cached is False
+    assert (again.tests, again.types) == (measured.tests, measured.types)
+    assert len(created) == 2

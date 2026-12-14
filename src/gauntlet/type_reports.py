@@ -13,14 +13,15 @@ _TSC = re.compile(
     r"^(?P<file>\S.*?)\((?P<line>\d+),\d+\):\s+error\s+(?P<code>TS\d+):\s*(?P<msg>.*)$"
 )
 _TSC_PRETTY = re.compile(
-    r"^(?P<file>[^\s:][^:]*):(?P<line>\d+):\d+\s+-\s+error\s+(?P<code>TS\d+):\s*(?P<msg>.*)$"
+    r"^(?P<file>(?:[A-Za-z]:[\\/])?[^\s:][^:]*):(?P<line>\d+):\d+\s+-\s+error\s+"
+    r"(?P<code>TS\d+):\s*(?P<msg>.*)$"
 )
 _MYPY = re.compile(
-    r"^(?P<file>[^\s:][^:]*):(?P<line>\d+):(?:\d+:)?\s+error:\s*(?P<msg>.*?)"
+    r"^(?P<file>(?:[A-Za-z]:[\\/])?[^\s:][^:]*):(?P<line>\d+):(?:\d+:)?\s+error:\s*(?P<msg>.*?)"
     r"(?:\s+\[(?P<code>[\w-]+)\])?$"
 )
 _PYRIGHT = re.compile(
-    r"^\s*(?P<file>/[^:]+):(?P<line>\d+):\d+\s+-\s+error:\s*(?P<msg>.*?)"
+    r"^\s*(?P<file>(?:/|[A-Za-z]:[\\/])[^:]+):(?P<line>\d+):\d+\s+-\s+error:\s*(?P<msg>.*?)"
     r"(?:\s+\((?P<code>report\w+)\))?$"
 )
 _PATTERNS = (_TSC, _TSC_PRETTY, _MYPY, _PYRIGHT)
@@ -37,12 +38,20 @@ class Diagnostic:
     message: str
 
 
+def _relpath(raw: str, root: Path) -> str:
+    clean = relpath(raw, root).replace("\\", "/")
+    prefix = str(root).replace("\\", "/").rstrip("/") + "/"
+    if len(prefix) > 3 and prefix[1:3] == ":/" and clean.lower().startswith(prefix.lower()):
+        return clean[len(prefix) :]
+    return clean
+
+
 def _diagnostic(line: str, root: Path) -> Diagnostic | None:
     found = next((match for pattern in _PATTERNS if (match := pattern.match(line))), None)
     if found is None:
         return None
     return Diagnostic(
-        file=relpath(found["file"], root),
+        file=_relpath(found["file"], root),
         line=int(found["line"]),
         code=found["code"] or NO_CODE,
         message=found["msg"],
