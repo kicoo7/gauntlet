@@ -41,6 +41,7 @@ Gauntlet reads `.gauntlet.json` from the root of the repository it runs in. Ever
 | `sourceExts` | `[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"]` | File extensions of source files, for the `{files}` placeholder |
 | `testGlobs` | `["**/*.spec.*", "**/*.test.*", "**/test_*.py", "**/*_test.py"]` | Path patterns of test files, for the `{tests}` placeholder |
 | `linters` | `{}` | The lint tools whose rules must not get new hits: `eslint`, `oxlint`, `ruff`, `ast-grep`. See [The rules check](#the-rules-check) |
+| `protectedLocalGlobs` | `[".env*"]` | Path patterns of the untracked local files that must stay as they were when the plan was approved. See [Anti-cheat checks](#anti-cheat-checks) |
 
 Keys Gauntlet does not know are kept. A value of the wrong type stops the command with a message that names the key. A key named `model` or `models` is refused: a repository never pins a model.
 
@@ -57,21 +58,28 @@ A tree holds the files of its commit, so a file that git ignores is missing ther
 | Check | Passes when |
 |---|---|
 | `clean-tree` | No tracked file has uncommitted changes and no untracked file exists that git does not ignore |
+| `secrets` | No added line holds a credential |
+| `no-skip-only` | No changed test file has a newly focused or skipped test |
+| `no-suppressions` | No changed source file has more of a suppression marker than on the base commit |
+| `checks-unchanged` | The branch changes no file that decides how the checks run |
+| `protected-files` | The local secret files are as they were when the plan was approved |
+| `test-count` | The checkout has at least as many tests that run as the base commit |
+| `assertions-kept` | No test file has fewer assertions than on the base commit |
 | `lint` | `commands.lint` exits with 0 |
 | `rules` | No changed file has more hits of a lint rule than its content on the base commit has |
 | `types` | `commands.types` exits with 0 |
 | `test` | `commands.test` exits with 0 |
 | `scenarios` | Every scenario of the story plan has a test that fails on the base commit and passes now |
 
-The first line on stdout is about the baseline: `baseline <sha>: measured in <seconds>s` or `baseline <sha>: cached`, with the first 12 characters of the base commit. Then each check prints one line: `PASS <name>: <detail>`, `FAIL <name>: <detail>` or `SKIP <name>: <reason>`. A failed command is followed by the last 40 lines of what it printed. A check without a configured command is skipped. Later checks still run after a failure, except `scenarios`, which is skipped when `lint`, `rules`, `types` or `test` failed.
+The first line on stdout is about the baseline: `baseline <sha>: measured in <seconds>s` or `baseline <sha>: cached`, with the first 12 characters of the base commit. Then each check prints one line: `PASS <name>: <detail>`, `FAIL <name>: <detail>` or `SKIP <name>: <reason>`. A failed command is followed by the last 40 lines of what it printed. A check without a configured command is skipped. Later checks still run after a failure, except `scenarios`, which is skipped when any check from `secrets` to `test` failed. The seven checks from `secrets` to `assertions-kept` are described under [Anti-cheat checks](#anti-cheat-checks). When one of them let an approved exception through, the lines end with a section `Approvals used:` that lists each approval id on a line of its own.
 
-`--only <check>` runs one check, loads no baseline and prints no line about one. `--no-baseline-cache` measures the base commit again instead of reading its cached baseline. `--json` prints one JSON object instead of the lines:
+`--only <check>` runs one check. It loads the baseline and prints the line about it only for `test-count` and `assertions-kept`, the two checks that read it. `--no-baseline-cache` measures the base commit again instead of reading its cached baseline. `--json` prints one JSON object instead of the lines:
 
 ```json
-{"ok": false, "base": "<sha>", "baseline": {"sha": "<sha>", "cached": true}, "checks": [{"name": "lint", "status": "fail", "detail": "...", "output": "..."}]}
+{"ok": false, "base": "<sha>", "baseline": {"sha": "<sha>", "cached": true}, "checks": [{"name": "lint", "status": "fail", "detail": "...", "output": "..."}], "approvalsUsed": []}
 ```
 
-`status` is `pass`, `fail` or `skip`, and `output` is there only for a check that has output to show. `baseline` is there only when a baseline was loaded, so not with `--only`.
+`status` is `pass`, `fail` or `skip`, and `output` is there only for a check that has output to show. `baseline` is there only when a baseline was loaded. `approvalsUsed` lists the approval ids that let an exception through.
 
 Exit codes: `0` no check failed, `1` at least one check failed, `2` wrong usage or environment.
 
@@ -84,13 +92,13 @@ baseline 3f2a9c81d4e7: measured in 12.4s
 baseline 3f2a9c81d4e7: cached
 ```
 
-No check reads the baseline yet, so it changes no verdict.
+The `test-count` and `assertions-kept` checks read its `tests` part. No check reads the other two parts yet.
 
 A baseline has three parts:
 
 | Part | Holds | Measured |
 |---|---|---|
-| `tests` | For every file of the base commit that matches `testGlobs`: the full name of each test, the number of tests and the number of assertions. Then the totals over all files | From the content the files have in git, read with the [syntax engine](#syntax-engine) |
+| `tests` | For every file of the base commit that matches `testGlobs`: the full name of each test, the names of the skipped ones, the number of tests and the number of assertions. Then the totals over all files | From the content the files have in git, read with the [syntax engine](#syntax-engine) |
 | `types` | One fingerprint for each error `commands.types` reports, and their number | By running `commands.types` in a throwaway tree of the base commit |
 | `imports` | The imports that lead from one source file to another, as sorted pairs of importing and imported file. Source files are the files with an extension in `sourceExts` | In the same tree, with the syntax engine |
 
@@ -117,6 +125,42 @@ The baseline is cached outside the checkout in `<git-common-dir>/gauntlet/cache/
 Otherwise the gate measures again and replaces the file. It does the same with a cache file that is damaged or was written only in part. A new cache file is written under another name first and then moved into place, so a run that is stopped halfway never leaves half a baseline under that name. The folder keeps the 5 baselines used last and older ones are deleted.
 
 The cache does not notice a change outside the base commit and those settings. After such a change, run `gauntlet-next gate --no-baseline-cache` once. The usual case: the dependencies were not installed when the baseline was measured, so it recorded that the type checker could not run, and it keeps saying so after you install them.
+
+### Anti-cheat checks
+
+Seven checks catch what makes the other checks pass without the work being done. Each compares the base commit with the checkout, uncommitted and untracked work included, and looks only at what the branch changed. A renamed file is compared with itself under its old name.
+
+| Check | Fails when | Approval id |
+|---|---|---|
+| `secrets` | An added line holds a credential: a key or token in a known format (AWS, Google, GitHub, npm, Slack, Stripe, OpenAI, a JWT), the header of a private key with the key after it, or a value with a letter and a digit that is the password in a URL or is assigned to a name ending in `password`, `secret`, `token`, `api_key` or `credentials` | none |
+| `no-skip-only` | A changed test file has a focused or skipped test that its content on the base commit did not have under the same full name | none |
+| `no-suppressions` | A changed source file has more of one of these markers than its content on the base commit: `eslint-disable` in every form, `/* eslint rule: off */` comments, `oxlint-disable`, `ast-grep-ignore`, `biome-ignore`, `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, `# noqa`, `# ruff: noqa`, `# flake8: noqa`, `# type: ignore`, `# pyright: ignore`, `# mypy:`, `# pylint: disable`, `# pylint: skip-file`, `istanbul ignore`, `c8 ignore`, `v8 ignore`, `# pragma: no cover`, `# pragma: no branch`, a read of the `CI` or `GITHUB_ACTIONS` environment variable, an import of `is-ci` or `ci-info` | none |
+| `checks-unchanged` | The branch adds, changes, deletes or renames a file that decides how the checks run | `protected-path:<path>` |
+| `protected-files` | An untracked local file that matches `protectedLocalGlobs` has another SHA-256 than the one recorded when the plan was approved, is gone, or is new | none |
+| `test-count` | The checkout has fewer tests that run than the base commit. It then names every test that is gone or skipped now | `test-removed:<file>::<full name>`, or `test-file-removed:<file>` for a test file that is gone |
+| `assertions-kept` | A test file of the base commit has fewer assertions now, or had assertions and is gone | `assertions:<file>`, or `test-file-removed:<file>` for a test file that is gone |
+
+What the checks read:
+
+- `secrets` reads the added lines of every changed text file, and no binary file and no lock file of a package manager. A value that says it is no secret passes: a placeholder such as `<your-token>`, `xxxx`, `changeme` or `example`, and a reference to an environment variable such as `${API_TOKEN}`, `process.env.API_TOKEN` or `os.environ["API_TOKEN"]`. In a source file only a quoted value counts as assigned, in any other file, such as a YAML or an env file, an unquoted one counts too. The failure names file, line and kind and shows the line with every secret replaced by `[redacted]`.
+- `checks-unchanged` protects `.gauntlet.json`, `.gauntlet/setup.md`, `.gauntlet/memory/`, `sgconfig.yml` and the rule folders it names, the configuration files of lint, format, type, test and coverage tools (such as `eslint.config.*`, `tsconfig*.json`, `ruff.toml`, `jest.config.*`, `vitest.config.*`, `pytest.ini`, a `conftest.py` in the root), CI workflows (such as `.github/workflows/`) and git hooks (`.husky/`, `lefthook.*`, `.pre-commit-config.yaml`). Of a `package.json` only `scripts` and the settings of check tools count (`jest`, `eslintConfig`, `prettier` and the like), and of a `pyproject.toml` only the tables of check tools (`[tool.pytest]`, `[tool.ruff]`, `[tool.mypy]`, `[tool.pyright]`, `[tool.coverage]` and the like), so a dependency bump passes. A new snapshot and a new entry in a `.snap` file pass. A changed or removed entry fails. A story that is meant to change such a file, for example one that adds a [custom rule](#custom-rules), passes once the user approved each path.
+- `protected-files` is skipped until a plan approval is recorded. It reads only the SHA-256 of a file and never shows its content.
+- `test-count` and `assertions-kept` compare with the `tests` part of [the baseline](#the-baseline). A test that is skipped now counts as removed, and one that was skipped on the base commit never counted. Assertions are counted per file, in skipped tests too.
+- A changed test file that does not parse fails `no-skip-only`, `test-count` and `assertions-kept`, each naming the file.
+
+A failure that the user may approve ends with its approval id in square brackets:
+
+```
+FAIL checks-unchanged: files that decide how the checks run changed: package.json: check settings, scripts changed [protected-path:package.json]
+```
+
+The approvals are read from `.gauntlet/approvals.json`, a local file that is never committed. It holds one record for each branch:
+
+```json
+{"feat/cart": {"localFiles": {".env": "<sha256>"}, "items": ["protected-path:package.json"]}}
+```
+
+`localFiles` is what the plan approval recorded for `protected-files`, and `items` are the approval ids of the branch. An id in `items` lets its finding through, the check passes when no other finding is left, and the gate lists the id under `Approvals used:`. The gate reads this file and never writes it. A file that cannot be read as such a record stops the gate with exit code 2.
 
 ### Commands
 
@@ -288,7 +332,7 @@ uv run pyright
 
 ### Syntax engine
 
-`gauntlet.ast_engine` reads source files for the checks of the gate. It parses them in-process with [tree-sitter](https://tree-sitter.github.io/tree-sitter/) and never starts `node` or any other program. [The baseline](#the-baseline) reads the tests and the imports of the base commit with it. The checks listed under [The gate](#the-gate) do not call it yet.
+`gauntlet.ast_engine` reads source files for the checks of the gate. It parses them in-process with [tree-sitter](https://tree-sitter.github.io/tree-sitter/) and never starts `node` or any other program. [The baseline](#the-baseline) reads the tests and the imports of the base commit with it, and the `no-skip-only`, `test-count` and `assertions-kept` checks read the changed test files with it.
 
 | Extension | Grammar |
 |---|---|

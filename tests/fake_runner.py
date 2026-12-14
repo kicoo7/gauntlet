@@ -7,7 +7,8 @@ share. A test file holds one instruction per line:
     test <name> | <path> | <text>    passes when the file <path> contains <text>
     skip <name>                      is reported as pending
 
-It exits with 1 when anything failed, as a real runner does.
+An instruction may stand behind `// `, so that the test file is JavaScript that parses. It exits
+with 1 when anything failed, as a real runner does.
 """
 
 import json
@@ -29,7 +30,8 @@ def _case(instruction: str) -> dict[str, object]:
 
 
 def _suite(name: str) -> dict[str, object]:
-    lines = Path(name).read_text(encoding="utf-8").splitlines()
+    written = Path(name).read_text(encoding="utf-8").splitlines()
+    lines = [line.removeprefix("// ") for line in written]
     path = str(Path(name).resolve())
     needed = [line.removeprefix("needs ") for line in lines if line.startswith("needs ")]
     missing = [source for source in needed if not Path(source).exists()]

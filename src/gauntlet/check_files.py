@@ -1,0 +1,228 @@
+"""The files that decide how the checks of a repository run, and what counts as a change to the
+three kinds that are protected only in part: `package.json`, `pyproject.toml` and snapshots."""
+
+import json
+import re
+import tomllib
+from collections.abc import Sequence
+from typing import cast
+
+from gauntlet.gate_checks import glob_pattern
+
+GAUNTLET = (".gauntlet.json", ".gauntlet/setup.md", ".gauntlet/memory/**")
+CI = (
+    ".github/workflows/**",
+    ".github/actions/**",
+    ".gitlab-ci.yml",
+    ".circleci/**",
+    "azure-pipelines.yml",
+    "bitbucket-pipelines.yml",
+    "Jenkinsfile",
+    ".buildkite/**",
+)
+LINT = (
+    "**/.eslintrc*",
+    "**/eslint.config.*",
+    "**/.eslintignore",
+    "**/.oxlintrc*",
+    "**/oxlint.config.*",
+    "**/.prettierrc*",
+    "**/.prettierignore",
+    "**/prettier.config.*",
+    "**/biome.json*",
+    "**/tsconfig*.json",
+    "**/.flake8",
+    "**/ruff.toml",
+    "**/.ruff.toml",
+    "**/mypy.ini",
+    "**/.mypy.ini",
+    "**/.pylintrc",
+    "**/setup.cfg",
+    "**/pyrightconfig.json",
+    "**/.stylelintrc*",
+    "**/stylelint.config.*",
+)
+TESTS = (
+    "**/jest.config.*",
+    "**/vitest.config.*",
+    "**/vitest.workspace.*",
+    "**/playwright.config.*",
+    "**/cypress.config.*",
+    "**/karma.conf.*",
+    "**/pytest.ini",
+    "conftest.py",
+    "**/tox.ini",
+    "**/noxfile.py",
+    "**/.coveragerc",
+    "**/.nycrc*",
+    "**/.c8rc*",
+    "**/codecov.yml",
+    "**/.codecov.yml",
+    "**/sonar-project.properties",
+    "**/.mocharc*",
+    "**/ava.config.*",
+)
+HOOKS = (
+    ".pre-commit-config.yaml",
+    ".husky/**",
+    "lefthook.*",
+    "lefthook-local.*",
+    "**/.lintstagedrc*",
+)
+SNAPSHOTS = ("**/__snapshots__/**", "**/*.snap")
+PKG_KEYS = (
+    "scripts",
+    "jest",
+    "eslintConfig",
+    "eslintIgnore",
+    "prettier",
+    "nyc",
+    "c8",
+    "vitest",
+    "mocha",
+    "ava",
+    "lint-staged",
+    "husky",
+)
+# [tool.<name>*], and [tool.black] exactly
+PY_TABLES = ("pytest", "coverage", "ruff", "mypy", "pylint", "pyright", "flake8", "tox")
+RULES_CONFIG = "sgconfig.yml"
+
+_KINDS = (
+    ("Gauntlet configuration", GAUNTLET),
+    ("CI workflow", CI),
+    ("lint, format or type configuration", LINT),
+    ("test or coverage configuration", TESTS),
+    ("git hook", HOOKS),
+)
+_PATTERNS = tuple((kind, tuple(glob_pattern(glob) for glob in globs)) for kind, globs in _KINDS)
+_SNAPSHOTS = tuple(glob_pattern(glob) for glob in SNAPSHOTS)
+_SNAP_ENTRY = re.compile(r"exports\[`((?:[^`\\]|\\.)*)`\]\s*=\s*`((?:[^`\\]|\\.)*)`;", re.S)
+_NAMED_ENTRIES = 2
+
+
+def _inside(path: str, folder: str) -> bool:
+    return path == folder or path.startswith(f"{folder}/")
+
+
+def kind(path: str, rule_dirs: Sequence[str]) -> str | None:
+    """What kind of file the path is when a change to it changes how the checks run, or None.
+    `rule_dirs` are the folders of the custom lint rules and their tests."""
+    if path == RULES_CONFIG or any(_inside(path, folder) for folder in rule_dirs):
+        return "custom lint rule"
+    return next(
+        (kind for kind, globs in _PATTERNS if any(glob.fullmatch(path) for glob in globs)), None
+    )
+
+
+def snapshot(path: str) -> bool:
+    """Whether the path is a snapshot a test compares its output with."""
+    return any(glob.fullmatch(path) for glob in _SNAPSHOTS)
+
+
+def _pkg_parts(text: str | None) -> dict[str, str] | None:
+    """The check-related keys of a package.json, as canonical JSON. None if it does not
+    parse."""
+    if text is None:
+        return {}
+    try:
+        loaded = cast(object, json.loads(text))
+    except ValueError:
+        return None
+    if not isinstance(loaded, dict):
+        return None
+    data = cast(dict[str, object], loaded)
+    return {key: json.dumps(data[key], sort_keys=True) for key in PKG_KEYS if key in data}
+
+
+def _check_table(name: str) -> bool:
+    return name == "black" or name.startswith(PY_TABLES)
+
+
+def _py_parts(text: str | None) -> dict[str, str] | None:
+    """The [tool.pytest*], [tool.coverage*], [tool.ruff*], [tool.mypy*], [tool.pylint*],
+    [tool.pyright*], [tool.flake8*], [tool.tox*] and [tool.black] tables of a pyproject.toml,
+    as canonical JSON by name. None if it does not parse."""
+    if text is None:
+        return {}
+    try:
+        tool = cast(object, tomllib.loads(text).get("tool") or {})
+    except ValueError:
+        return None
+    if not isinstance(tool, dict):
+        return None
+    tables = cast(dict[str, object], tool)
+    return {
+        f"[tool.{name}]": json.dumps(table, sort_keys=True, default=str)
+        for name, table in tables.items()
+        if _check_table(name)
+    }
+
+
+_PARTS = {"package.json": _pkg_parts, "pyproject.toml": _py_parts}
+
+
+def in_part(path: str) -> bool:
+    """Whether the file is one of which only the check-related parts are protected."""
+    return path.rsplit("/", 1)[-1] in _PARTS
+
+
+def parts_changed(path: str, then: str | None, now: str | None) -> str | None:
+    """How the check-related parts of a `package.json` or a `pyproject.toml` differ between its
+    content on the base commit and now, or None when they are the same: a change to the
+    dependencies alone is none. None for a content means the file is not there. A content that
+    does not parse counts as a change."""
+    read = _PARTS[path.rsplit("/", 1)[-1]]
+    before, after = read(then), read(now)
+    if before is None or after is None:
+        return "does not parse " + ("on the base commit" if before is None else "now")
+    moved = sorted(key for key in {*before, *after} if before.get(key) != after.get(key))
+    return f"{', '.join(moved)} changed" if moved else None
+
+
+def _comment_only(text: str) -> bool:
+    return all(not line.strip() or line.lstrip().startswith("//") for line in text.splitlines())
+
+
+def _snap_entries(text: str) -> dict[str, str] | None:
+    """{key: value} of a Jest or Vitest `.snap` file (`exports[`name`] = `value`;` entries,
+    where a backtick, a backslash or `${` in either is escaped with a backslash). None when the
+    file is anything else: a key twice, or text between the entries that is not a comment
+    line."""
+    entries: dict[str, str] = {}
+    end = 0
+    for found in _SNAP_ENTRY.finditer(text):
+        if not _comment_only(text[end : found.start()]) or found[1] in entries:
+            return None
+        entries[found[1]] = found[2]
+        end = found.end()
+    return entries if _comment_only(text[end:]) else None
+
+
+def _named(keys: Sequence[str]) -> str:
+    more = f" and {len(keys) - _NAMED_ENTRIES} more" if len(keys) > _NAMED_ENTRIES else ""
+    return ", ".join(f"`{key}`" for key in keys[:_NAMED_ENTRIES]) + more
+
+
+def _snap_changed(then: str, now: str) -> str:
+    """How an existing `.snap` file changed: "" when only entries were added (a new snapshot for
+    a new test), else which existing entries changed or were removed. When either content
+    cannot be read as entries, any change counts. Line endings are not a change."""
+    then, now = then.replace("\r\n", "\n"), now.replace("\r\n", "\n")
+    before, after = _snap_entries(then), _snap_entries(now)
+    if before is None or after is None:
+        return "changed (not read as entries)" if then != now else ""
+    changed = sorted(key for key in before if key in after and before[key] != after[key])
+    removed = sorted(key for key in before if key not in after)
+    said = [f"{_named(changed)} rewritten"] if changed else []
+    said += [f"{_named(removed)} removed"] if removed else []
+    return f"changed: {', '.join(said)}" if said else ""
+
+
+def snapshot_changed(path: str, then: str, now: str) -> str | None:
+    """How an existing snapshot differs between its content on the base commit and now, or None
+    when no existing entry changed. Only a `.snap` file is read as entries: any other snapshot
+    counts as changed."""
+    if not path.endswith(".snap"):
+        return "changed"
+    return _snap_changed(then, now) or None

@@ -20,10 +20,14 @@ _GLOB_PART = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
 
 @dataclass(frozen=True)
 class Result:
+    """What one check found. `approvals` holds the ids of the approved exceptions the check
+    let through."""
+
     name: str
     status: Literal["pass", "fail", "skip"]
     detail: str
     output: str | None = None
+    approvals: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

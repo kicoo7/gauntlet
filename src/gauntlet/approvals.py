@@ -1,0 +1,86 @@
+"""What the user approved for a story branch, read from `.gauntlet/approvals.json`, a local file
+that is never committed. This module only reads the file:
+
+    {"<branch>": {"localFiles": {"<path>": "<sha256>"}, "items": ["<approval id>"]}}
+
+`localFiles` holds the SHA-256 of each protected local file as it was when the plan was approved,
+and `items` the ids of the exceptions the user approved since, such as
+`protected-path:package.json`."""
+
+import json
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import cast
+
+from gauntlet.errors import UsageError
+
+APPROVALS_FILE = ".gauntlet/approvals.json"
+FIX = (
+    f"correct {APPROVALS_FILE} in the repository root or delete it, then run the same command again"
+)
+
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+@dataclass(frozen=True)
+class Approvals:
+    """The record of one branch. `local_files` is None when no plan approval is recorded."""
+
+    items: frozenset[str] = frozenset()
+    local_files: Mapping[str, str] | None = None
+
+
+def _malformed(problem: str) -> UsageError:
+    return UsageError(f"{APPROVALS_FILE} {problem}", FIX)
+
+
+def _records(path: Path) -> dict[str, object]:
+    try:
+        raw = cast(object, json.loads(path.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        raise _malformed(f"cannot be read as JSON: {error}") from error
+    if not isinstance(raw, dict):
+        raise _malformed("must hold one JSON object with a record for each branch")
+    return cast(dict[str, object], raw)
+
+
+def _items(branch: str, value: object) -> frozenset[str]:
+    items = cast(list[object], value) if isinstance(value, list) else None
+    if items is None or not all(isinstance(item, str) for item in items):
+        raise _malformed(f"must hold a list of approval ids in 'items' of the branch '{branch}'")
+    return frozenset(cast(list[str], items))
+
+
+def _is_hash(value: object) -> bool:
+    return isinstance(value, str) and _SHA256.fullmatch(value) is not None
+
+
+def _local_files(branch: str, value: object) -> dict[str, str]:
+    files = cast(dict[object, object], value) if isinstance(value, dict) else None
+    if files is None or not all(_is_hash(digest) for digest in files.values()):
+        raise _malformed(
+            f"must hold an object of file paths with their SHA-256 in 'localFiles' of the branch "
+            f"'{branch}'"
+        )
+    return cast(dict[str, str], files)
+
+
+def load(root: Path, branch: str | None) -> Approvals:
+    """What `.gauntlet/approvals.json` of the checkout records for `branch`. A missing file, a
+    branch without a record and a detached HEAD give a record that approves nothing. A file
+    that cannot be read as that record stops the command."""
+    records = _records(root / APPROVALS_FILE)
+    if branch is None or branch not in records:
+        return Approvals()
+    record = records[branch]
+    if not isinstance(record, dict):
+        raise _malformed(f"must hold an object for the branch '{branch}'")
+    fields = cast(dict[str, object], record)
+    return Approvals(
+        items=_items(branch, fields.get("items", [])),
+        local_files=_local_files(branch, fields["localFiles"]) if "localFiles" in fields else None,
+    )

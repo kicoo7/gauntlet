@@ -986,6 +986,7 @@ def test_json_names_the_rules_check_with_its_hits_as_output(js_repo: Repo, run_c
                 "output": "src/tax.ts:1: no-debugger (eslint): Unexpected debugger.",
             }
         ],
+        "approvalsUsed": [],
     }
 
 
@@ -1002,14 +1003,19 @@ def test_json_of_a_passing_rules_check_has_no_output(js_repo: Repo, run_cli: Run
 def test_rules_runs_right_after_lint_and_its_failure_skips_the_scenarios(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
+    configure(js_repo, {"eslint": fake("eslint")}, commands={})
+    publish(js_repo, {})
     story(js_repo, {"eslint": fake("eslint")}, {"src/tax.ts": "debugger;\n"}, commands={})
     js_repo.write(".gauntlet/plan.md", "```gherkin\nScenario: S1 — adds tax\n```\n")
 
     result = run_cli("gate", cwd=js_repo.root)
 
     assert result.code == 1
-    assert [line.split(":")[0] for line in check_lines(result)] == [
-        "PASS clean-tree",
+    assert [line for line in check_lines(result) if line.startswith("FAIL")] == [
+        "FAIL rules: 1 files, 0 existing hits kept, 1 new: "
+        "src/tax.ts: 1 hit of no-debugger (eslint), 0 on the base commit"
+    ]
+    assert [line.split(":")[0] for line in check_lines(result)[-6:]] == [
         "SKIP lint",
         "FAIL rules",
         "src/tax.ts",
@@ -1070,14 +1076,14 @@ def test_real_ruff_keeps_an_existing_hit_through_a_rename_and_fails_on_a_new_one
 def test_real_ruff_passes_a_whole_gate_when_a_story_removes_a_hit(
     python_repo: Repo, run_cli: RunCli
 ) -> None:
+    configure(python_repo, {"ruff": True})
     publish(python_repo, {"src/shop/cart.py": "import os\nimport sys\n\nTOTAL = 0\n"})
     story(python_repo, {"ruff": True}, {"src/shop/cart.py": "import os\n\nTOTAL = 0\n"})
 
     result = run_cli("gate", cwd=python_repo.root)
 
     assert result.code == 0
-    assert check_lines(result) == [
-        "PASS clean-tree: nothing uncommitted or untracked",
+    assert check_lines(result)[-5:] == [
         "SKIP lint: no command configured",
         "PASS rules: 1 files, 1 existing hits kept, 0 new",
         "SKIP types: no command configured",

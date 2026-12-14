@@ -10,6 +10,7 @@ import re
 import secrets
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass
@@ -23,7 +24,7 @@ from gauntlet.config import Config
 from gauntlet.errors import UsageError
 from gauntlet.gate_checks import Context
 
-SCHEMA = 1
+SCHEMA = 2
 KEPT = 5
 OUTPUT_LINES = 20
 
@@ -36,12 +37,19 @@ type _Record = Mapping[str, object]
 class BaseTestFile:
     """One test file of the base commit: the full name of each of its tests and how many
     assertions they make together. `error` says why the file could not be read as tests, and
-    is None for a file that could."""
+    is None for a file that could. `skipped` repeats the names of the tests that are skipped
+    there."""
 
     path: str
     names: tuple[str, ...] = ()
     assertions: int = 0
     error: str | None = None
+    skipped: tuple[str, ...] = ()
+
+    @property
+    def active(self) -> Counter[str]:
+        """How many tests of each name run: the tests that are not skipped."""
+        return Counter(self.names) - Counter(self.skipped)
 
 
 @dataclass(frozen=True)
@@ -131,7 +139,8 @@ def _test_file(path: str, source: str) -> BaseTestFile:
     except ast_engine.SyntaxEngineError as error:
         return BaseTestFile(path, error=str(error))
     names = tuple(test.full_name for test in found)
-    return BaseTestFile(path, names, sum(test.assertions for test in found))
+    skipped = tuple(test.full_name for test in found if test.skipped)
+    return BaseTestFile(path, names, sum(test.assertions for test in found), skipped=skipped)
 
 
 def _tests(root: Path, settings: Config, files: Mapping[str, str]) -> BaseTests:
@@ -239,6 +248,7 @@ def _encoded_test_file(file: BaseTestFile) -> dict[str, object]:
         "tests": len(file.names),
         "assertions": file.assertions,
         "names": file.names,
+        "skipped": file.skipped,
     }
 
 
@@ -320,10 +330,12 @@ def _decoded_test_file(value: object) -> BaseTestFile:
     path = _text(record["path"])
     if "error" in record:
         return BaseTestFile(path, error=_text(record["error"]))
-    names = _texts(record["names"])
+    names, skipped = _texts(record["names"]), _texts(record["skipped"])
     if _count(record["tests"]) != len(names):
         raise ValueError("the number of tests is not the number of names")
-    return BaseTestFile(path, names, _count(record["assertions"]))
+    if Counter(skipped) - Counter(names):
+        raise ValueError("a skipped test is not among the names")
+    return BaseTestFile(path, names, _count(record["assertions"]), skipped=skipped)
 
 
 def _decoded_tests(value: object) -> BaseTests:

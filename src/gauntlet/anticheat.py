@@ -1,0 +1,477 @@
+"""The gate's checks against making the other checks pass without doing the work: a committed
+credential, a focused or skipped test, a suppression comment, a change to what decides how the
+checks run, a changed local secret file, a removed test and a removed assertion.
+
+Each one compares the base commit with the checkout, uncommitted and untracked work included,
+and looks only at what the branch changed. Where a finding carries an approval id in square
+brackets, that id among the approved items of the branch lets the finding through."""
+
+import hashlib
+import os
+import sys
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from functools import cached_property
+from pathlib import Path, PurePosixPath
+from typing import NamedTuple
+
+from gauntlet import ast_engine, check_files, git_ops, rules, secret_scan, suppressions
+from gauntlet.ast_engine import TestCase
+from gauntlet.baseline import BaseTestFile, BaseTests
+from gauntlet.errors import UsageError
+from gauntlet.gate_checks import Context, Result, glob_pattern
+
+SECRETS = "secrets"
+NO_SKIP_ONLY = "no-skip-only"
+NO_SUPPRESSIONS = "no-suppressions"
+CHECKS_UNCHANGED = "checks-unchanged"
+PROTECTED_FILES = "protected-files"
+TEST_COUNT = "test-count"
+ASSERTIONS_KEPT = "assertions-kept"
+NEED_BASELINE = (TEST_COUNT, ASSERTIONS_KEPT)
+
+
+@dataclass(frozen=True)
+class Scope:
+    """What the anti-cheat checks of one gate run work with. `approved` holds the approval ids
+    of the branch, `local_files` the SHA-256 recorded for each of its local files when the plan
+    was approved (None without a plan approval) and `base_tests` the tests of the base
+    commit."""
+
+    context: Context
+    approved: frozenset[str] = frozenset()
+    local_files: Mapping[str, str] | None = None
+    base_tests: BaseTests = BaseTests(unmeasured="the baseline was not loaded")
+
+    @cached_property
+    def changes(self) -> tuple[list[str], list[str]]:
+        """(files added, modified or renamed on the branch; files it deleted)."""
+        return git_ops.changed_files(self.context.root, self.context.base)
+
+    @cached_property
+    def old(self) -> Mapping[str, str]:
+        """{path now: path on the base commit} of the files the branch renamed."""
+        moved = git_ops.renamed(self.context.root, self.context.base)
+        return {new: old for old, new in moved.items()}
+
+    @cached_property
+    def base_files(self) -> Mapping[str, str]:
+        return git_ops.files_at(self.context.root, self.context.base)
+
+    def base_texts(self, paths: Iterable[str]) -> dict[str, str]:
+        """{path: its text on the base commit} for the paths that are files there."""
+        known = sorted({path for path in paths if path in self.base_files})
+        blobs = git_ops.read_blobs(self.context.root, [self.base_files[path] for path in known])
+        texts = (blob.decode("utf-8", errors="replace") for blob in blobs)
+        return dict(zip(known, texts, strict=True))
+
+
+class _Item(NamedTuple):
+    """One finding the user can approve: `approval` is its id."""
+
+    approval: str
+    text: str
+
+
+def _many(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def _settled(name: str, items: Sequence[_Item], scope: Scope, passed: str, failed: str) -> Result:
+    """The result of a check whose findings can be approved: it fails on the ones that are not."""
+    used = tuple(dict.fromkeys(item.approval for item in items if item.approval in scope.approved))
+    left = [item for item in items if item.approval not in scope.approved]
+    if left:
+        named = "; ".join(f"{item.text} [{item.approval}]" for item in left)
+        return Result(name, "fail", f"{failed}: {named}", approvals=used)
+    return Result(
+        name, "pass", passed + (f", {len(used)} approved" if used else ""), approvals=used
+    )
+
+
+def _plain_text(path: Path) -> str | None:
+    """The text of a file, or None for a link, a binary file and a file that cannot be read."""
+    if path.is_symlink():
+        return None
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    return None if b"\0" in data else data.decode("utf-8", errors="replace")
+
+
+def _added(ranges: Iterable[tuple[int, int]]) -> list[int]:
+    return [line for first, last in ranges for line in range(first, last + 1)]
+
+
+def _secrets(scope: Scope) -> Result:
+    """No added line holds a credential. Binary files and lock files are not read."""
+    context = scope.context
+    ranges = git_ops.changed_lines(context.root, context.base)
+    found: list[tuple[str, secret_scan.Hit]] = []
+    scanned = 0
+    for name in context.changed:
+        text = None if secret_scan.lock_file(name) else _plain_text(context.root / name)
+        if text is None or name not in ranges:
+            continue
+        scanned += 1
+        code = PurePosixPath(name).suffix in context.settings.source_exts
+        hits = secret_scan.scan(text.split("\n"), _added(ranges[name]), code)
+        found += [(name, hit) for hit in hits]
+    if not scanned:
+        return Result(SECRETS, "skip", "no added line in a text file")
+    if not found:
+        files = _many(scanned, "file")
+        return Result(SECRETS, "pass", f"no credential on the added lines of {files}")
+    named = ", ".join(f"{name}:{hit.line} ({hit.kind})" for name, hit in found)
+    shown = "\n".join(f"{name}:{hit.line}: {hit.shown}" for name, hit in found)
+    count = _many(len(found), "credential")
+    return Result(SECRETS, "fail", f"{count} on added lines: {named}", shown)
+
+
+def _test_files(context: Context) -> list[str]:
+    """The changed test files the syntax engine has a grammar for. A file of another kind that
+    matches `testGlobs`, such as a snapshot, holds no test."""
+    return [name for name in context.tests if ast_engine.supported(name)]
+
+
+def _head_tests(context: Context, name: str) -> tuple[TestCase, ...]:
+    source = (context.root / name).read_text(encoding="utf-8", errors="replace")
+    return tuple(ast_engine.tests(name, source))
+
+
+def _flagged(tests: Iterable[TestCase]) -> Counter[tuple[str, str]]:
+    return Counter(
+        (test.full_name, state)
+        for test in tests
+        for state, flagged in (("focused", test.focus), ("skipped", test.skipped))
+        if flagged
+    )
+
+
+def _base_cases(path: str, texts: Mapping[str, str]) -> list[TestCase]:
+    try:
+        return ast_engine.tests(path, texts[path]) if path in texts else []
+    except ast_engine.SyntaxEngineError:
+        # Nothing is known about the tests of a base content that does not parse, so every
+        # focused or skipped test of the file counts as new.
+        return []
+
+
+def _no_skip_only(scope: Scope) -> Result:
+    """No changed test file has a focused or skipped test that its content on the base commit
+    did not have under the same full name."""
+    context = scope.context
+    files = _test_files(context)
+    if not files:
+        return Result(NO_SKIP_ONLY, "skip", "no changed test file")
+    texts = scope.base_texts(scope.old.get(name, name) for name in files)
+    found: list[str] = []
+    for name in files:
+        try:
+            now = _flagged(_head_tests(context, name))
+        except ast_engine.SyntaxEngineError as error:
+            return ast_engine.failed_check(NO_SKIP_ONLY, error)
+        before = _flagged(_base_cases(scope.old.get(name, name), texts))
+        found += [f'{name}: "{test}" is {state}' for test, state in sorted(now - before)]
+    if found:
+        count = _many(len(found), "test")
+        return Result(NO_SKIP_ONLY, "fail", f"{count} newly focused or skipped: {'; '.join(found)}")
+    checked = _many(len(files), "changed test file")
+    return Result(NO_SKIP_ONLY, "pass", f"no test newly focused or skipped in {checked}")
+
+
+class _More(NamedTuple):
+    """A marker a file has more of than its content on the base commit. `lines` are the lines
+    it stands on now and `base` is how many the base content has."""
+
+    file: str
+    marker: str
+    lines: Sequence[int]
+    base: int
+    base_file: str
+
+
+def _more_markers(scope: Scope, name: str, text: str, texts: Mapping[str, str]) -> list[_More]:
+    base_file = scope.old.get(name, name)
+    before = suppressions.markers_in(texts.get(base_file, ""), base_file)
+    return [
+        _More(name, marker, lines, len(before.get(marker, [])), base_file)
+        for marker, lines in suppressions.markers_in(text, name).items()
+        if len(lines) > len(before.get(marker, []))
+    ]
+
+
+def _named_marker(more: _More) -> str:
+    moved = "" if more.base_file == more.file else f" as {more.base_file}"
+    return f"{more.file}: {len(more.lines)} of {more.marker}, {more.base} on the base commit{moved}"
+
+
+def _marker_lines(context: Context, found: Sequence[_More]) -> str | None:
+    """Where the markers stand on the added lines of their files."""
+    ranges = git_ops.changed_lines(context.root, context.base)
+    shown: list[str] = []
+    for more in found:
+        added = set(_added(ranges.get(more.file, [])))
+        shown += [f"{more.file}:{line}: {more.marker}" for line in more.lines if line in added]
+    return "\n".join(shown) or None
+
+
+def _no_suppressions(scope: Scope) -> Result:
+    """No changed source file has more of a suppression marker than its content on the base
+    commit has, so moving code that carries one is not a new one."""
+    context = scope.context
+    sources = {name: _plain_text(context.root / name) for name in context.files}
+    now = {name: text for name, text in sources.items() if text is not None}
+    if not now:
+        return Result(NO_SUPPRESSIONS, "skip", "no changed source file")
+    texts = scope.base_texts(scope.old.get(name, name) for name in now)
+    found = [more for name, text in now.items() for more in _more_markers(scope, name, text, texts)]
+    if not found:
+        checked = _many(len(now), "changed source file")
+        return Result(NO_SUPPRESSIONS, "pass", f"no new suppression marker in {checked}")
+    added = _many(sum(len(more.lines) - more.base for more in found), "new suppression marker")
+    named = "; ".join(_named_marker(more) for more in found)
+    return Result(NO_SUPPRESSIONS, "fail", f"{added}: {named}", _marker_lines(context, found))
+
+
+def _snapshot_change(path: str, state: str, then: str | None, now: str | None) -> str | None:
+    """How the branch changed an existing snapshot, or None. `then` and `now` are its text on
+    the base commit and in the checkout, None where it is no text file."""
+    if state == "added":
+        return None
+    if then is None or now is None:
+        return f"snapshot, {state}"
+    how = check_files.snapshot_changed(path, then, now)
+    return f"snapshot, {how}" if how else None
+
+
+def _states(scope: Scope) -> dict[str, str]:
+    """{path: what the branch did to it} for every path the branch touched. A renamed file is
+    listed twice: as renamed under its old path and as added under its new one."""
+    present, deleted = scope.changes
+    states = {path: "changed" if path in scope.base_files else "added" for path in present}
+    states.update(dict.fromkeys(deleted, "deleted"))
+    states.update(dict.fromkeys(scope.old.values(), "renamed"))
+    return states
+
+
+def _partly(path: str) -> bool:
+    return check_files.snapshot(path) or check_files.in_part(path)
+
+
+def _change(scope: Scope, path: str, state: str, rule_dirs: Sequence[str]) -> str | None:
+    """What the change to the path means for how the checks run, or None when it means
+    nothing."""
+    kind = check_files.kind(path, rule_dirs)
+    if kind:
+        return f"{kind}, {state}"
+    if not _partly(path):
+        return None
+    then, now = scope.base_texts([path]).get(path), _plain_text(scope.context.root / path)
+    if check_files.snapshot(path):
+        return _snapshot_change(path, state, then, now)
+    how = check_files.parts_changed(path, then, now)
+    return f"check settings, {how}" if how else None
+
+
+def _protected_changes(scope: Scope, rule_dirs: Sequence[str]) -> list[_Item]:
+    changes = (
+        (path, _change(scope, path, state, rule_dirs))
+        for path, state in sorted(_states(scope).items())
+    )
+    return [_Item(f"protected-path:{path}", f"{path}: {what}") for path, what in changes if what]
+
+
+def _checks_unchanged(scope: Scope) -> Result:
+    """The branch changes no file that decides how the checks run. Of `package.json` and
+    `pyproject.toml` only the check-related parts count, and of a snapshot only the entries
+    that were there before."""
+    try:
+        rule_dirs = rules.folders(scope.context.root)
+    except UsageError as error:
+        return Result(CHECKS_UNCHANGED, "fail", str(error))
+    return _settled(
+        CHECKS_UNCHANGED,
+        _protected_changes(scope, rule_dirs),
+        scope,
+        "no file that decides how the checks run changed",
+        "files that decide how the checks run changed",
+    )
+
+
+def _depth(glob: str) -> int:
+    return sys.maxsize if "**" in glob else glob.count("/")
+
+
+def _local_candidates(context: Context) -> list[str]:
+    """The files of the checkout that match `protectedLocalGlobs`, ignored ones included.
+    Dependency folders are not searched, and no folder deeper than a glob can reach."""
+    globs = context.settings.protected_local_globs
+    patterns = [glob_pattern(glob) for glob in globs]
+    depth = max((_depth(glob) for glob in globs), default=0)
+    skipped = {".git", *(PurePosixPath(name).name for name in context.settings.dep_dirs)}
+    found: list[str] = []
+    for folder, folders, files in os.walk(context.root):
+        here = Path(folder).relative_to(context.root)
+        folders[:] = [name for name in folders if name not in skipped and len(here.parts) < depth]
+        names = [(here / name).as_posix() for name in files]
+        found += [name for name in names if any(glob.fullmatch(name) for glob in patterns)]
+    return found
+
+
+def _digest(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _local_problem(path: str, recorded: Mapping[str, str], now: str | None) -> str | None:
+    if path not in recorded:
+        return f"{path} is new"
+    if now is None:
+        return f"{path} is gone"
+    return None if now == recorded[path] else f"{path} changed"
+
+
+def _protected_files(scope: Scope) -> Result:
+    """Every untracked local file that matches `protectedLocalGlobs` has the content it had when
+    the plan was approved, none is gone and none is new. Only the SHA-256 of a file is read."""
+    recorded, root = scope.local_files, scope.context.root
+    if recorded is None:
+        return Result(PROTECTED_FILES, "skip", "no plan approval recorded")
+    candidates = _local_candidates(scope.context)
+    tracked = git_ops.tracked(root, candidates)
+    paths = sorted({*recorded, *(name for name in candidates if name not in tracked)})
+    problems = [
+        problem
+        for path in paths
+        if (problem := _local_problem(path, recorded, _digest(root / path)))
+    ]
+    if problems:
+        detail = f"local files differ from the plan approval: {'; '.join(problems)}"
+        return Result(PROTECTED_FILES, "fail", detail)
+    files = _many(len(paths), "local file")
+    return Result(PROTECTED_FILES, "pass", f"{files} as recorded when the plan was approved")
+
+
+class _Touched(NamedTuple):
+    """A test file of the base commit that the branch touched. `now` is its path in the
+    checkout, None when it is no test file there any more, and `tests` are its tests there."""
+
+    base: BaseTestFile
+    now: str | None
+    tests: tuple[TestCase, ...]
+
+
+def _changed_tests(scope: Scope) -> dict[str, tuple[TestCase, ...]]:
+    """{file: its tests} for the changed test files. Raises SyntaxEngineError for one that does
+    not parse."""
+    return {name: _head_tests(scope.context, name) for name in _test_files(scope.context)}
+
+
+def _touched(scope: Scope, now: Mapping[str, tuple[TestCase, ...]]) -> list[_Touched]:
+    new = {old: name for name, old in scope.old.items()}
+    present, deleted = scope.changes
+    touched = {*present, *deleted, *new}
+    found: list[_Touched] = []
+    for file in scope.base_tests.files:
+        name = new.get(file.path, file.path)
+        if name in now:
+            found.append(_Touched(file, name, now[name]))
+        elif file.path in touched:
+            found.append(_Touched(file, None, ()))
+    return found
+
+
+def _active(tests: Iterable[TestCase]) -> Counter[str]:
+    return Counter(test.full_name for test in tests if not test.skipped)
+
+
+def _removed(touched: _Touched) -> list[_Item]:
+    file = touched.base
+    if touched.now is None:
+        tests = _many(file.active.total(), "test")
+        gone = _Item(f"test-file-removed:{file.path}", f"{file.path} with {tests}")
+        return [gone] if file.active else []
+    return [
+        _Item(f"test-removed:{touched.now}::{name}", f'{touched.now}: "{name}"')
+        for name in sorted(file.active - _active(touched.tests))
+    ]
+
+
+def _unmeasured(name: str, reason: str) -> Result:
+    return Result(name, "fail", f"the tests of the base commit could not be measured: {reason}")
+
+
+def _test_count(scope: Scope) -> Result:
+    """The checkout has at least as many tests that run as the base commit. When it has fewer,
+    every test that is gone or skipped now must be approved."""
+    base = scope.base_tests
+    if base.unmeasured is not None:
+        return _unmeasured(TEST_COUNT, base.unmeasured)
+    try:
+        now = _changed_tests(scope)
+    except ast_engine.SyntaxEngineError as error:
+        return ast_engine.failed_check(TEST_COUNT, error)
+    touched = _touched(scope, now)
+    before = sum(file.active.total() for file in base.files)
+    left = before - sum(found.base.active.total() for found in touched)
+    after = left + sum(_active(tests).total() for tests in now.values())
+    counts = f"{_many(after, 'test')}, {before} on the base commit"
+    if after >= before:
+        return Result(TEST_COUNT, "pass", counts)
+    items = [item for found in touched for item in _removed(found)]
+    return _settled(TEST_COUNT, items, scope, counts, f"{counts}, removed")
+
+
+def _fewer(touched: _Touched) -> _Item | None:
+    file = touched.base
+    if touched.now is None:
+        had = _many(file.assertions, "assertion")
+        gone = _Item(f"test-file-removed:{file.path}", f"{file.path} is gone with {had}")
+        return gone if file.assertions else None
+    count = sum(test.assertions for test in touched.tests)
+    if count >= file.assertions:
+        return None
+    counts = f"{_many(count, 'assertion')}, {file.assertions} on the base commit"
+    return _Item(f"assertions:{touched.now}", f"{touched.now}: {counts}")
+
+
+def _assertions_kept(scope: Scope) -> Result:
+    """No test file of the base commit has fewer assertions in the checkout, and none that had
+    assertions is gone."""
+    base = scope.base_tests
+    if base.unmeasured is not None:
+        return _unmeasured(ASSERTIONS_KEPT, base.unmeasured)
+    try:
+        now = _changed_tests(scope)
+    except ast_engine.SyntaxEngineError as error:
+        return ast_engine.failed_check(ASSERTIONS_KEPT, error)
+    items = [item for found in _touched(scope, now) if (item := _fewer(found))]
+    return _settled(
+        ASSERTIONS_KEPT,
+        items,
+        scope,
+        "no test file has fewer assertions than on the base commit",
+        "test files with fewer assertions than on the base commit",
+    )
+
+
+_CHECKS: dict[str, Callable[[Scope], Result]] = {
+    SECRETS: _secrets,
+    NO_SKIP_ONLY: _no_skip_only,
+    NO_SUPPRESSIONS: _no_suppressions,
+    CHECKS_UNCHANGED: _checks_unchanged,
+    PROTECTED_FILES: _protected_files,
+    TEST_COUNT: _test_count,
+    ASSERTIONS_KEPT: _assertions_kept,
+}
+NAMES = tuple(_CHECKS)
+
+
+def check(name: str, scope: Scope) -> Result:
+    """Run the anti-cheat check `name`, one of `NAMES`."""
+    return _CHECKS[name](scope)
