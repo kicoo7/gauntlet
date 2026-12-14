@@ -263,10 +263,12 @@ An approval id among the `items` of the branch lets its finding through, as desc
 
 ### Locked scenario tests
 
-A scenario test is a test whose name carries a scenario id of the plan as a whole word, such as `S1 — applies discount`, or `test_s1_applies_discount` in Python. It is written before the product code and then stays as it is: the code is made to fit the test, never the test to fit the code. The `scenario-tests-locked` check holds every scenario test to its lock, and a lock comes from one of two places:
+A scenario test is a test whose name carries a scenario id of the plan as a whole word, such as `S1 — applies discount`, or `test_s1_applies_discount` in Python. It is written before the product code and locked at a **commit SHA** (a dynamic lock): the code is made to fit the locked test, never the test to fit the code.
 
-1. **A lock record.** `gauntlet-next lock tests` records every scenario test in the changed test files: scenario, file, full name and a hash of the test. It exits with 1 and names the files when a file that is no test file differs from the base commit, committed or not, because from then on a test could have been fitted to the code. While no such file differs, running it again replaces the record. The record is kept for each branch in `<git-common-dir>/gauntlet/locks.json`, outside every checkout. The command needs the plan of the branch, which names the scenarios.
-2. **The first commit.** A scenario test without a record is locked as the first commit of the branch that holds it wrote it. That commit must change test files only.
+A lock point comes from one of two places:
+
+1. **A lock record.** `gauntlet-next lock tests` records every scenario test in the changed test files — scenario, file, full name and the current `HEAD` commit SHA — in `<git-common-dir>/gauntlet/locks.json`, outside every checkout. It exits with 1 when any non-test/non-support file differs from the base commit, when any commit from the base to `HEAD` touched product code, or when uncommitted files exist. While history from the base is test-only, running it again replaces the record.
+2. **The first commit.** A scenario test without a record is locked at the first commit of the branch that adds it, which must change test and test-support files only. The first time `gauntlet-next gate` sees such a test-only commit, it also records that commit SHA in `locks.json` so rewriting branch history later cannot weaken the lock.
 
 ```
 locked 2 scenario tests of the branch 'feat/cart':
@@ -274,29 +276,33 @@ locked 2 scenario tests of the branch 'feat/cart':
   S2 tests/discount.test.ts "S2 — refuses an unknown code"
 ```
 
-The check fails when:
+**How the proof works.** Rather than comparing AST hashes of setup, hooks or imports, the `scenarios` check runs the locked scenario tests from the lock commit itself. For each lock commit, it restores every test file and test-support file (files matching `testGlobs`, `conftest.py`, `__tests__`/`__mocks__`/`__fixtures__` at any depth, and top-level or workspace `test`/`tests`/`spec`/`specs`/`e2e`/`cypress`/`fixtures` directories — excluding any support file imported by a non-test file, which counts as product code) to their exact state at the lock commit and removes any test or support files added later:
 
-- the first commit that holds a scenario test also changes a file that is no test file. Commit the tests alone, or run `gauntlet-next lock tests` before any product edit;
-- a locked test has another hash now, committed or not;
-- a locked test is gone. A test that moved to another file keeps its lock when its hash is the same.
+- in a throwaway tree of the base commit, each locked scenario test must fail (or pass when tagged `@passes-on-base`);
+- in a throwaway tree of `HEAD` (today's product code and protected configuration, with test and support files rewound to the lock commit), each locked scenario test must pass. If a test fails to load there because it needs gitignored generated files, add those paths to `linkPaths` in `.gauntlet.json`.
+
+Later edits to test files — new unit tests, new `describe` blocks with hooks, new helpers, import changes, or running Prettier/Black — are free, because they cannot weaken the locked proof.
+
+The `scenario-tests-locked` check fails when:
+
+- the first commit that holds a scenario test also changes a product file (commit the tests alone, or run `gauntlet-next lock tests` before any product edit);
+- a recorded lock commit is no longer in the history of `HEAD`, is an ancestor of the base commit, or has a product-changing commit between the base and the lock commit.
 
 ```
-FAIL scenario-tests-locked: scenario test S1 "S1 — applies discount" in tests/discount.test.ts changed after it was locked [unlock-test:S1]
+FAIL scenario-tests-locked: scenario test S1 "S1 — applies discount" in tests/discount.test.ts was locked at 3f2a9c81d4e7, which is not in the history of HEAD [unlock-test:S1]
 FAIL scenario-tests-locked: scenario test S1 "S1 — applies discount" in tests/discount.test.ts was first committed together with product code (src/discount.ts in 3f2a9c81d4e7): commit the tests alone, or run gauntlet-next lock tests before any product edit
 ```
 
-The lock covers the test's formatter-normalised syntax tree (`locked_hash`: quotes, optional semicolons/trailing commas, comments and whitespace are normalised), the setup statements and mock/spy/hook calls present in its file when locked (allowing new honest tests, imports and `describe` blocks while blocking edits to existing setup or new mocks/hooks), and any in-repo test helpers the file imports. Without a `lock tests` record, tests introduced during the initial test-only commits are locked from the last commit before the first product edit.
-
-A locked test that is wrong, for example one that imports a module the plan never creates, is corrected with the approval of the user: the id `unlock-test:<scenario>` among the `items` of the branch lets the changed or missing tests of that scenario through. A first commit that mixes tests with product code cannot be approved: split it.
+A locked test that is wrong, for example one that imports a module the plan never creates, is corrected with the approval of the user: the id `unlock-test:<scenario>` among the `items` of the branch moves that scenario's lock point to `HEAD` and is listed under `Approvals used:`. A first commit that mixes tests with product code cannot be approved: split it. (Recording `commit` on every approval and pinning `unlock-test:<scenario>@<sha>` are part of the approvals command work.)
 
 What the check leaves alone:
 
 - a test of the base commit, in its file or moved to another, also when its name carries a scenario id;
 - a scenario test that is not committed and not recorded yet;
 - a scenario without any test, which the `scenarios` check reports;
-- a test without a scenario id in its name. A test that is added later and carries one is a scenario test and needs a first commit of test files only.
+- a test without a scenario id in its name. A test that is added later and carries one is a scenario test and needs a first commit of test/support files only.
 
-A changed test file that does not parse fails the check and names the file and the line. The check is skipped when no scenario test is committed or recorded yet.
+The check is skipped when no scenario test is committed or recorded yet.
 
 ### The review-quotes check
 

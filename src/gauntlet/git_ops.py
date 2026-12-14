@@ -319,8 +319,8 @@ class Commit(NamedTuple):
     files: dict[str, str | None]
 
 
-def commits_since(root: Path, base: str) -> list[Commit]:
-    """The commits that lead from `base` to HEAD along first parents, oldest first. A merge
+def commits_since(root: Path, base: str, end: str = "HEAD") -> list[Commit]:
+    """The commits that lead from `base` to `end` along first parents, oldest first. A merge
     commit holds what the merge brought into the branch."""
     out = git(
         "log",
@@ -332,7 +332,7 @@ def commits_since(root: Path, base: str) -> list[Commit]:
         "--raw",
         "-z",
         "--format=%x01%H",
-        f"{base}..HEAD",
+        f"{base}..{end}",
         cwd=root,
     )
     found: list[Commit] = []

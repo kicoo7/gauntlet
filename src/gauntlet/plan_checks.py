@@ -7,16 +7,25 @@ fails when an approved plan for the branch (or for the branch named in a mismatc
 missing or changed. Where a finding carries an approval id in square brackets, that id among
 the approved items of the branch lets the finding through."""
 
+import json
 import re
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import cast
 
 from gauntlet import anticheat, approvals, git_ops, secret_scan
 from gauntlet import plan as plan_file
 from gauntlet.anticheat import Item, Scope, many
 from gauntlet.config import Config
-from gauntlet.gate_checks import Result, glob_pattern, is_test_support, matches_any
+from gauntlet.gate_checks import (
+    Result,
+    glob_pattern,
+    is_test_support,
+    matches_any,
+    product_support_files,
+)
 from gauntlet.plan import PLAN_FILE, SECTIONS, Absent, Plan, Task
 
 PLAN = "plan"
@@ -217,29 +226,73 @@ def continues_record(root: Path, base: str, other: str, recorded_sha: str | None
     return sha.strip() != base and _is_ancestor(root, sha.strip(), "HEAD")
 
 
+def _entry_commit(entries: object) -> str | None:
+    if not isinstance(entries, list) or not entries:
+        return None
+    first = cast(list[object], entries)[0]
+    if not isinstance(first, dict):
+        return None
+    commit = cast(dict[object, object], first).get("commit")
+    return commit if isinstance(commit, str) else None
+
+
+def _lock_branch_commits(root: Path) -> dict[str, str]:
+    """Read `{branch: commit_sha}` from `<git-common-dir>/gauntlet/locks.json` without failing
+    on malformed or missing files."""
+    path = git_ops.state_dir(root) / "locks.json"
+    if not path.is_file():
+        return {}
+    with suppress(OSError, ValueError):
+        raw = cast(object, json.loads(path.read_text(encoding="utf-8")))
+        if isinstance(raw, dict):
+            return {
+                branch: sha
+                for branch, entries in cast(dict[object, object], raw).items()
+                if isinstance(branch, str) and (sha := _entry_commit(entries)) is not None
+            }
+    return {}
+
+
 def _renamed_approval(story: Story, plan: Absent) -> str | None:
     root, base = story.scope.context.root, story.scope.context.base
     records = approvals.plan_records(root)
+    lock_commits = _lock_branch_commits(root)
     if plan.branch is not None:
-        if plan.branch in records and continues_record(
-            root, base, plan.branch, records[plan.branch][1]
-        ):
+        sha = (records[plan.branch][1] if plan.branch in records else None) or lock_commits.get(
+            plan.branch
+        )
+        if plan.branch in records and continues_record(root, base, plan.branch, sha):
             return plan.branch
         return None
     for other, (_, sha) in sorted(records.items()):
-        if other != story.branch and sha is not None and continues_record(root, base, other, sha):
+        effective = sha or lock_commits.get(other)
+        if (
+            other != story.branch
+            and effective is not None
+            and continues_record(root, base, other, effective)
+        ):
             return other
     return None
 
 
+def _matches_other_approval(
+    root: Path, base: str, other: str, digest: str, effective: str | None, plan_hash: str
+) -> bool:
+    if digest == plan_hash and (effective is None or not _is_ancestor(root, effective, base)):
+        return True
+    return effective is not None and continues_record(root, base, other, effective)
+
+
 def _reheaded_approval(story: Story, plan: Plan) -> str | None:
     root, base = story.scope.context.root, story.scope.context.base
+    lock_commits = _lock_branch_commits(root)
     for other, (digest, sha) in sorted(approvals.plan_records(root).items()):
-        if other == story.branch:
-            continue
-        if digest == plan.content_hash and (sha is None or not _is_ancestor(root, sha, base)):
+        if other != story.branch and _matches_other_approval(
+            root, base, other, digest, sha or lock_commits.get(other), plan.content_hash
+        ):
             return other
-        if sha is not None and continues_record(root, base, other, sha):
+    for other, sha in sorted(lock_commits.items()):
+        if other != story.branch and continues_record(root, base, other, sha):
             return other
     return None
 
@@ -296,7 +349,9 @@ def _unplanned(story: Story, tasks: Sequence[Task]) -> tuple[list[str], int]:
         for task in tasks
         for path in task.change
     ]
-    is_test = matches_any(scope.context.settings.test_globs)
+    context = scope.context
+    is_test = matches_any(context.settings.test_globs)
+    promoted = product_support_files(context.root, context.settings, context.changed)
     touched = sorted(anticheat.states(scope))
     unlisted = [
         path
@@ -306,7 +361,8 @@ def _unplanned(story: Story, tasks: Sequence[Task]) -> tuple[list[str], int]:
     drift = [
         path
         for path in unlisted
-        if not (is_test(path) or is_test_support(path)) or path in scope.base_files
+        if not (is_test(path) or (is_test_support(path) and path not in promoted))
+        or path in scope.base_files
     ]
     return drift, len(touched)
 
@@ -341,11 +397,14 @@ def _part_size(story: Story) -> Result:
     if isinstance(story.plan, Absent):
         return Result(PART_SIZE, "skip", story.plan.reason)
     is_test = matches_any(context.settings.test_globs)
+    promoted = product_support_files(context.root, context.settings, context.changed)
     counts = git_ops.line_counts(context.root, context.base)
     sizes = [
         count
         for path, count in counts.items()
-        if not is_test(path) and not is_test_support(path) and not secret_scan.lock_file(path)
+        if not is_test(path)
+        and not (is_test_support(path) and path not in promoted)
+        and not secret_scan.lock_file(path)
     ]
     limit = context.settings.max_diff_lines
     said = (

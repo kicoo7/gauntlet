@@ -16,6 +16,7 @@ from gauntlet.gate_checks import (
     expand,
     is_test_support,
     matches_any,
+    product_support_files,
     run_shell,
     tail,
 )
@@ -116,9 +117,15 @@ def _base_report(context: Context, line: str) -> Report:
         git_ops.remove_tree(context.root, name, settings.dep_dirs)
 
 
-def _test_and_support_at(root: Path, settings: Config, commit: str) -> set[str]:
+def _test_and_support_at(
+    root: Path, settings: Config, commit: str, promoted: frozenset[str] = frozenset()
+) -> set[str]:
     is_test = matches_any(settings.test_globs)
-    return {p for p in git_ops.files_at(root, commit) if is_test(p) or is_test_support(p)}
+    return {
+        p
+        for p in git_ops.files_at(root, commit)
+        if is_test(p) or (is_test_support(p) and p not in promoted)
+    }
 
 
 def _run_locked_tree(
@@ -127,6 +134,7 @@ def _run_locked_tree(
     base_commit: str,
     lock_sha: str,
     lock_files: set[str],
+    promoted: frozenset[str],
     side: str,
     tag: str,
 ) -> Report:
@@ -136,7 +144,7 @@ def _run_locked_tree(
         context.root, base_commit, name, settings.dep_dirs, settings.link_paths
     )
     try:
-        present = _test_and_support_at(context.root, settings, base_commit)
+        present = _test_and_support_at(context.root, settings, base_commit, promoted)
         git_ops.rewind_files(tree, lock_sha, sorted(present - lock_files), sorted(lock_files))
         return _run(context, line, tree, side, tag)
     finally:
@@ -209,11 +217,12 @@ def _run_group(
 ) -> tuple[Report, _Base]:
     if lock_sha is None:
         return _run(context, line, context.root, "HEAD", "head"), _base(_base_report(context, line))
+    promoted = product_support_files(context.root, context.settings, context.changed)
     run_ctx = replace(context, tests=group_files)
-    lock_support = _test_and_support_at(context.root, context.settings, lock_sha)
+    lock_support = _test_and_support_at(context.root, context.settings, lock_sha, promoted)
     head_sha = git_ops.git("rev-parse", "HEAD", cwd=context.root).strip()
     head = _run_locked_tree(
-        run_ctx, line, head_sha, lock_sha, lock_support, "HEAD", f"head-{lock_sha[:8]}"
+        run_ctx, line, head_sha, lock_sha, lock_support, promoted, "HEAD", f"head-{lock_sha[:8]}"
     )
     base_report = _run_locked_tree(
         run_ctx,
@@ -221,6 +230,7 @@ def _run_group(
         context.base,
         lock_sha,
         lock_support,
+        promoted,
         "the base commit",
         f"base-{lock_sha[:8]}",
     )
@@ -238,8 +248,14 @@ def _prove(story: Story, found: Sequence[Scenario], line: str) -> Result:
     unloaded: list[str] = []
     for lock_sha, group_scenarios, group_files in groups:
         head, base = _run_group(context, line, lock_sha, group_files)
+        hint = (
+            " (runs in a throwaway tree; add gitignored generated files to linkPaths in "
+            ".gauntlet.json)"
+            if lock_sha is not None
+            else ""
+        )
         reasons += [
-            f"{error.file} does not load now: {error.message[:_MESSAGE_LIMIT]}"
+            f"{error.file} does not load now: {error.message[:_MESSAGE_LIMIT]}{hint}"
             for error in head.load_errors
         ]
         reasons += [

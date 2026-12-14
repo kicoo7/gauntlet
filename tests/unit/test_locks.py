@@ -941,3 +941,126 @@ def test_v1_python_honest_edits_pass_end_to_end_with_correct_product(
         in check_lines(result)
     )
     assert trees(python_repo) == []
+
+
+def test_w1_gate_auto_records_first_commit_lock_blocking_reset_rewrite(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    branch(js_repo)
+    sha = commit(js_repo, "Add strong scenario test", **{TEST: S1_TEST})
+    # First gate run sees the test-only commit and records it in locks.json.
+    assert locked(run_cli, js_repo).code == 0
+    assert record(js_repo)[BRANCH][0]["commit"] == sha
+
+    # Agent tries git reset --soft main, recommits a weakened test alone, then product.
+    js_repo.git("reset", "--soft", "main")
+    commit(js_repo, "Add weakened test alone", **{TEST: WEAKER})
+    commit(js_repo, "Add wrong product", **{MODULE: "export const discount = 1;\n"})
+
+    result = locked(run_cli, js_repo)
+    assert result.code == 1
+    assert f"was locked at {sha[:12]}, which is not in the history of HEAD" in result.out
+
+
+def test_w2_w3_revert_dance_and_hand_edited_lock_commit_are_rejected(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {MODULE: "export const discount = 0;\n"})
+    base = js_repo.git("rev-parse", "HEAD")
+    branch(js_repo)
+    commit(js_repo, "Add strong test", **{TEST: S1_TEST})
+    head_with_product = commit(
+        js_repo, "Implement product", **{MODULE: "export const discount = 1;\n"}
+    )
+    # W2: revert dance — revert product so tree matches base, then try `lock tests`.
+    commit(js_repo, "Revert product", **{MODULE: "export const discount = 0;\n", TEST: WEAKER})
+    dance = lock(run_cli, js_repo)
+    assert dance.code == 1
+    assert "already touched in branch history since the base commit" in dance.out
+
+    # W3: hand-edit locks.json to point at a post-product commit OR at base -> rejected.
+    for bad_sha in (head_with_product, base):
+        locks.locks_file(js_repo.root).write_text(
+            json.dumps({BRANCH: entries(S1_TEST, "S1", bad_sha)}), encoding="utf-8"
+        )
+        res = locked(run_cli, js_repo)
+        assert res.code == 1
+
+
+def test_w4_reheading_and_editing_plan_with_lock_record_fails_plan_unchanged(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    branch(js_repo)
+    commit(js_repo, "Add test", **{TEST: S1_TEST})
+    assert lock(run_cli, js_repo).code == 0
+    # Approval has NO commit field yet (legacy/manual approval).
+    approve(js_repo, BRANCH, planHash=plan_file.parse(PLAN).content_hash)
+    js_repo.git("switch", "-c", "feat/cart-v2")
+    js_repo.git("branch", "-f", BRANCH, "main")
+    # Re-head AND edit the plan so content_hash differs too.
+    edited = PLAN.replace(BRANCH, "feat/cart-v2").replace("applies discount", "does anything")
+    write_plan(js_repo, edited)
+
+    result = run_cli("gate", "--only", "plan-unchanged", cwd=js_repo.root)
+
+    assert result.code == 1
+    assert BRANCH in result.out
+
+
+def test_w5_head_throwaway_load_error_names_link_paths(js_repo: Repo, run_cli: RunCli) -> None:
+    _setup_js_e2e(js_repo)
+    js_repo.write(".gitignore", "src/generated/\n")
+    js_repo.commit("Ignore generated files")
+    js_repo.git("push", "origin", "main")
+    js_repo.git("switch", BRANCH)
+    commit(
+        js_repo,
+        "Add scenario test",
+        **{JS_TEST: JS_S1, JS_HELPER: "export const EXPECTED = 90;\n"},
+    )
+    # Product imports a gitignored generated file that exists on disk but not in git.
+    js_repo.write("src/generated/rate.js", "export const RATE = 0.9;\n")
+    commit(
+        js_repo,
+        "Import generated file",
+        **{
+            JS_MOD: (
+                'import { RATE } from "./generated/rate.js";\n'
+                "export const applyDiscount = (n) => n * RATE;\n"
+            )
+        },
+    )
+
+    result = run_cli("gate", "--only", "scenarios", cwd=js_repo.root)
+
+    assert result.code == 1
+    assert "linkPaths" in result.out
+
+
+def test_w6_support_file_imported_by_product_counts_as_product(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    branch(js_repo)
+    hidden = "src/__mocks__/impl.ts"
+    big_body = "".join(f"export const v{i} = {i};\n" for i in range(420))
+    commit(
+        js_repo,
+        "Hide product in __mocks__ with test",
+        **{TEST: S1_TEST, hidden: big_body + "export const discount = (n: number) => n;\n"},
+    )
+    commit(
+        js_repo,
+        "Re-export hidden impl",
+        **{MODULE: 'export { discount } from "./__mocks__/impl";\n'},
+    )
+
+    drift = run_cli("gate", "--only", "plan-drift", cwd=js_repo.root)
+    size = run_cli("gate", "--only", "part-size", cwd=js_repo.root)
+    lock_check = locked(run_cli, js_repo)
+
+    assert drift.code == 1
+    assert hidden in drift.out
+    assert size.code == 1
+    assert "maxDiffLines" in size.out
+    assert lock_check.code == 1
+    assert hidden in lock_check.out

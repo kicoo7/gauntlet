@@ -19,6 +19,7 @@ You implement `.gauntlet/plan.md`. The plan is fixed: you do not change it.
 2. Run the new tests. A test for new behaviour must fail on an assertion, not on a syntax or import error.
 3. A scenario tagged `@passes-on-base` must pass already.
 4. Commit the test files alone, before you edit any product file.
+5. Run `gauntlet-next lock tests` right after committing TASK-01.
 
 ## Every later task
 
