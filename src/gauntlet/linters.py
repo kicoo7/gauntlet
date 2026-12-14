@@ -369,7 +369,8 @@ def _on_base(
 ) -> dict[str, list[Hit]]:
     name = f"gate-rules-{context.base[:12]}-{secrets.token_hex(3)}"
     commit = git_ops.resolve_commit(context.root, "HEAD")
-    tree = git_ops.create_tree(context.root, commit, name, context.settings.dep_dirs)
+    settings = context.settings
+    tree = git_ops.create_tree(context.root, commit, name, settings.dep_dirs, settings.link_paths)
     try:
         now = sorted({hit.file for hits in head.values() for hit in hits})
         ordinary = [file for file in now if not _is_config_name(file)]
@@ -378,7 +379,7 @@ def _on_base(
         second = _measure_subset(tree, context.base, jobs, head, old, configs)
         return {job.tool.name: [*first[job.tool.name], *second[job.tool.name]] for job in jobs}
     finally:
-        git_ops.remove_tree(context.root, name, context.settings.dep_dirs)
+        git_ops.remove_tree(context.root, name, settings.dep_dirs)
 
 
 def _base_hits(

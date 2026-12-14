@@ -105,12 +105,15 @@ def _copy_tests(context: Context, tree: Path) -> None:
 
 def _base_report(context: Context, line: str) -> Report:
     name = f"gate-{context.base[:12]}-{secrets.token_hex(3)}"
-    tree = git_ops.create_tree(context.root, context.base, name, context.settings.dep_dirs)
+    settings = context.settings
+    tree = git_ops.create_tree(
+        context.root, context.base, name, settings.dep_dirs, settings.link_paths
+    )
     try:
         _copy_tests(context, tree)
         return _run(context, line, tree, "the base commit")
     finally:
-        git_ops.remove_tree(context.root, name, context.settings.dep_dirs)
+        git_ops.remove_tree(context.root, name, settings.dep_dirs)
 
 
 def _id_pattern(python: bool, scenario_id: str) -> re.Pattern[str]:

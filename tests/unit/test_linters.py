@@ -10,7 +10,7 @@ import pytest
 
 from gauntlet import config, gate, git_ops, linters
 from gauntlet.linters import Hit
-from tests.conftest import Repo, Result, RunCli, add_program, add_script
+from tests.conftest import Repo, Result, RunCli, add_program, add_script, check_lines, trees
 
 SAMPLES = Path(__file__).parents[1] / "samples" / "linters"
 FAKE = Path(__file__).parents[1] / "fake_linter.py"
@@ -58,12 +58,6 @@ def configured(tool: str) -> str:
 
 def rules(run_cli: RunCli, repo: Repo) -> Result:
     return run_cli("gate", "--only", "rules", cwd=repo.root)
-
-
-def trees(repo: Repo) -> list[str]:
-    left = [path.name for path in git_ops.trees_dir(repo.root).glob("*")]
-    records = repo.git("worktree", "list", "--porcelain").count("worktree ")
-    return [*left, *["record"] * (records - 1)]
 
 
 @pytest.fixture
@@ -392,6 +386,26 @@ def test_the_base_side_is_head_with_the_old_content_of_the_files_that_have_a_hit
         *["cart.test.ts", "cart.ts", "keep.ts", "lost.ts", "old_name.ts"],
         *["export const kept = 1;", 'console.log("lost");'],
     ]
+
+
+def test_the_tree_of_the_base_side_gets_the_local_paths_of_link_paths(
+    js_repo: Repo, run_cli: RunCli, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    seen = tmp_path_factory.mktemp("seen") / "local.txt"
+    look = f"cat .eslintcache >> {shlex.quote(str(seen))}"
+    story(
+        js_repo,
+        {"eslint": f"{look}; {fake('eslint')}"},
+        {"src/cart.ts": "debugger;\n"},
+        linkPaths=[".eslintcache"],
+    )
+    js_repo.write(".eslintcache", "local cache\n")
+
+    result = rules(run_cli, js_repo)
+
+    assert result.code == 1
+    assert seen.read_text(encoding="utf-8") == "local cache\nlocal cache\n"
+    assert trees(js_repo) == []
 
 
 def test_a_file_that_did_not_parse_on_the_base_commit_is_counted_and_never_a_crash(
@@ -994,7 +1008,7 @@ def test_rules_runs_right_after_lint_and_its_failure_skips_the_scenarios(
     result = run_cli("gate", cwd=js_repo.root)
 
     assert result.code == 1
-    assert [line.split(":")[0] for line in result.out.splitlines()] == [
+    assert [line.split(":")[0] for line in check_lines(result)] == [
         "PASS clean-tree",
         "SKIP lint",
         "FAIL rules",
@@ -1062,7 +1076,7 @@ def test_real_ruff_passes_a_whole_gate_when_a_story_removes_a_hit(
     result = run_cli("gate", cwd=python_repo.root)
 
     assert result.code == 0
-    assert result.out.splitlines() == [
+    assert check_lines(result) == [
         "PASS clean-tree: nothing uncommitted or untracked",
         "SKIP lint: no command configured",
         "PASS rules: 1 files, 1 existing hits kept, 0 new",

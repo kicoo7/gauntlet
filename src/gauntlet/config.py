@@ -32,6 +32,7 @@ class Config:
     max_tasks_per_part: int = 6
     max_diff_lines: int = 400
     dep_dirs: tuple[str, ...] = ("node_modules", ".venv")
+    link_paths: tuple[str, ...] = ()
     commands: Commands = Commands()
     source_exts: tuple[str, ...] = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py")
     test_globs: tuple[str, ...] = ("**/*.spec.*", "**/*.test.*", "**/test_*.py", "**/*_test.py")
@@ -77,10 +78,18 @@ def _inside_checkout(folder: Json) -> bool:
     return bool(path.parts) and not escapes and path.parts[0] != ".git"
 
 
+def _paths_inside(key: str, value: Json, expected: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(_inside_checkout(path) for path in value):
+        raise _invalid(key, expected, value)
+    return tuple(str(PurePosixPath(cast(str, path))) for path in value)
+
+
 def _dep_dirs(key: str, value: Json) -> tuple[str, ...]:
-    if not isinstance(value, list) or not all(_inside_checkout(folder) for folder in value):
-        raise _invalid(key, "a list of folder paths inside the checkout", value)
-    return tuple(str(PurePosixPath(cast(str, folder))) for folder in value)
+    return _paths_inside(key, value, "a list of folder paths inside the checkout")
+
+
+def _link_paths(key: str, value: Json) -> tuple[str, ...]:
+    return _paths_inside(key, value, "a list of file and folder paths inside the checkout")
 
 
 _COMMANDS = {"lint": "lint", "types": "types", "test": "test", "scenarioTest": "scenario_test"}
@@ -150,6 +159,7 @@ _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "maxTasksPerPart": ("max_tasks_per_part", _whole_number),
     "maxDiffLines": ("max_diff_lines", _whole_number),
     "depDirs": ("dep_dirs", _dep_dirs),
+    "linkPaths": ("link_paths", _link_paths),
     "commands": ("commands", _commands),
     "sourceExts": ("source_exts", _source_exts),
     "testGlobs": ("test_globs", _test_globs),

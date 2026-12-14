@@ -74,9 +74,14 @@ def context(root: Path, settings: Config, base: str, scratch: Path) -> Context:
     )
 
 
+def placeholders(line: str) -> set[str]:
+    """The placeholders the command line names: `files`, `tests` and `out`."""
+    return set(_PLACEHOLDER.findall(line))
+
+
 def empty_list(line: str, context: Context) -> str | None:
     """Why the command line has nothing to run on: it names a list of files that is empty."""
-    used = set(_PLACEHOLDER.findall(line))
+    used = placeholders(line)
     if "files" in used and not context.files:
         return "no changed source file"
     if "tests" in used and not context.tests:
@@ -133,8 +138,8 @@ def run_shell_apart(line: str, cwd: Path) -> RanApart:
     )
 
 
-def tail(output: str) -> str:
-    return "\n".join(output.splitlines()[-TAIL_LINES:])
+def tail(output: str, lines: int = TAIL_LINES) -> str:
+    return "\n".join(output.splitlines()[-lines:])
 
 
 def clean_tree(context: Context) -> Result:

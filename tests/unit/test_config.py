@@ -14,6 +14,7 @@ def test_a_missing_file_gives_every_default(repo: Repo) -> None:
         max_tasks_per_part=6,
         max_diff_lines=400,
         dep_dirs=("node_modules", ".venv"),
+        link_paths=(),
         commands=config.Commands(lint=None, types=None, test=None, scenario_test=None),
         source_exts=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"),
         test_globs=("**/*.spec.*", "**/*.test.*", "**/test_*.py", "**/*_test.py"),
@@ -39,7 +40,8 @@ def test_the_file_overrides_defaults_and_wins_over_origin_head(repo: Repo) -> No
     repo.write(
         ".gauntlet.json",
         '{"defaultBranch": "develop", "crapMax": 8, "maxTasksPerPart": 4,'
-        ' "maxDiffLines": 250, "depDirs": ["node_modules", "packages/web/node_modules/"]}',
+        ' "maxDiffLines": 250, "depDirs": ["node_modules", "packages/web/node_modules/"],'
+        ' "linkPaths": ["next-env.d.ts", "apps/web/.generated/"]}',
     )
 
     assert config.load(repo.root) == config.Config(
@@ -48,6 +50,7 @@ def test_the_file_overrides_defaults_and_wins_over_origin_head(repo: Repo) -> No
         max_tasks_per_part=4,
         max_diff_lines=250,
         dep_dirs=("node_modules", "packages/web/node_modules"),
+        link_paths=("next-env.d.ts", "apps/web/.generated"),
     )
 
 
@@ -140,6 +143,13 @@ def test_unknown_keys_are_kept(repo: Repo) -> None:
         ("depDirs", '["/etc"]'),
         ("depDirs", '[".git/hooks"]'),
         ("depDirs", '[""]'),
+        ("linkPaths", '"next-env.d.ts"'),
+        ("linkPaths", "[1]"),
+        ("linkPaths", '["../outside.d.ts"]'),
+        ("linkPaths", '["apps/../../outside"]'),
+        ("linkPaths", '["/etc/hosts"]'),
+        ("linkPaths", '[".git/config"]'),
+        ("linkPaths", '[""]'),
         ("commands", '"npx jest"'),
         ("commands", '["npx jest"]'),
         ("commands.lint", '{"commands": {"lint": 5}}'),

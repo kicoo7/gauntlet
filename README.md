@@ -13,9 +13,9 @@ This repository is under construction. Until the first release the command is in
 
 | Command | What it does |
 |---|---|
-| `gauntlet-next tree create [--ref <ref>] [--name <name>]` | Checks a commit out as a throwaway git worktree, links the checkout's dependency folders into it and prints its path. Without `--ref` it takes the commit where the branch left `origin/<defaultBranch>`. |
+| `gauntlet-next tree create [--ref <ref>] [--name <name>]` | Checks a commit out as a throwaway git worktree, links the checkout's dependency folders into it, copies the checkout's `linkPaths` into it and prints its path. Without `--ref` it takes the commit where the branch left `origin/<defaultBranch>`. |
 | `gauntlet-next tree remove <name>` | Deletes that tree and its git worktree record. Dependency links are unlinked first, so the folders they lead to are never touched. |
-| `gauntlet-next gate [--base <ref>] [--only <check>] [--json]` | Runs the checks described under [The gate](#the-gate) on a story branch and prints one line per check. |
+| `gauntlet-next gate [--base <ref>] [--only <check>] [--json] [--no-baseline-cache]` | Runs the checks described under [The gate](#the-gate) on a story branch and prints one line per check. |
 | `gauntlet-next rule verify <id>` | Checks a custom lint rule: its reason, its replacement and its test cases. See [Custom rules](#custom-rules). |
 | `gauntlet-next rule retire <id>` | Deletes a custom lint rule and its test file. |
 | `gauntlet-next hook-api` | Prints the hook API version. |
@@ -36,6 +36,7 @@ Gauntlet reads `.gauntlet.json` from the root of the repository it runs in. Ever
 | `maxTasksPerPart` | `6` | Most tasks in one part of a plan |
 | `maxDiffLines` | `400` | Most changed non-test lines in one part |
 | `depDirs` | `["node_modules", ".venv"]` | Dependency folders linked into throwaway trees |
+| `linkPaths` | `[]` | Files and folders that git ignores and tools need, such as `next-env.d.ts`: copied from the checkout into throwaway trees |
 | `commands` | `{}` | The shell command lines the gate runs: `lint`, `types`, `test`, `scenarioTest`. See [The gate](#the-gate) |
 | `sourceExts` | `[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"]` | File extensions of source files, for the `{files}` placeholder |
 | `testGlobs` | `["**/*.spec.*", "**/*.test.*", "**/test_*.py", "**/*_test.py"]` | Path patterns of test files, for the `{tests}` placeholder |
@@ -43,13 +44,15 @@ Gauntlet reads `.gauntlet.json` from the root of the repository it runs in. Ever
 
 Keys Gauntlet does not know are kept. A value of the wrong type stops the command with a message that names the key. A key named `model` or `models` is refused: a repository never pins a model.
 
-Local state such as statistics lives in `<git-common-dir>/gauntlet/`, so every worktree of a clone shares it. The local files Gauntlet writes under `.gauntlet/` in a checkout are listed in `<git-common-dir>/info/exclude`, never in `.gitignore`.
+Local state such as statistics and the cached [baseline](#the-baseline) lives in `<git-common-dir>/gauntlet/`, so every worktree of a clone shares it and nothing is written into the checkout. The local files Gauntlet reads under `.gauntlet/` in a checkout, such as `.gauntlet/plan.md`, are listed in `<git-common-dir>/info/exclude`, never in `.gitignore`, so `git status` does not show them.
 
 Throwaway trees live outside the repository, in `<cache>/gauntlet/trees/<repo-key>/<name>`. `<cache>` is `$XDG_CACHE_HOME` when it is set to an absolute path, else `~/.cache`, and `<repo-key>` is the first 12 characters of the SHA-256 of the clone's git directory path. They are not kept inside `.git`, because test runners such as Jest skip every file below a `.git` folder. A tool that looks in the folders above its working folder (for a configuration file, or for a `node_modules` that `depDirs` does not name) does not find the repository's own from inside a tree.
 
+A tree holds the files of its commit, so a file that git ignores is missing there. Name the ones a tool needs in `linkPaths`, as paths from the root of the repository: a generated type file such as `next-env.d.ts`, or a folder of generated code. Each one that the checkout has is copied into every tree, a folder with everything in it. A path the commit tracks keeps the content of the commit, a path the checkout lacks is left out, and nothing is copied into a linked dependency folder. Like `depDirs`, a path must lie inside the checkout and outside `.git`.
+
 ## The gate
 
-`gauntlet-next gate` checks the work on a story branch against its base commit: the commit where the branch left `origin/<defaultBranch>`, or where it left `<ref>` with `--base <ref>`. It refuses to run on the default branch. It runs these checks in this order:
+`gauntlet-next gate` checks the work on a story branch against its base commit: the commit where the branch left `origin/<defaultBranch>`, or where it left `<ref>` with `--base <ref>`. It refuses to run on the default branch. It first loads [the baseline](#the-baseline) of the base commit, then runs these checks in this order:
 
 | Check | Passes when |
 |---|---|
@@ -60,17 +63,60 @@ Throwaway trees live outside the repository, in `<cache>/gauntlet/trees/<repo-ke
 | `test` | `commands.test` exits with 0 |
 | `scenarios` | Every scenario of the story plan has a test that fails on the base commit and passes now |
 
-Each check prints one line on stdout: `PASS <name>: <detail>`, `FAIL <name>: <detail>` or `SKIP <name>: <reason>`. A failed command is followed by the last 40 lines of what it printed. A check without a configured command is skipped. Later checks still run after a failure, except `scenarios`, which is skipped when `lint`, `rules`, `types` or `test` failed.
+The first line on stdout is about the baseline: `baseline <sha>: measured in <seconds>s` or `baseline <sha>: cached`, with the first 12 characters of the base commit. Then each check prints one line: `PASS <name>: <detail>`, `FAIL <name>: <detail>` or `SKIP <name>: <reason>`. A failed command is followed by the last 40 lines of what it printed. A check without a configured command is skipped. Later checks still run after a failure, except `scenarios`, which is skipped when `lint`, `rules`, `types` or `test` failed.
 
-`--only <check>` runs one check. `--json` prints one JSON object instead of the lines:
+`--only <check>` runs one check, loads no baseline and prints no line about one. `--no-baseline-cache` measures the base commit again instead of reading its cached baseline. `--json` prints one JSON object instead of the lines:
 
 ```json
-{"ok": false, "base": "<sha>", "checks": [{"name": "lint", "status": "fail", "detail": "...", "output": "..."}]}
+{"ok": false, "base": "<sha>", "baseline": {"sha": "<sha>", "cached": true}, "checks": [{"name": "lint", "status": "fail", "detail": "...", "output": "..."}]}
 ```
 
-`status` is `pass`, `fail` or `skip`, and `output` is there only for a check that has output to show.
+`status` is `pass`, `fail` or `skip`, and `output` is there only for a check that has output to show. `baseline` is there only when a baseline was loaded, so not with `--only`.
 
 Exit codes: `0` no check failed, `1` at least one check failed, `2` wrong usage or environment.
+
+### The baseline
+
+A check that compares a branch with its base commit has to know what the base commit holds: its tests, its type errors, its imports. Finding that out takes a checkout of the base commit and a run of the type checker there, and the answer is the same for every gate run until the base commit changes. So the gate measures the base commit once and keeps the result. That result is the baseline.
+
+```
+baseline 3f2a9c81d4e7: measured in 12.4s
+baseline 3f2a9c81d4e7: cached
+```
+
+No check reads the baseline yet, so it changes no verdict.
+
+A baseline has three parts:
+
+| Part | Holds | Measured |
+|---|---|---|
+| `tests` | For every file of the base commit that matches `testGlobs`: the full name of each test, the number of tests and the number of assertions. Then the totals over all files | From the content the files have in git, read with the [syntax engine](#syntax-engine) |
+| `types` | One fingerprint for each error `commands.types` reports, and their number | By running `commands.types` in a throwaway tree of the base commit |
+| `imports` | The imports that lead from one source file to another, as sorted pairs of importing and imported file. Source files are the files with an extension in `sourceExts` | In the same tree, with the syntax engine |
+
+A test file that does not parse, or whose extension has no grammar, is not dropped: it is listed with that error instead of its tests. A source file that does not parse is listed apart from the imports.
+
+The fingerprint of a type error is `<file>: <code>`, such as `src/cart.ts: TS2322`. It leaves out the line and the message, so an error that moves inside its file or gets reworded by a new version of the type checker keeps its fingerprint. The gate reads the errors that `tsc` (plain and `--pretty`), `mypy` and `pyright` print. An error printed without a code gets the code `error`. That includes an error pyright spreads over several lines, because its rule stands on the last of them.
+
+One throwaway tree serves `types` and `imports`. It is removed afterwards, also when measuring breaks off.
+
+A part that cannot be measured never fails the gate. The baseline records the reason for that part and measures the others. This happens when:
+
+- `commands.types` is not configured;
+- `commands.types` names `{files}` or `{tests}`: those are the changed files, and a base commit has none;
+- `commands.types` prints no error the gate can read and exits with a code other than 0, for example because the type checker is not installed. The baseline keeps the last 20 lines it printed;
+- the throwaway tree cannot be created;
+- a file the imports depend on cannot be read at the base commit, such as a `tsconfig.json` that is not JSON.
+
+The baseline is cached outside the checkout in `<git-common-dir>/gauntlet/cache/baseline-<base-sha>-<config-hash>.json`, alongside a `.sha256` digest seal for accident detection, so linters and formatters never see it and linked worktrees share it. A gate run reuses it when all of these still hold, and creates no tree then:
+
+- the base commit is the same;
+- the settings the measurement reads are the same: `commands`, `sourceExts`, `testGlobs`, `depDirs` and `linkPaths`;
+- the version of Gauntlet is the same.
+
+Otherwise the gate measures again and replaces the file. It does the same with a cache file that is damaged or was written only in part. A new cache file is written under another name first and then moved into place, so a run that is stopped halfway never leaves half a baseline under that name. The folder keeps the 5 baselines used last and older ones are deleted.
+
+The cache does not notice a change outside the base commit and those settings. After such a change, run `gauntlet-next gate --no-baseline-cache` once. The usual case: the dependencies were not installed when the baseline was measured, so it recorded that the type checker could not run, and it keeps saying so after you install them.
 
 ### Commands
 
@@ -242,7 +288,7 @@ uv run pyright
 
 ### Syntax engine
 
-`gauntlet.ast_engine` reads source files for the checks of the gate. It parses them in-process with [tree-sitter](https://tree-sitter.github.io/tree-sitter/) and never starts `node` or any other program. The checks listed under [The gate](#the-gate) do not call it yet.
+`gauntlet.ast_engine` reads source files for the checks of the gate. It parses them in-process with [tree-sitter](https://tree-sitter.github.io/tree-sitter/) and never starts `node` or any other program. [The baseline](#the-baseline) reads the tests and the imports of the base commit with it. The checks listed under [The gate](#the-gate) do not call it yet.
 
 | Extension | Grammar |
 |---|---|

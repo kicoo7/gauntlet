@@ -1,4 +1,5 @@
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -9,7 +10,7 @@ from typing import NamedTuple, Protocol
 
 import pytest
 
-from gauntlet import cli
+from gauntlet import cli, git_ops
 
 GIT_OPTIONS = ("-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false")
 
@@ -103,6 +104,14 @@ class Repo:
         return path
 
 
+def trees(repo: Repo) -> list[str]:
+    """The throwaway trees the clone still has: the name of each folder that is left, and
+    "record" for each git worktree record."""
+    left = [path.name for path in git_ops.trees_dir(repo.root).glob("*")]
+    records = repo.git("worktree", "list", "--porcelain").count("worktree ")
+    return [*left, *["record"] * (records - 1)]
+
+
 def _build(
     folder: Path, files: Mapping[str, str], dependencies: Mapping[str, str], source: str
 ) -> Repo:
@@ -191,6 +200,17 @@ class Result(NamedTuple):
     @property
     def next_lines(self) -> list[str]:
         return [line for line in self.err.splitlines() if line.startswith("next: ")]
+
+
+_BASELINE_LINE = re.compile(r"baseline [0-9a-f]{12}: (cached|measured in \d+\.\ds)")
+
+
+def check_lines(result: Result) -> list[str]:
+    """The lines a whole gate run printed about its checks: all but the first, which is about
+    the baseline."""
+    first, *rest = result.out.splitlines()
+    assert _BASELINE_LINE.fullmatch(first), first
+    return rest
 
 
 class RunCli(Protocol):

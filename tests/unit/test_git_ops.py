@@ -1,12 +1,13 @@
 import hashlib
 import os
+import shutil
 from pathlib import Path
 
 import pytest
 
 from gauntlet import git_ops
 from gauntlet.errors import UsageError
-from tests.conftest import Repo, RunCli, run_git
+from tests.conftest import README, Repo, RunCli, run_git, trees
 
 DEP_DIRS = ("node_modules", ".venv")
 
@@ -440,7 +441,7 @@ def test_tree_create_refuses_a_name_that_is_taken(repo: Repo, run_cli: RunCli) -
 @pytest.mark.parametrize("name", ["../escape", "a/b", ".hidden", "-x", "", "white space"])
 def test_a_tree_name_outside_the_allowed_characters_is_refused(repo: Repo, name: str) -> None:
     with pytest.raises(UsageError, match="is not a usable tree name"):
-        git_ops.create_tree(repo.root, repo.head(), name, DEP_DIRS)
+        git_ops.create_tree(repo.root, repo.head(), name, DEP_DIRS, ())
 
     with pytest.raises(UsageError, match="is not a usable tree name"):
         git_ops.remove_tree(repo.root, name, DEP_DIRS)
@@ -594,7 +595,7 @@ def test_link_deps_never_creates_links_outside_the_tree_through_a_parent_symlink
     base = repo.commit("Track a symlinked folder")
     repo.git("rm", "--quiet", "shared")
     (repo.root / "shared" / "node_modules").mkdir(parents=True)
-    tree = git_ops.create_tree(repo.root, base, "t", ["shared/node_modules"])
+    tree = git_ops.create_tree(repo.root, base, "t", ["shared/node_modules"], ())
 
     assert not (outside / "node_modules").exists()
     assert not (tree / "shared" / "node_modules").exists()
@@ -621,7 +622,7 @@ def base_and_tree(repo: Repo) -> tuple[str, Path]:
     for name in (*edited, "src/added.ts", "src/a", "src/x.ts", "src/swap/in.ts"):
         repo.write(name, f"story of {name}\n")
     head = repo.commit("Tell the story")
-    return base, git_ops.create_tree(repo.root, head, "story", DEP_DIRS)
+    return base, git_ops.create_tree(repo.root, head, "story", DEP_DIRS, ())
 
 
 def test_rewind_files_gives_files_of_a_tree_the_content_of_another_commit(repo: Repo) -> None:
@@ -685,3 +686,174 @@ def test_rewind_files_does_not_run_the_repositorys_checkout_hook(repo: Repo) -> 
         "src/edited.ts"
     ]
     assert not marker.exists()
+
+
+def test_a_tree_gets_a_copy_of_each_local_file_and_folder_of_link_paths(repo: Repo) -> None:
+    repo.write("next-env.d.ts", "/// types\n")
+    repo.write("apps/web/.generated/routes/index.d.ts", "export {};\n")
+    repo.write("apps/docs/next-env.d.ts", "/// docs\n")
+    (repo.root / "apps/web/.generated/latest").symlink_to("no-such-build")
+    link_paths = [
+        "next-env.d.ts",
+        "apps/web/.generated",
+        "not-here.d.ts",
+        "apps/docs/next-env.d.ts",
+    ]
+
+    tree = git_ops.create_tree(repo.root, repo.head(), "linked", DEP_DIRS, link_paths)
+    file, folder = tree / "next-env.d.ts", tree / "apps/web/.generated"
+    file.write_text("changed in the tree\n", encoding="utf-8")
+
+    assert not file.is_symlink()
+    assert not folder.is_symlink()
+    assert (folder / "routes/index.d.ts").read_text(encoding="utf-8") == "export {};\n"
+    assert (tree / "apps/docs/next-env.d.ts").read_text(encoding="utf-8") == "/// docs\n"
+    assert os.readlink(folder / "latest") == "no-such-build"
+    assert not os.path.lexists(tree / "not-here.d.ts")
+    assert (repo.root / "next-env.d.ts").read_text(encoding="utf-8") == "/// types\n"
+    git_ops.remove_tree(repo.root, "linked", DEP_DIRS)
+    assert not tree.exists()
+    assert (repo.root / "apps/web/.generated/routes/index.d.ts").is_file()
+
+
+def test_copy_local_names_what_it_copied_and_keeps_what_the_tree_has(
+    repo: Repo, tmp_path: Path
+) -> None:
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "kept.txt").write_text("of the commit\n", encoding="utf-8")
+    repo.write("kept.txt", "local\n")
+    repo.write("local/deep/a.txt", "a\n")
+    repo.write("b.txt", "b\n")
+
+    copied = git_ops.copy_local(
+        repo.root, tree, ["kept.txt", "local", "missing", "local/deep/a.txt", "b.txt"]
+    )
+
+    assert copied == ["local", "b.txt"]
+    assert (tree / "kept.txt").read_text(encoding="utf-8") == "of the commit\n"
+    assert (tree / "local/deep/a.txt").read_text(encoding="utf-8") == "a\n"
+
+
+def test_a_path_the_commit_tracks_keeps_the_content_of_the_commit(repo: Repo) -> None:
+    repo.write("README.md", "# Shop\n\nNot committed.\n")
+
+    tree = git_ops.create_tree(repo.root, repo.head(), "linked", DEP_DIRS, ["README.md"])
+
+    assert (tree / "README.md").read_text(encoding="utf-8") == README
+
+
+def test_a_local_path_is_never_copied_through_a_link_that_leads_out_of_the_tree(
+    repo: Repo, tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (repo.root / "shared").symlink_to(outside)
+    base = repo.commit("Share a folder through a link")
+    repo.git("rm", "--quiet", "shared")
+    repo.write("shared/local.txt", "local\n")
+    in_deps = f"{repo.dep_dir}/local.txt"
+    repo.write(in_deps, "local\n")
+
+    tree = git_ops.create_tree(
+        repo.root, base, "linked", DEP_DIRS, ["shared/local.txt", in_deps, "shared"]
+    )
+
+    assert (tree / "shared").is_symlink()
+    assert list(outside.iterdir()) == []
+    assert (tree / in_deps).resolve() == repo.root / in_deps
+
+
+def test_a_tree_whose_local_path_cannot_be_copied_is_removed_again(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.write("local.txt", "local\n")
+
+    def fail(*_args: object) -> None:
+        raise PermissionError("unreadable")
+
+    monkeypatch.setattr(shutil, "copy2", fail)
+
+    with pytest.raises(UsageError, match="'linkPaths' could not be copied into the tree 'linked'"):
+        git_ops.create_tree(repo.root, repo.head(), "linked", DEP_DIRS, ["local.txt"])
+
+    assert trees(repo) == []
+    assert (repo.root / repo.dep_file).is_file()
+
+
+def test_tree_create_copies_the_configured_link_paths(repo: Repo, run_cli: RunCli) -> None:
+    repo.write(".gauntlet.json", '{"linkPaths": ["next-env.d.ts"]}')
+    repo.write("next-env.d.ts", "/// types\n")
+
+    tree = Path(run_cli("tree", "create", "--ref", "HEAD", "--name", "t", cwd=repo.root).out[:-1])
+
+    assert (tree / "next-env.d.ts").read_text(encoding="utf-8") == "/// types\n"
+    assert (tree / repo.dep_dir).is_symlink()
+
+
+def test_files_at_lists_the_regular_files_of_a_commit_with_their_blob_ids(repo: Repo) -> None:
+    before = set(repo.git("ls-files").splitlines())
+    repo.write("docs/a guide of the café.md", "guide\n")
+    repo.write("bin/run", "#!/bin/sh\n").chmod(0o755)
+    (repo.root / "link.md").symlink_to("README.md")
+    commit = repo.commit("Add files")
+    repo.write("later.md", "later\n")
+    repo.commit("Add a later file")
+
+    files = git_ops.files_at(repo.root, commit)
+
+    assert set(files) == before | {"docs/a guide of the café.md", "bin/run"}
+    assert files["README.md"] == repo.git("rev-parse", f"{commit}:README.md")
+    assert files["bin/run"] == repo.git("rev-parse", f"{commit}:bin/run")
+
+
+def test_files_at_refuses_what_is_no_commit(repo: Repo) -> None:
+    with pytest.raises(UsageError, match="git ls-tree -r -z no-such-commit failed"):
+        git_ops.files_at(repo.root, "no-such-commit")
+
+
+def test_read_blobs_gives_each_content_in_the_order_asked(repo: Repo) -> None:
+    repo.write("lines.txt", "one\ntwo\n")
+    repo.write("empty.txt", "")
+    (repo.root / "bytes.bin").write_bytes(b"\x00\xff\n\n9 blob 3\n")
+    files = git_ops.files_at(repo.root, repo.commit("Add files"))
+    names = ["bytes.bin", "lines.txt", "empty.txt", "lines.txt"]
+
+    contents = git_ops.read_blobs(repo.root, [files[name] for name in names])
+
+    assert contents == [b"\x00\xff\n\n9 blob 3\n", b"one\ntwo\n", b"", b"one\ntwo\n"]
+    assert git_ops.read_blobs(repo.root, []) == []
+
+
+def test_read_blobs_refuses_an_id_that_holds_no_file_content(repo: Repo) -> None:
+    folder = repo.git("rev-parse", "HEAD^{tree}")
+
+    for unknown in ("0" * 40, folder):
+        with pytest.raises(UsageError, match=f"found no file content under {unknown}"):
+            git_ops.read_blobs(repo.root, [unknown])
+
+
+def test_read_blobs_reports_a_git_that_fails(tmp_path: Path) -> None:
+    with pytest.raises(UsageError, match="git cat-file --batch failed: fatal: not a git repo"):
+        git_ops.read_blobs(tmp_path, ["0" * 40])
+
+
+def test_copy_local_merges_into_an_existing_folder_without_overwriting_tracked_files(
+    repo: Repo, tmp_path: Path
+) -> None:
+    repo.write("generated/.gitignore", "*\n!.gitignore\n")
+    base = repo.commit("Track generated folder")
+    repo.write("generated/types.d.ts", "export type T = 1;\n")
+    outside = tmp_path / "secret.txt"
+    outside.write_text("outside\n", encoding="utf-8")
+    (repo.root / "escape.txt").symlink_to(outside)
+
+    tree = git_ops.create_tree(repo.root, base, "merge-t", (), ["generated", "escape.txt"])
+    try:
+        assert (tree / "generated" / ".gitignore").read_text(encoding="utf-8") == "*\n!.gitignore\n"
+        assert (tree / "generated" / "types.d.ts").read_text(encoding="utf-8") == (
+            "export type T = 1;\n"
+        )
+        assert not (tree / "escape.txt").exists()
+    finally:
+        git_ops.remove_tree(repo.root, "merge-t", ())

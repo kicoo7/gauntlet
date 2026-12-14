@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from gauntlet import __version__, cli, config, git_ops
-from tests.conftest import Repo, RunCli, run_git
+from tests.conftest import Repo, RunCli, check_lines, run_git
 
 
 def test_base_commit_is_where_the_branch_left_origin_main_with_no_run_id(
@@ -57,7 +57,7 @@ def test_gate_on_a_story_branch_runs_the_checks(repo: Repo, run_cli: RunCli) -> 
     result = run_cli("gate", cwd=repo.root)
 
     assert result.code == 0
-    assert result.out.startswith("PASS clean-tree: ")
+    assert check_lines(result)[0].startswith("PASS clean-tree: ")
     assert "story branch" not in result.err
 
 
