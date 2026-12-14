@@ -87,14 +87,18 @@ def product_support_files(root: Path, settings: Config, changed: Sequence[str]) 
         and ast_engine.supported(path)
         and (root / path).is_file()
     ]
+    visited: set[str] = set(queue)
     promoted: set[str] = set()
     while queue:
         next_queue: list[str] = []
         for target in _edges_quiet(root, queue):
-            if is_test_support(target) and target not in promoted:
+            if target in visited or is_test(target):
+                continue
+            visited.add(target)
+            if is_test_support(target):
                 promoted.add(target)
-                if ast_engine.supported(target) and (root / target).is_file():
-                    next_queue.append(target)
+            if ast_engine.supported(target) and (root / target).is_file():
+                next_queue.append(target)
         queue = next_queue
     return frozenset(promoted)
 

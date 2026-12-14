@@ -1218,3 +1218,79 @@ def test_x5_importing_gate_checks_first_has_no_circular_import(js_repo: Repo) ->
         check=False,
     )
     assert done.returncode == 0, done.stderr
+
+
+def test_y1_squash_merged_branch_name_reuse_ignores_stale_record_and_retags_active_records(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    branch(js_repo)
+    sha1 = commit(js_repo, "Add story 1 test", **{TEST: S1_TEST})
+    assert lock(run_cli, js_repo).code == 0
+    # Re-tagging: if the plan is legitimately updated while the lock commit is still in HEAD,
+    # running the gate updates the stored planHash on the active record.
+    edited_plan = PLAN.replace("refuses an unknown code", "rejects an unknown code")
+    write_plan(js_repo, edited_plan)
+    assert locked(run_cli, js_repo).code == 0
+    assert record(js_repo)[BRANCH][0]["planHash"] == plan_file.parse(edited_plan).content_hash
+    assert record(js_repo)[BRANCH][0]["commit"] == sha1
+
+    commit(js_repo, "Implement story 1", **{MODULE: "export const discount = 1;\n"})
+    # Squash-merge story 1 into main (sha1 is NOT an ancestor of new main).
+    js_repo.git("switch", "main")
+    js_repo.git("merge", "--squash", BRANCH)
+    js_repo.commit("Squash story 1")
+    js_repo.git("push", "origin", "main")
+    js_repo.git("branch", "-D", BRANCH)
+
+    # Start story 2 on a brand-new branch with the SAME name `feat/cart` and its own S1.
+    js_repo.git("switch", "-c", BRANCH, "main")
+    story2_plan = plan_text(
+        "  Scenario: S1 — applies tax\n    Then tax is added\n",
+        ["tests/tax.test.ts"],
+        ["src/tax.ts"],
+    )
+    write_plan(js_repo, story2_plan)
+    sha2 = commit(
+        js_repo,
+        "Add story 2 test",
+        **{"tests/tax.test.ts": 'test("S1 — applies tax", () => { expect(1).toBe(1); });\n'},
+    )
+    assert lock(run_cli, js_repo).code == 0
+    commit(js_repo, "Implement story 2", **{"src/tax.ts": "export const tax = 1;\n"})
+
+    res = locked(run_cli, js_repo)
+    assert res.code == 0
+    assert record(js_repo)[BRANCH][0]["commit"] == sha2
+
+
+def test_y2_product_routing_through_story_file_to_mock_still_promotes_mock_to_product(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    branch(js_repo)
+    hidden = "src/__mocks__/impl.ts"
+    story_file = "src/discount.stories.ts"
+    big_body = "".join(f"export const v{i} = {i};\n" for i in range(420))
+    commit(
+        js_repo,
+        "Hide product in __mocks__ with test",
+        **{TEST: S1_TEST, hidden: big_body + "export const discount = (n: number) => n;\n"},
+    )
+    commit(
+        js_repo,
+        "Route product through story file",
+        **{
+            story_file: 'export { discount } from "./__mocks__/impl";\n',
+            MODULE: 'export { discount } from "./discount.stories";\n',
+        },
+    )
+
+    drift = run_cli("gate", "--only", "plan-drift", cwd=js_repo.root)
+    size = run_cli("gate", "--only", "part-size", cwd=js_repo.root)
+    lock_check = locked(run_cli, js_repo)
+
+    assert drift.code == 1
+    assert hidden in drift.out
+    assert size.code == 1
+    assert "maxDiffLines" in size.out
+    assert lock_check.code == 1
+    assert hidden in lock_check.out

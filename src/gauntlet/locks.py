@@ -348,29 +348,60 @@ def _record_problem(
     return test.commit, None
 
 
-def _auto_record(
+def _is_stale_record(
+    root: Path,
+    settings: Config,
+    base: str,
+    test: Locked,
+    plan_hash: str,
+    promoted: frozenset[str],
+) -> bool:
+    """Whether `test` is a stale record from an earlier merged or squash-merged story on the
+    same branch name."""
+    if _is_merged_old(root, base, test, plan_hash):
+        return True
+    return (
+        test.plan_hash is not None
+        and test.plan_hash != plan_hash
+        and not _is_ancestor(root, test.commit, "HEAD")
+        and _rebased_commit(root, settings, base, test.commit, promoted) is None
+    )
+
+
+def _sync_records(
     root: Path,
     settings: Config,
     base: str,
     branch: str | None,
     plan_hash: str,
     pure_firsts: Sequence[Locked],
+    resolved_scenarios: set[str],
     promoted: frozenset[str],
 ) -> None:
-    if branch is None or not pure_firsts:
+    if branch is None:
         return
-    eligible = [
-        Locked(test.scenario, test.file, test.full_name, test.commit, plan_hash)
-        for test in pure_firsts
-        if not _history_product_files(root, settings, base, test.commit, promoted)
+    raw_existing = recorded(root, branch)
+    kept = [
+        t
+        for t in raw_existing
+        if not _is_stale_record(root, settings, base, t, plan_hash, promoted)
     ]
-    if not eligible:
-        return
-    existing = [t for t in recorded(root, branch) if not _is_merged_old(root, base, t, plan_hash)]
-    known = {(t.scenario, t.full_name) for t in existing}
-    added = [t for t in eligible if (t.scenario, t.full_name) not in known]
-    if added:
-        _save(root, branch, [*existing, *added])
+    retagged = [
+        Locked(t.scenario, t.file, t.full_name, t.commit, plan_hash)
+        if t.scenario in resolved_scenarios and t.plan_hash != plan_hash
+        else t
+        for t in kept
+    ]
+    known = {(t.scenario, t.full_name) for t in retagged}
+    added = [
+        Locked(t.scenario, t.file, t.full_name, t.commit, plan_hash)
+        for t in pure_firsts
+        if (t.scenario, t.full_name) not in known
+        and not _history_product_files(root, settings, base, t.commit, promoted)
+    ]
+    updated = [*retagged, *added]
+    if updated != list(raw_existing):
+        _save(root, branch, updated)
 
 
 def _settle_locked(
@@ -413,14 +444,24 @@ def resolve(story: Story, *, persist: bool = False) -> Resolved:
     record = [
         test
         for test in recorded(root, story.branch)
-        if test.scenario in ids and not _is_merged_old(root, base, test, plan.content_hash)
+        if test.scenario in ids
+        and not _is_stale_record(root, settings, base, test, plan.content_hash, promoted)
     ]
     firsts = _first_commits(scope, ids, record, promoted)
     mixed = tuple(first for first in firsts if first.product)
     pure_firsts = [first.test for first in firsts if not first.product]
-    if persist:
-        _auto_record(root, settings, base, story.branch, plan.content_hash, pure_firsts, promoted)
     invalid, unlocked, by_scenario = _settle_locked(scope, record, pure_firsts, promoted)
+    if persist:
+        _sync_records(
+            root,
+            settings,
+            base,
+            story.branch,
+            plan.content_hash,
+            pure_firsts,
+            set(by_scenario),
+            promoted,
+        )
     return Resolved(
         locked=tuple([*record, *pure_firsts]),
         mixed=mixed,
@@ -597,9 +638,19 @@ def _lock_precheck(
 
 
 def _save_new_locks(
-    root: Path, branch: str, base: str, plan_hash: str, tests: Sequence[Locked]
+    root: Path,
+    settings: Config,
+    branch: str,
+    base: str,
+    plan_hash: str,
+    tests: Sequence[Locked],
+    promoted: frozenset[str],
 ) -> Verdict:
-    active = [t for t in recorded(root, branch) if not _is_merged_old(root, base, t, plan_hash)]
+    active = [
+        t
+        for t in recorded(root, branch)
+        if not _is_stale_record(root, settings, base, t, plan_hash, promoted)
+    ]
     known_scenarios = {t.scenario for t in active}
     added = [t for t in tests if t.scenario not in known_scenarios]
     if not added:
@@ -645,4 +696,4 @@ def lock(root: Path, settings: Config, base_ref: str | None = None) -> Verdict:
             "write the scenario tests with the scenario id in each name, as in 'S1 — applies "
             f"the discount', then run {LOCK} again",
         )
-    return _save_new_locks(root, branch, base, plan.content_hash, tests)
+    return _save_new_locks(root, settings, branch, base, plan.content_hash, tests, promoted)
