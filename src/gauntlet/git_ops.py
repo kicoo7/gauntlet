@@ -1,0 +1,383 @@
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager, suppress
+from pathlib import Path, PurePosixPath
+
+from gauntlet.errors import UsageError
+
+LOCAL_PATHS = (
+    "/.gauntlet/plan.md",
+    "/.gauntlet/approvals.json",
+    "/.gauntlet/review.json",
+    "/.gauntlet/cache/",
+    "/.gauntlet/qa/",
+)
+SCRUBBED_GIT_ENV = (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_QUARANTINE_PATH",
+    "GIT_WORK_TREE",
+)
+
+_TREE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_ESCAPE = re.compile(rb"\\([0-7]{3}|.)")
+_ESCAPED = {
+    b"a": b"\a",
+    b"b": b"\b",
+    b"f": b"\f",
+    b"n": b"\n",
+    b"r": b"\r",
+    b"t": b"\t",
+    b"v": b"\v",
+}
+_DIFF = ("--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M")
+# Added and removed lines get their own markers, so a line of content can never be read as a
+# "+++ b/<file>" or "@@" header, and the prefixes hold whatever diff.noprefix and
+# diff.mnemonicPrefix say.
+_PATCH = (
+    "-U0",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "--output-indicator-new=>",
+    "--output-indicator-old=<",
+)
+
+
+def _run(
+    args: Sequence[str], cwd: Path, env: Mapping[str, str] | None, stdin: str | None
+) -> subprocess.CompletedProcess[bytes]:
+    clean = {name: value for name, value in os.environ.items() if name not in SCRUBBED_GIT_ENV}
+    try:
+        return subprocess.run(
+            ["git", "-c", "core.quotepath=off", *args],
+            cwd=cwd,
+            input=os.fsencode(stdin or ""),
+            capture_output=True,
+            env={**clean, **env} if env else clean,
+            check=False,
+        )
+    except OSError as error:
+        raise UsageError(f"git could not start in {cwd}: {error}") from error
+
+
+def git(
+    *args: str, cwd: Path, env: Mapping[str, str] | None = None, stdin: str | None = None
+) -> str:
+    done = _run(args, cwd, env, stdin)
+    if done.returncode != 0:
+        reason = os.fsdecode(done.stderr).strip()[-600:]
+        raise UsageError(f"git {' '.join(args)} failed: {reason}")
+    return os.fsdecode(done.stdout)
+
+
+def try_git(*args: str, cwd: Path) -> str | None:
+    done = _run(args, cwd, None, None)
+    return os.fsdecode(done.stdout) if done.returncode == 0 else None
+
+
+def common_dir(root: Path) -> Path:
+    return (root / git("rev-parse", "--git-common-dir", cwd=root).rstrip("\n")).resolve()
+
+
+def state_dir(root: Path) -> Path:
+    """The clone's local state folder, shared by every worktree of the clone and created on
+    first use."""
+    path = common_dir(root) / "gauntlet"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def exclude_local_paths(root: Path) -> None:
+    """List the checkout's local `.gauntlet/` paths in the clone's `info/exclude`, once. Call it
+    before the first write to any of them."""
+    exclude = common_dir(root) / "info" / "exclude"
+    text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+    listed = {line.strip() for line in text.splitlines()}
+    missing = [path for path in LOCAL_PATHS if path not in listed]
+    if not missing:
+        return
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    lead = "" if not text or text.endswith("\n") else "\n"
+    with exclude.open("a", encoding="utf-8") as handle:
+        handle.write(lead + "\n".join(missing) + "\n")
+
+
+def current_branch(root: Path) -> str | None:
+    out = try_git("symbolic-ref", "--quiet", "--short", "HEAD", cwd=root)
+    return out.strip() if out else None
+
+
+def origin_default_branch(root: Path) -> str | None:
+    out = try_git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", cwd=root)
+    return (out or "").strip().removeprefix("refs/remotes/origin/") or None
+
+
+def resolve_commit(root: Path, ref: str) -> str:
+    out = (
+        None
+        if ref.startswith("-")
+        else try_git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", cwd=root)
+    )
+    if not out:
+        raise UsageError(
+            f"'{ref}' does not name a commit in this repository",
+            "pass a branch, tag or commit that exists here (git fetch origin gets missing ones)",
+        )
+    return out.strip()
+
+
+def base_commit(root: Path, default_branch: str, base: str | None = None) -> str:
+    """The commit the work is compared with: `base` when given, else the commit where HEAD left
+    `origin/<default_branch>`."""
+    if base:
+        return resolve_commit(root, base)
+    out = try_git("merge-base", "HEAD", f"refs/remotes/origin/{default_branch}", cwd=root)
+    if not out:
+        raise UsageError(
+            f"HEAD has no commit in common with origin/{default_branch}",
+            f"run git fetch origin {default_branch}, or pass --base <ref>, then run again",
+        )
+    return out.strip()
+
+
+def _untracked(root: Path) -> list[str]:
+    out = git("ls-files", "-z", "--others", "--exclude-standard", cwd=root)
+    return [name for name in out.split("\0") if name and not name.endswith("/")]
+
+
+@contextmanager
+def _index_with(root: Path, untracked: Sequence[str]) -> Generator[dict[str, str]]:
+    # `git diff` reads only files the index knows. The untracked ones go into a throwaway copy of
+    # the index as intent-to-add, so they show up as added files and the real index stays as it is.
+    handle, scratch = tempfile.mkstemp(prefix="gauntlet-index-")
+    os.close(handle)
+    env = {"GIT_INDEX_FILE": scratch}
+    try:
+        real = root / git("rev-parse", "--git-path", "index", cwd=root).rstrip("\n")
+        if real.exists():
+            shutil.copyfile(real, scratch)
+        else:
+            os.unlink(scratch)
+        git(
+            "--literal-pathspecs",
+            "add",
+            "-N",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+            cwd=root,
+            env=env,
+            stdin="\0".join(untracked),
+        )
+        yield env
+    finally:
+        for leftover in (scratch, scratch + ".lock"):
+            if os.path.exists(leftover):
+                os.unlink(leftover)
+
+
+def _worktree_diff(root: Path, base: str, options: Sequence[str], paths: Sequence[str] = ()) -> str:
+    command = (*_DIFF, *options, base, "--", *paths)
+    untracked = _untracked(root)
+    if not untracked:
+        return git(*command, cwd=root)
+    with _index_with(root, untracked) as env:
+        return git(*command, cwd=root, env=env)
+
+
+def _name_status(root: Path, base: str) -> list[tuple[str, str, str]]:
+    fields = iter(_worktree_diff(root, base, ("--name-status", "-z")).split("\0"))
+    entries: list[tuple[str, str, str]] = []
+    for status in fields:
+        if status:
+            old = next(fields, "")
+            new = next(fields, "") if status[0] in "RC" else old
+            entries.append((status[0], old, new))
+    return entries
+
+
+def changed_files(root: Path, base: str) -> tuple[list[str], list[str]]:
+    """(files added, modified or renamed since `base`; files deleted since `base`), counting
+    uncommitted and untracked work. A renamed file is listed once, under its new name."""
+    entries = _name_status(root, base)
+    present = sorted(new for status, _, new in entries if status != "D")
+    deleted = sorted(old for status, old, _ in entries if status == "D")
+    return present, deleted
+
+
+def renamed(root: Path, base: str) -> dict[str, str]:
+    """{old path: new path} for the files git sees as renamed since `base`, counting uncommitted
+    and untracked work."""
+    return {old: new for status, old, new in _name_status(root, base) if status == "R"}
+
+
+def _unquote(name: str) -> str:
+    if not name.startswith('"'):
+        return name
+    raw = _ESCAPE.sub(
+        lambda found: (
+            bytes([int(found[1], 8)]) if len(found[1]) == 3 else _ESCAPED.get(found[1], found[1])
+        ),
+        os.fsencode(name[1:-1]),
+    )
+    return os.fsdecode(raw)
+
+
+def _new_name(header: str) -> str | None:
+    # git ends the header with a tab when the name holds a space
+    name = _unquote(header.removesuffix("\t"))
+    return name[2:] if name.startswith("b/") else None
+
+
+def _hunk_span(line: str) -> tuple[int, int] | None:
+    found = _HUNK.match(line)
+    if not found:
+        return None
+    start, count = int(found[1]), int(found[2] or "1")
+    return (start, start + count - 1) if count else None
+
+
+def changed_lines(
+    root: Path, base: str, files: Sequence[str] | None = None
+) -> dict[str, list[tuple[int, int]]]:
+    """{file: [(first, last), ...]} of the lines added or modified since `base`, in the file's
+    present line numbers, counting uncommitted and untracked work."""
+    ranges: dict[str, list[tuple[int, int]]] = {}
+    current: str | None = None
+    for line in _worktree_diff(root, base, _PATCH, files or ()).split("\n"):
+        if line.startswith("+++ "):
+            current = _new_name(line[4:])
+        elif current and (span := _hunk_span(line)):
+            ranges.setdefault(current, []).append(span)
+    return ranges
+
+
+def trees_dir(root: Path) -> Path:
+    return state_dir(root) / "trees"
+
+
+def tree_path(root: Path, name: str) -> Path:
+    if not _TREE_NAME.fullmatch(name):
+        raise UsageError(
+            f"'{name}' is not a usable tree name",
+            "use letters, digits, '.', '_' and '-', starting with a letter or digit",
+        )
+    return trees_dir(root) / name
+
+
+def existing_parent(path: Path) -> Path:
+    while not os.path.lexists(path):
+        path = path.parent
+    return path
+
+
+def _can_link(source: Path, target: Path, inside: Path) -> bool:
+    if not existing_parent(target.parent).resolve().is_relative_to(inside):
+        return False
+    return source.exists() and not os.path.lexists(target)
+
+
+def link_deps(root: Path, tree: Path, dep_dirs: Sequence[str]) -> list[str]:
+    """Symlink each dependency folder the checkout at `root` has into the throwaway tree, and
+    return the ones that are links there."""
+    linked: list[str] = []
+    inside = tree.resolve()
+    for name in dep_dirs:
+        source, target = root / name, tree / name
+        if _can_link(source, target, inside):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(source.resolve())
+        if target.is_symlink() and existing_parent(target.parent).resolve().is_relative_to(inside):
+            linked.append(name)
+    return linked
+
+
+def _tracked_deps(tree: Path, names: set[str]) -> set[str]:
+    tracked: set[str] = set()
+    for path in git("ls-files", "-z", cwd=tree).split("\0"):
+        parts = path.split("/")
+        tracked.update("/".join(parts[: i + 1]) for i, part in enumerate(parts) if part in names)
+    return tracked
+
+
+def _untracked_deps(tree: Path, names: set[str], tracked: set[str]) -> list[Path]:
+    found: list[Path] = []
+    for folder, dirs, files in os.walk(tree):
+        here = Path(folder)
+        entries = [here / name for name in dirs + files if name in names]
+        found += [entry for entry in entries if entry.relative_to(tree).as_posix() not in tracked]
+        dirs[:] = [name for name in dirs if name not in names]
+    return found
+
+
+def _remove_entry(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path, ignore_errors=True)
+        return
+    with suppress(OSError):
+        path.unlink()
+
+
+def clear_deps(root: Path, tree: Path, dep_dirs: Sequence[str]) -> list[Path]:
+    """Remove every dependency folder the commit does not track from the throwaway tree, and
+    return what could not go. A link goes as a link: the folder it leads to belongs to another
+    checkout and is never emptied. A real folder is what an install in the tree left."""
+    if trees_dir(root).resolve() not in tree.resolve().parents:
+        raise UsageError(f"{tree} is not a throwaway tree of this clone")
+    if not tree.is_dir():
+        return []
+    names = {PurePosixPath(name).name for name in dep_dirs}
+    tracked = _tracked_deps(tree, names)
+    for entry in _untracked_deps(tree, names, tracked):
+        _remove_entry(entry)
+    return _untracked_deps(tree, names, tracked)
+
+
+def _has_record(root: Path, tree: Path) -> bool:
+    lines = git("worktree", "list", "--porcelain", cwd=root).split("\n")
+    recorded = [line.removeprefix("worktree ") for line in lines if line.startswith("worktree ")]
+    return os.path.realpath(tree) in {os.path.realpath(path) for path in recorded}
+
+
+def create_tree(root: Path, commit: str, name: str, dep_dirs: Sequence[str]) -> Path:
+    """Check `commit` out, detached, as the throwaway worktree `name`, with the checkout's
+    dependency folders linked in."""
+    path = tree_path(root, name)
+    if os.path.lexists(path):
+        raise UsageError(
+            f"a tree named '{name}' already exists at {path}",
+            f"pick another --name, or run gauntlet-next tree remove {name} first",
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # No hooks: a post-checkout hook of the repository must not run for a throwaway tree.
+    hooks_off = f"core.hooksPath={os.devnull}"
+    git("-c", hooks_off, "worktree", "add", "--detach", str(path), commit, cwd=root)
+    link_deps(root, path, dep_dirs)
+    return path
+
+
+def remove_tree(root: Path, name: str, dep_dirs: Sequence[str]) -> None:
+    """Delete the throwaway worktree `name` and its git worktree record. Dependency links are
+    unlinked first, so nothing they lead to is ever deleted."""
+    path = tree_path(root, name)
+    recorded = _has_record(root, path)
+    if not recorded and not os.path.lexists(path):
+        raise UsageError(
+            f"there is no tree named '{name}'",
+            f"list the trees with ls {trees_dir(root)}, then pass one of those names",
+        )
+    left = clear_deps(root, path, dep_dirs)
+    if left:
+        raise UsageError(f"{left[0]} could not be removed, so the tree '{name}' is kept")
+    if recorded:
+        git("worktree", "remove", "--force", "--force", str(path), cwd=root)
+    if os.path.lexists(path):
+        shutil.rmtree(path)

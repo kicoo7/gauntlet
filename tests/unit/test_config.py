@@ -1,0 +1,130 @@
+from pathlib import Path
+
+import pytest
+
+from gauntlet import config
+from gauntlet.errors import UsageError
+from tests.conftest import Repo
+
+
+def test_a_missing_file_gives_every_default(repo: Repo) -> None:
+    assert config.load(repo.root) == config.Config(
+        default_branch="main",
+        crap_max=6,
+        max_tasks_per_part=6,
+        max_diff_lines=400,
+        dep_dirs=("node_modules", ".venv"),
+        extra={},
+    )
+
+
+def test_the_default_branch_comes_from_origin_head(repo: Repo) -> None:
+    repo.git("push", "origin", "main:trunk")
+    repo.git("remote", "set-head", "origin", "trunk")
+
+    assert config.load(repo.root).default_branch == "trunk"
+
+
+def test_the_default_branch_is_main_when_origin_head_is_unset(repo: Repo) -> None:
+    repo.git("remote", "set-head", "origin", "--delete")
+
+    assert config.load(repo.root).default_branch == "main"
+
+
+def test_the_file_overrides_defaults_and_wins_over_origin_head(repo: Repo) -> None:
+    repo.write(
+        ".gauntlet.json",
+        '{"defaultBranch": "develop", "crapMax": 8, "maxTasksPerPart": 4,'
+        ' "maxDiffLines": 250, "depDirs": ["node_modules", "packages/web/node_modules/"]}',
+    )
+
+    assert config.load(repo.root) == config.Config(
+        default_branch="develop",
+        crap_max=8,
+        max_tasks_per_part=4,
+        max_diff_lines=250,
+        dep_dirs=("node_modules", "packages/web/node_modules"),
+    )
+
+
+def test_unknown_keys_are_kept(repo: Repo) -> None:
+    repo.write(".gauntlet.json", '{"crapMax": 6, "riskGlobs": ["src/auth/**"], "bench": null}')
+
+    assert config.load(repo.root).extra == {"riskGlobs": ["src/auth/**"], "bench": None}
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("crapMax", '"6"'),
+        ("crapMax", "6.5"),
+        ("crapMax", "true"),
+        ("crapMax", "0"),
+        ("maxTasksPerPart", "null"),
+        ("maxDiffLines", "[400]"),
+        ("defaultBranch", "7"),
+        ("defaultBranch", '""'),
+        ("defaultBranch", '"--upload-pack=x"'),
+        ("depDirs", '"node_modules"'),
+        ("depDirs", "[1]"),
+        ("depDirs", '["../outside"]'),
+        ("depDirs", '["/etc"]'),
+        ("depDirs", '[".git/hooks"]'),
+        ("depDirs", '[""]'),
+    ],
+)
+def test_a_wrong_value_fails_and_names_its_key(repo: Repo, key: str, value: str) -> None:
+    repo.write(".gauntlet.json", f'{{"{key}": {value}}}')
+
+    with pytest.raises(UsageError, match=f"'{key}' must be"):
+        config.load(repo.root)
+
+
+@pytest.mark.parametrize(
+    ("text", "named"),
+    [
+        ('{"model": "some-model"}', "'model'"),
+        ('{"models": {"code": "some-model"}}', "'models'"),
+        ('{"roles": {"review": {"model": "some-model"}}}', "'roles.review.model'"),
+        ('{"roles": [{"models": []}]}', r"'roles\[0\].models'"),
+    ],
+)
+def test_a_pinned_model_is_rejected(repo: Repo, text: str, named: str) -> None:
+    repo.write(".gauntlet.json", text)
+
+    with pytest.raises(UsageError, match=f"{named} is not allowed") as raised:
+        config.load(repo.root)
+
+    assert "never pins a model" in str(raised.value)
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '"crapMax"', ""])
+def test_a_file_that_is_not_one_json_object_fails(repo: Repo, text: str) -> None:
+    repo.write(".gauntlet.json", text)
+
+    with pytest.raises(UsageError, match=r"\.gauntlet\.json"):
+        config.load(repo.root)
+
+
+def test_repo_root_is_found_from_a_subfolder(repo: Repo) -> None:
+    assert config.repo_root(repo.root / "src") == repo.root
+
+
+def test_repo_root_of_a_linked_worktree_is_the_worktree(repo: Repo) -> None:
+    linked = repo.linked_worktree()
+    (linked / "src" / "deep").mkdir(parents=True)
+
+    assert config.repo_root(linked / "src" / "deep") == linked
+
+
+def test_repo_root_outside_a_checkout_fails(tmp_path: Path) -> None:
+    with pytest.raises(UsageError, match="is not inside a git checkout"):
+        config.repo_root(tmp_path)
+
+
+def test_a_linked_worktree_reads_its_own_config_file(repo: Repo) -> None:
+    linked = repo.linked_worktree()
+    (linked / ".gauntlet.json").write_text('{"crapMax": 9}', encoding="utf-8")
+
+    assert config.load(linked).crap_max == 9
+    assert config.load(repo.root).crap_max == 6
