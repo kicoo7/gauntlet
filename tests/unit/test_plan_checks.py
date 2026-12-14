@@ -525,6 +525,22 @@ def test_plan_unchanged_fails_when_a_scenario_or_a_task_differs_from_the_approve
     ]
 
 
+def test_plan_unchanged_fails_when_an_approved_plan_is_deleted_or_points_to_another_branch(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    discount_story(js_repo)
+    approve(js_repo, planHash=parse(SKILL_PLAN).content_hash)
+    (js_repo.root / ".gauntlet/plan.md").unlink()
+    deleted = only(run_cli, js_repo, "plan-unchanged")
+    write_plan(js_repo, SKILL_PLAN.replace("`feat/cart`", "`feat/other`"))
+    retargeted = only(run_cli, js_repo, "plan-unchanged")
+
+    assert deleted.code == 1
+    assert "a plan was approved for this branch, and now no .gauntlet/plan.md" in deleted.out
+    assert retargeted.code == 1
+    assert "is the plan of the branch 'feat/other'" in retargeted.out
+
+
 def test_plan_drift_passes_on_listed_files_and_on_test_files_that_are_new(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
@@ -713,6 +729,20 @@ def test_part_size_counts_added_and_removed_lines_outside_test_files(
     assert (result.code, result.out) == (
         0,
         "PASS part-size: 113 changed lines in 5 non-test files, 400 allowed (maxDiffLines)\n",
+    )
+
+
+def test_part_size_leaves_out_package_lock_files(js_repo: Repo, run_cli: RunCli) -> None:
+    discount_story(
+        js_repo,
+        **{MODULE: lines(10), "package-lock.json": lines(900), "uv.lock": lines(900)},
+    )
+
+    result = only(run_cli, js_repo, "part-size")
+
+    assert (result.code, result.out) == (
+        0,
+        "PASS part-size: 10 changed lines in 1 non-test file, 400 allowed (maxDiffLines)\n",
     )
 
 

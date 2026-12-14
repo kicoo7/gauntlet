@@ -6,6 +6,7 @@ from gauntlet.ast_engine.cases import (
     TestCase,
     body_hash,
     conditional_skips,
+    locked_hash,
     scenario_tests,
     tests,
 )
@@ -38,6 +39,7 @@ __all__ = [
     "failed_check",
     "functions",
     "imports",
+    "locked_hash",
     "mutants",
     "resolve_imports",
     "scenario_tests",

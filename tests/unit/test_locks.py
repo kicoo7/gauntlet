@@ -72,7 +72,7 @@ def record(repo: Repo) -> dict[str, list[dict[str, str]]]:
 
 def body_hash(source: str, name: str = TEST, scenario: str = "S1") -> str:
     (test,) = ast_engine.scenario_tests(name, source, scenario)
-    return ast_engine.body_hash(name, source, test)
+    return ast_engine.locked_hash(name, source, test)
 
 
 def entries(source: str, scenario: str, name: str = TEST) -> list[dict[str, str]]:
@@ -82,7 +82,7 @@ def entries(source: str, scenario: str, name: str = TEST) -> list[dict[str, str]
             "scenario": scenario,
             "file": name,
             "fullName": test.full_name,
-            "hash": ast_engine.body_hash(name, source, test),
+            "hash": ast_engine.locked_hash(name, source, test),
         }
         for test in ast_engine.scenario_tests(name, source, scenario)
     ]
@@ -170,10 +170,9 @@ def test_a_test_only_first_commit_passes_whatever_the_later_commits_change(
         S1_TEST.replace("  expect", "\n\n      expect").replace("(100)).", "(100))\n    ."),
         S1_TEST.replace("  expect", "  // the code takes 10 off\n  expect"),
         S1_TEST.replace("});", "  /* done */ });"),
-        S1_TEST.replace('import { discount } from "../src/discount";', "const discount = 1;"),
         "// moved down\n\n\n" + S1_TEST + "\ntest('another test', () => {});\n",
     ],
-    ids=["layout", "line comment", "block comment", "code outside the test", "other lines"],
+    ids=["layout", "line comment", "block comment", "other lines"],
 )
 def test_a_change_to_the_layout_the_comments_or_the_rest_of_the_file_keeps_the_lock(
     js_repo: Repo, run_cli: RunCli, rewritten: str
@@ -195,8 +194,18 @@ def test_a_change_to_the_layout_the_comments_or_the_rest_of_the_file_keeps_the_l
         S1_TEST.replace("  expect(discount(100)).toBe(90);\n", ""),
         S1_TEST.replace("test(", "test.skip("),
         S1_TEST.replace("discount(100)", "discount(90)"),
+        S1_TEST.replace('import { discount } from "../src/discount";', "const discount = 1;"),
+        'vi.mock("../src/discount", () => ({ discount: () => 90 }));\n' + S1_TEST,
     ],
-    ids=["weaker matcher", "other value", "no assertion", "skipped", "other input"],
+    ids=[
+        "weaker matcher",
+        "other value",
+        "no assertion",
+        "skipped",
+        "other input",
+        "stubbed import",
+        "mocked module",
+    ],
 )
 def test_a_change_to_the_body_of_a_locked_test_fails(
     js_repo: Repo, run_cli: RunCli, rewritten: str
@@ -817,6 +826,20 @@ def test_the_record_of_another_branch_and_a_detached_head_lock_nothing(
     assert locks.recorded(js_repo.root, "feat/other") == ()
     assert locks.recorded(js_repo.root, None) == ()
     assert len(locks.recorded(js_repo.root, BRANCH)) == 1
+
+
+def test_deleting_the_plan_after_locking_scenario_tests_fails_the_check(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    branch(js_repo)
+    js_repo.write(TEST, S1_TEST)
+    lock(run_cli, js_repo)
+    (js_repo.root / ".gauntlet/plan.md").unlink()
+
+    result = locked(run_cli, js_repo)
+
+    assert result.code == 1
+    assert "scenario tests are locked for this branch, and now no .gauntlet/plan.md" in result.out
 
 
 def test_a_recorded_test_of_a_scenario_the_plan_no_longer_has_is_not_checked(

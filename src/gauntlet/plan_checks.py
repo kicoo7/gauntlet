@@ -9,7 +9,7 @@ finding through."""
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from gauntlet import anticheat, git_ops
+from gauntlet import anticheat, git_ops, secret_scan
 from gauntlet import plan as plan_file
 from gauntlet.anticheat import Item, Scope, many
 from gauntlet.config import Config
@@ -176,6 +176,13 @@ def _plan_unchanged(story: Story) -> Result:
     """The scenarios and tasks of the plan are the ones the user approved."""
     plan = story.plan
     if isinstance(plan, Absent):
+        if story.plan_hash is not None:
+            return Result(
+                PLAN_UNCHANGED,
+                "fail",
+                f"a plan was approved for this branch, and now {plan.reason}: restore "
+                f"{PLAN_FILE}, or ask the user to approve a new plan",
+            )
         return Result(PLAN_UNCHANGED, "skip", plan.reason)
     if story.plan_hash is None:
         return Result(PLAN_UNCHANGED, "skip", "plan not approved yet")
@@ -230,14 +237,18 @@ def _plan_drift(story: Story) -> Result:
 
 
 def _part_size(story: Story) -> Result:
-    """The lines added and removed in the changed files that are no test files are no more
-    than `maxDiffLines`."""
+    """The lines added and removed in the changed files that are no test files or lock files are
+    no more than `maxDiffLines`."""
     context = story.scope.context
     if isinstance(story.plan, Absent):
         return Result(PART_SIZE, "skip", story.plan.reason)
     is_test = matches_any(context.settings.test_globs)
     counts = git_ops.line_counts(context.root, context.base)
-    sizes = [count for path, count in counts.items() if not is_test(path)]
+    sizes = [
+        count
+        for path, count in counts.items()
+        if not is_test(path) and not secret_scan.lock_file(path)
+    ]
     limit = context.settings.max_diff_lines
     said = (
         f"{many(sum(sizes), 'changed line')} in {many(len(sizes), 'non-test file')}, {limit} "

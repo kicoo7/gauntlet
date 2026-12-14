@@ -115,7 +115,7 @@ def recorded(root: Path, branch: str | None) -> tuple[Locked, ...]:
 
 def _in_source(name: str, source: str, ids: Iterable[str]) -> list[Locked]:
     return [
-        Locked(scenario, name, test.full_name, ast_engine.body_hash(name, source, test))
+        Locked(scenario, name, test.full_name, ast_engine.locked_hash(name, source, test))
         for scenario in ids
         for test in ast_engine.scenario_tests(name, source, scenario)
     ]
@@ -235,6 +235,13 @@ def check(story: Story) -> Result:
     check."""
     plan, scope = story.plan, story.scope
     if isinstance(plan, Absent):
+        if recorded(scope.context.root, story.branch):
+            return Result(
+                NAME,
+                "fail",
+                f"scenario tests are locked for this branch, and now {plan.reason}: restore "
+                f"{plan_file.PLAN_FILE}",
+            )
         return Result(NAME, "skip", plan.reason)
     ids = _scenario_ids(plan)
     record = [test for test in recorded(scope.context.root, story.branch) if test.scenario in ids]
