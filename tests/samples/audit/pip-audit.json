@@ -1,0 +1,44 @@
+{
+  "dependencies": [
+    {
+      "name": "Flask",
+      "version": "0.5",
+      "vulns": [
+        {
+          "id": "PYSEC-2019-179",
+          "fix_versions": ["1.0"],
+          "aliases": ["CVE-2019-1010083", "GHSA-5wv5-4vpf-pj6m"],
+          "description": "The Pallets Project Flask before 1.0 is affected by: unexpected memory usage."
+        },
+        {
+          "id": "PYSEC-2018-66",
+          "fix_versions": ["0.12.3"],
+          "aliases": ["CVE-2018-1000656", "GHSA-562c-5r94-xh97"],
+          "description": "The Pallets Project flask version Before 0.12.3 contains a CWE-20 vulnerability."
+        }
+      ]
+    },
+    {
+      "name": "jinja2",
+      "version": "3.1.4",
+      "vulns": []
+    },
+    {
+      "name": "typing_extensions",
+      "version": "3.7.4",
+      "vulns": [
+        {
+          "id": "GHSA-0000-example",
+          "fix_versions": [],
+          "aliases": [],
+          "description": "An advisory without a fixed version."
+        }
+      ]
+    },
+    {
+      "name": "shop",
+      "skip_reason": "Dependency not found on PyPI and could not be audited: shop (0.1.0)"
+    }
+  ],
+  "fixes": []
+}

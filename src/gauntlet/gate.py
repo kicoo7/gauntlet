@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -13,6 +14,7 @@ from gauntlet import (
     linters,
     locks,
     plan_checks,
+    quality,
     review_quotes,
     scenarios,
     tiers,
@@ -25,18 +27,18 @@ from gauntlet.config import Config
 from gauntlet.gate_checks import Context, Result
 from gauntlet.plan import Absent, Plan
 from gauntlet.plan_checks import Story
+from gauntlet.quality import Session
 from gauntlet.tiers import Tier
 
-_COMMANDS = ("lint", "types", "test")
+LINT = "lint"
 _PLAN = (*plan_checks.NAMES, locks.NAME)
 CHECKS = (
     "clean-tree",
     *anticheat.NAMES,
     *_PLAN,
-    "lint",
+    LINT,
     linters.NAME,
-    "types",
-    "test",
+    *quality.NAMES,
     scenarios.NAME,
 )
 ONLY = (*CHECKS, review_quotes.NAME)
@@ -49,35 +51,42 @@ class Verdict(NamedTuple):
     next_step: str
 
 
+class _Run(NamedTuple):
+    """What the checks of one gate run work with: the story, and what the quality checks
+    share."""
+
+    story: Story
+    session: Session
+
+
 def _scenarios(story: Story, done: Sequence[Result]) -> Result:
     if any(result.status == "fail" and result.name in _STOP_SCENARIOS for result in done):
         return Result(scenarios.NAME, "skip", "earlier checks failed")
     return scenarios.check(story)
 
 
-def _command(name: str, story: Story) -> Result:
-    context = story.scope.context
-    commands = context.settings.commands
-    lines = {"lint": commands.lint, "types": commands.types, "test": commands.test}
-    return gate_checks.command(context, name, lines[name])
+def _lint(name: str, run: _Run) -> Result:
+    context = run.story.scope.context
+    return gate_checks.command(context, name, context.settings.commands.lint)
 
 
-_RUNNERS: tuple[tuple[tuple[str, ...], Callable[[str, Story], Result]], ...] = (
-    (("clean-tree",), lambda name, story: gate_checks.clean_tree(story.scope.context)),
-    (anticheat.NAMES, lambda name, story: anticheat.check(name, story.scope)),
-    (plan_checks.NAMES, plan_checks.check),
-    ((locks.NAME,), lambda name, story: locks.check(story)),
-    ((review_quotes.NAME,), lambda name, story: review_quotes.check(story.scope)),
-    ((linters.NAME,), lambda name, story: linters.check(story.scope.context)),
-    (_COMMANDS, _command),
+_RUNNERS: tuple[tuple[tuple[str, ...], Callable[[str, _Run], Result]], ...] = (
+    (("clean-tree",), lambda name, run: gate_checks.clean_tree(run.story.scope.context)),
+    (anticheat.NAMES, lambda name, run: anticheat.check(name, run.story.scope)),
+    (plan_checks.NAMES, lambda name, run: plan_checks.check(name, run.story)),
+    ((locks.NAME,), lambda name, run: locks.check(run.story)),
+    ((review_quotes.NAME,), lambda name, run: review_quotes.check(run.story.scope)),
+    ((linters.NAME,), lambda name, run: linters.check(run.story.scope.context)),
+    ((LINT,), _lint),
+    (quality.NAMES, lambda name, run: quality.check(name, run.session)),
 )
 
 
-def _check(name: str, story: Story, done: Sequence[Result]) -> Result:
+def _check(name: str, run: _Run, done: Sequence[Result]) -> Result:
     if name == scenarios.NAME:
-        return _scenarios(story, done)
-    run = next(run for names, run in _RUNNERS if name in names)
-    return run(name, story)
+        return _scenarios(run.story, done)
+    runner = next(runner for names, runner in _RUNNERS if name in names)
+    return runner(name, run)
 
 
 def _show(result: Result) -> None:
@@ -101,22 +110,28 @@ def _measured(found: Baseline) -> str:
     return f"baseline {found.sha[:12]}: {how}"
 
 
+def _entry(result: Result) -> dict[str, object]:
+    entry: dict[str, object] = {
+        "name": result.name,
+        "status": result.status,
+        "detail": result.detail,
+    }
+    if result.output is not None:
+        entry["output"] = result.output
+    return {**entry, **result.facts}
+
+
 def _as_json(
-    base: str, measured: Baseline | None, tier: Tier | None, done: Sequence[Result]
+    context: Context, measured: Baseline | None, tier: Tier | None, done: Sequence[Result]
 ) -> dict[str, object]:
-    checks: list[dict[str, str]] = []
-    for result in done:
-        entry = {"name": result.name, "status": result.status, "detail": result.detail}
-        if result.output is not None:
-            entry["output"] = result.output
-        checks.append(entry)
     found: dict[str, object] = {
         "ok": all(result.status != "fail" for result in done),
-        "base": base,
+        "base": context.base,
         "baseline": {"sha": measured.sha, "cached": measured.cached} if measured else None,
         "tier": {"level": tier.level, "files": list(tier.files)} if tier else None,
-        "checks": checks,
+        "checks": [_entry(result) for result in done],
         "approvalsUsed": _approvals_used(done),
+        "envScrubbed": len(gate_checks.scrubbed(os.environ, context.settings.env_keep)),
     }
     return {key: value for key, value in found.items() if value is not None}
 
@@ -124,8 +139,12 @@ def _as_json(
 _UNDO = "undo what the failing '{name}' check names"
 _ASK = f"{_UNDO}, or stop and ask the user to approve it"
 _FIXES = {
-    **dict.fromkeys((*anticheat.NAMES, *_PLAN), _ASK),
+    **dict.fromkeys((*anticheat.NAMES, *_PLAN, quality.DEPS_AUDIT), _ASK),
     **dict.fromkeys(anticheat.NEVER_APPROVED, _UNDO),
+    quality.COVERAGE: "write tests that run the lines the failing '{name}' check names",
+    quality.CRAP: (
+        "simplify the functions the failing '{name}' check names, or write tests that run them"
+    ),
     plan_checks.PLAN: (
         f"correct {plan_file.PLAN_FILE} as the failing '{{name}}' check says and ask the user to "
         "confirm the plan"
@@ -167,9 +186,13 @@ class Options(NamedTuple):
     part: int | None = None
 
 
+def _reads_baseline(name: str, settings: Config) -> bool:
+    return name in anticheat.NEED_BASELINE or quality.needs_baseline(name, settings)
+
+
 def _baseline(root: Path, settings: Config, base: str, options: Options) -> Baseline | None:
     # A run of one check that does not read the baseline does not pay for measuring it.
-    if options.only and options.only not in anticheat.NEED_BASELINE:
+    if options.only and not _reads_baseline(options.only, settings):
         return None
     found = baseline.load(root, settings, base, options.fresh_baseline)
     if not options.as_json:
@@ -217,13 +240,14 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
         context = gate_checks.context(root, settings, base, Path(scratch).resolve())
         scope = _scope(context, approved, measured)
         story = Story(scope, plan, branch, options.part, approved.plan_hash)
+        run = _Run(story, Session(scope, measured))
         tier = _tier(scope, options)
         for name in [options.only] if options.only else CHECKS:
-            done.append(_check(name, story, done))
+            done.append(_check(name, run, done))
             if not options.as_json:
                 _show(done[-1])
     if options.as_json:
-        print(json.dumps(_as_json(base, measured, tier, done)))
+        print(json.dumps(_as_json(context, measured, tier, done)))
     else:
         _show_approvals(done)
     return _verdict(done, options.only)

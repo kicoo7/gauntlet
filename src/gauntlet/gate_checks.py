@@ -2,8 +2,9 @@ import os
 import re
 import shlex
 import subprocess
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import Literal, NamedTuple
 
@@ -103,6 +104,27 @@ def product_support_files(root: Path, settings: Config, changed: Sequence[str]) 
     return frozenset(promoted)
 
 
+ENV_DENY = (
+    "AWS_*",
+    "AZURE_*",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GCP_*",
+    "NPM_TOKEN",
+    "NODE_AUTH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "GITLAB_TOKEN",
+    "VERCEL_TOKEN",
+    "NETLIFY_AUTH_TOKEN",
+    "SSH_AUTH_SOCK",
+    "*_API_KEY",
+    "*_SECRET",
+    "*_SECRET_KEY",
+    "*_TOKEN",
+    "*_PASSWORD",
+    "DATABASE_URL",
+)
+
 _PLACEHOLDER = re.compile(r"\{(files|tests|out)\}")
 _GLOB_TOKEN = re.compile(r"\*\*/|\*\*|\*|\?|[^*?]+")
 _GLOB_PART = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
@@ -111,13 +133,14 @@ _GLOB_PART = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
 @dataclass(frozen=True)
 class Result:
     """What one check found. `approvals` holds the ids of the approved exceptions the check
-    let through."""
+    let through, and `facts` what the check adds to its entry in the JSON output."""
 
     name: str
     status: Literal["pass", "fail", "skip"]
     detail: str
     output: str | None = None
     approvals: tuple[str, ...] = ()
+    facts: Mapping[str, object] = field(default_factory=dict[str, object])
 
 
 @dataclass(frozen=True)
@@ -202,16 +225,33 @@ def expand(line: str, context: Context, out: Path) -> str:
     return _PLACEHOLDER.sub(lambda found: values[found[1]], line)
 
 
-def _shell(line: str, cwd: Path, stderr: int) -> subprocess.CompletedProcess[bytes]:
-    clean = {
-        name: value for name, value in os.environ.items() if name not in git_ops.SCRUBBED_GIT_ENV
-    }
+def scrubbed(environ: Mapping[str, str], keep: Sequence[str]) -> list[str]:
+    """The names of the variables in `environ` that no child command gets: the ones that match
+    a pattern of `ENV_DENY` and that `keep` does not name."""
+    return sorted(
+        name
+        for name in environ
+        if name not in keep and any(fnmatchcase(name, pattern) for pattern in ENV_DENY)
+    )
+
+
+def child_env(keep: Sequence[str]) -> dict[str, str]:
+    """The environment a child command runs in: this process's own without the variables that
+    hold cloud, deploy and token credentials, or inherited git hook variables. `keep` names the
+    credential ones to pass on all the same."""
+    gone = set(scrubbed(os.environ, keep)) | set(git_ops.SCRUBBED_GIT_ENV)
+    return {name: value for name, value in os.environ.items() if name not in gone}
+
+
+def _shell(
+    line: str, cwd: Path, keep: Sequence[str], stderr: int
+) -> subprocess.CompletedProcess[bytes]:
     try:
         return subprocess.run(
             line,
             shell=True,
             cwd=cwd,
-            env=clean,
+            env=child_env(keep),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=stderr,
@@ -221,16 +261,17 @@ def _shell(line: str, cwd: Path, stderr: int) -> subprocess.CompletedProcess[byt
         raise UsageError(f"the shell could not start in {cwd}: {error}") from error
 
 
-def run_shell(line: str, cwd: Path) -> Ran:
+def run_shell(line: str, cwd: Path, keep: Sequence[str]) -> Ran:
     """Run the command line with the shell in `cwd` and return its exit code with everything it
-    wrote to stdout and stderr, in the order it was written."""
-    done = _shell(line, cwd, subprocess.STDOUT)
+    wrote to stdout and stderr, in the order it was written. The command gets the environment
+    of `child_env`, where `keep` is the `envKeep` setting."""
+    done = _shell(line, cwd, keep, subprocess.STDOUT)
     return Ran(done.returncode, done.stdout.decode("utf-8", errors="replace"))
 
 
-def run_shell_apart(line: str, cwd: Path) -> RanApart:
+def run_shell_apart(line: str, cwd: Path, keep: Sequence[str]) -> RanApart:
     """Like `run_shell`, with what the command wrote to stderr kept apart from its stdout."""
-    done = _shell(line, cwd, subprocess.PIPE)
+    done = _shell(line, cwd, keep, subprocess.PIPE)
     return RanApart(
         done.returncode,
         done.stdout.decode("utf-8", errors="replace"),
@@ -258,7 +299,8 @@ def command(context: Context, name: str, line: str | None) -> Result:
     nothing = empty_list(line, context)
     if nothing:
         return Result(name, "skip", nothing)
-    ran = run_shell(expand(line, context, context.scratch / f"{name}.json"), context.root)
+    expanded = expand(line, context, context.scratch / f"{name}.json")
+    ran = run_shell(expanded, context.root, context.settings.env_keep)
     shown = " ".join(line.split())
     if ran.code == 0:
         return Result(name, "pass", shown)

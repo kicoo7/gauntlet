@@ -224,3 +224,9 @@ def read(path: Path, root: Path) -> Report:
     with path.open(encoding="utf-8", errors="replace") as handle:
         start = handle.read(256).lstrip("\ufeff \t\r\n")
     return pytest_junit(path, root) if start.startswith("<") else jest_json(path, root)
+
+
+def failed_files(report: Report) -> list[str]:
+    """The test files of the report that hold a failed test or did not load, sorted."""
+    failed = {test.file for test in report.tests if test.status == "failed"}
+    return sorted(name for name in failed | {error.file for error in report.load_errors} if name)

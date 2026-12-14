@@ -1,6 +1,6 @@
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
@@ -24,6 +24,14 @@ ANTI_CHEAT = [
 PLAN_CHECKS = [
     f"SKIP {name}: no .gauntlet/plan.md"
     for name in ("plan", "plan-unchanged", "plan-drift", "part-size", "scenario-tests-locked")
+]
+DEPS = [
+    "PASS deps: 1 import, no new cycle or forbidden import",
+    "PASS deps-audit: no dependency changed",
+]
+NO_COVERAGE = [
+    "SKIP coverage: no coverage command configured",
+    "SKIP crap: no coverage command configured",
 ]
 
 
@@ -72,7 +80,9 @@ def test_a_story_branch_with_nothing_configured_passes_with_skips(
         "SKIP lint: no command configured",
         NO_LINTER,
         "SKIP types: no command configured",
+        *DEPS,
         "SKIP test: no command configured",
+        *NO_COVERAGE,
         NO_PLAN,
     ]
     assert result.next_lines == ["next: the gate passed, continue to review"]
@@ -90,8 +100,10 @@ def test_every_command_that_exits_with_0_passes(repo: Repo, run_cli: RunCli) -> 
         *PLAN_CHECKS,
         "PASS lint: true",
         NO_LINTER,
-        "PASS types: exit 0",
+        "PASS types: no errors",
+        *DEPS,
         "PASS test: echo fine",
+        *NO_COVERAGE,
         NO_PLAN,
     ]
 
@@ -111,8 +123,10 @@ def test_a_failing_command_fails_the_gate_and_later_checks_still_run(
         "FAIL lint: exit code 3: echo 'cart.ts: unused variable'; exit 3",
         "cart.ts: unused variable",
         NO_LINTER,
-        "PASS types: true",
+        "PASS types: no errors",
+        *DEPS,
         "FAIL test: exit code 1: false",
+        *NO_COVERAGE,
         "SKIP scenarios: earlier checks failed",
     ]
     assert result.next_lines == [
@@ -173,11 +187,13 @@ def test_clean_tree_does_not_stop_the_other_checks(js_repo: Repo, run_cli: RunCl
     result = run_cli("gate", cwd=js_repo.root)
 
     assert result.code == 1
-    assert check_lines(result)[-5:] == [
+    assert check_lines(result)[-9:] == [
         "PASS lint: true",
         NO_LINTER,
         "SKIP types: no command configured",
+        *DEPS,
         "SKIP test: no command configured",
+        *NO_COVERAGE,
         NO_PLAN,
     ]
 
@@ -269,11 +285,14 @@ def test_a_command_with_an_empty_list_is_skipped_with_the_reason(
     result = run_cli("gate", cwd=js_repo.root)
 
     assert result.code == 0
-    assert check_lines(result)[-5:] == [
+    assert check_lines(result)[-9:] == [
         "SKIP lint: no changed source file",
         NO_LINTER,
-        "PASS types: true",
+        "PASS types: no errors",
+        "SKIP deps: no changed source file",
+        "PASS deps-audit: no dependency changed",
         "SKIP test: no changed test file",
+        *NO_COVERAGE,
         NO_PLAN,
     ]
 
@@ -307,27 +326,28 @@ def test_a_command_never_waits_for_input(js_repo: Repo, run_cli: RunCli) -> None
 
 
 def test_only_runs_one_check_and_does_not_call_it_the_gate(js_repo: Repo, run_cli: RunCli) -> None:
-    story(js_repo, lint="false", types="true")
+    story(js_repo, lint="true", test="false")
 
-    result = run_cli("gate", "--only", "types", cwd=js_repo.root)
+    result = run_cli("gate", "--only", "lint", cwd=js_repo.root)
 
     assert result.code == 0
-    assert result.out == "PASS types: true\n"
+    assert result.out == "PASS lint: true\n"
     assert result.next_lines == [
-        "next: run gauntlet-next gate without --only, the 'types' check alone is not the whole gate"
+        "next: run gauntlet-next gate without --only, the 'lint' check alone is not the whole gate"
     ]
 
 
 def test_only_refuses_an_unknown_check(js_repo: Repo, run_cli: RunCli) -> None:
     story(js_repo)
 
-    result = run_cli("gate", "--only", "coverage", cwd=js_repo.root)
+    result = run_cli("gate", "--only", "spelling", cwd=js_repo.root)
 
     assert result.code == 2
     assert (
         "clean-tree, secrets, no-skip-only, no-suppressions, checks-unchanged, protected-files, "
         "test-count, assertions-kept, plan, plan-unchanged, plan-drift, part-size, "
-        "scenario-tests-locked, lint, rules, types, test, scenarios, review-quotes"
+        "scenario-tests-locked, lint, rules, types, deps, deps-audit, test, coverage, crap, "
+        "scenarios, review-quotes"
     ) in result.err.replace("'", "")
     assert result.out == ""
 
@@ -358,13 +378,20 @@ def test_json_prints_one_object_and_keeps_the_next_line_on_stderr(
             {
                 "name": "types",
                 "status": "fail",
-                "detail": "exit code 2: echo wrong; exit 2",
+                "detail": (
+                    "exit code 2: echo wrong; exit 2 (judged by its exit code: the type errors "
+                    "of the base commit could not be measured, commands.types printed no error "
+                    "the gate can read and exited with code 2)"
+                ),
                 "output": "wrong",
             },
+            *as_json(DEPS),
             {"name": "test", "status": "skip", "detail": "no command configured"},
+            *as_json(NO_COVERAGE),
             {"name": "scenarios", "status": "skip", "detail": "earlier checks failed"},
         ],
         "approvalsUsed": [],
+        "envScrubbed": 0,
     }
     assert len(result.out.splitlines()) == 1
     assert "failing 'types' check" in result.next_lines[0]
@@ -440,13 +467,13 @@ def test_changed_files_starting_with_a_dash_are_prefixed_with_dot_slash(
 
 @pytest.mark.parametrize("run", [gate_checks.run_shell, gate_checks.run_shell_apart])
 def test_a_shell_that_cannot_start_is_reported(
-    tmp_path: Path, run: Callable[[str, Path], object]
+    tmp_path: Path, run: Callable[[str, Path, Sequence[str]], object]
 ) -> None:
     with pytest.raises(UsageError, match="the shell could not start in .*gone"):
-        run("true", tmp_path / "gone")
+        run("true", tmp_path / "gone", ())
 
 
 def test_stderr_can_be_kept_apart_from_stdout(tmp_path: Path) -> None:
-    ran = gate_checks.run_shell_apart("echo out; echo err >&2; cat; exit 3", tmp_path)
+    ran = gate_checks.run_shell_apart("echo out; echo err >&2; cat; exit 3", tmp_path, ())
 
     assert ran == (3, "out\n", "err\n")

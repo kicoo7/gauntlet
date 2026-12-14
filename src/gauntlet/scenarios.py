@@ -75,7 +75,7 @@ def _report_problem(error: Exception) -> str:
 
 def _run(context: Context, line: str, cwd: Path, side: str, tag: str) -> Report:
     out = context.scratch / f"{NAME}-{tag}.json"
-    ran = run_shell(expand(line, context, out), cwd)
+    ran = run_shell(expand(line, context, out), cwd, context.settings.env_keep)
     try:
         return test_reports.read(out, cwd)
     except (OSError, ValueError) as error:

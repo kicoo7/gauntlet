@@ -23,6 +23,18 @@ class Commands:
     types: str | None = None
     test: str | None = None
     scenario_test: str | None = None
+    coverage: str | None = None
+    audit: str | None = None
+
+
+@dataclass(frozen=True)
+class Layer:
+    """One rule about which files may import which: a file that matches one of `sources` must
+    not import a file that matches one of `not_to`, and `why` says what the rule protects."""
+
+    sources: tuple[str, ...]
+    not_to: tuple[str, ...]
+    why: str
 
 
 @dataclass(frozen=True)
@@ -40,6 +52,9 @@ class Config:
     protected_local_globs: tuple[str, ...] = (".env*",)
     risk_globs: tuple[str, ...] = ()
     low_risk_globs: tuple[str, ...] = ("**/*.md", "docs/**")
+    coverage_report: str | None = None
+    env_keep: tuple[str, ...] = ()
+    layers: tuple[Layer, ...] = ()
     extra: Mapping[str, Json] = field(default_factory=dict[str, Json])
 
 
@@ -95,7 +110,14 @@ def _link_paths(key: str, value: Json) -> tuple[str, ...]:
     return _paths_inside(key, value, "a list of file and folder paths inside the checkout")
 
 
-_COMMANDS = {"lint": "lint", "types": "types", "test": "test", "scenarioTest": "scenario_test"}
+_COMMANDS = {
+    "lint": "lint",
+    "types": "types",
+    "test": "test",
+    "scenarioTest": "scenario_test",
+    "coverage": "coverage",
+    "audit": "audit",
+}
 
 
 def _command(key: str, value: Json) -> str:
@@ -150,6 +172,40 @@ def _low_risk_globs(key: str, value: Json) -> tuple[str, ...]:
     return _globs(key, value, "docs/**")
 
 
+def _coverage_report(key: str, value: Json) -> str:
+    if not _inside_checkout(value):
+        raise _invalid(key, "the path of a file inside the checkout", value)
+    return str(PurePosixPath(cast(str, value)))
+
+
+def _env_keep(key: str, value: Json) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+        raise _invalid(key, 'a list of environment variable names like "NPM_TOKEN"', value)
+    return tuple(cast(str, item) for item in value)
+
+
+_LAYER_KEYS = ("from", "notTo", "why")
+
+
+def _layer(key: str, value: Json) -> Layer:
+    if not isinstance(value, dict) or set(value) != set(_LAYER_KEYS):
+        raise _invalid(key, f"an object with {', '.join(_LAYER_KEYS)}", value)
+    why = value["why"]
+    if not isinstance(why, str) or not why.strip():
+        raise _invalid(f"{key}.why", "a text that says what the rule protects", why)
+    sources = _globs(f"{key}.from", value["from"], "src/ui/**")
+    not_to = _globs(f"{key}.notTo", value["notTo"], "src/db/**")
+    if not sources or not not_to:
+        raise _invalid(key, "an object whose 'from' and 'notTo' each hold a glob pattern", value)
+    return Layer(sources, not_to, why)
+
+
+def _layers(key: str, value: Json) -> tuple[Layer, ...]:
+    if not isinstance(value, list):
+        raise _invalid(key, "a list of rules, each an object with from, notTo and why", value)
+    return tuple(_layer(f"{key}[{index}]", rule) for index, rule in enumerate(value))
+
+
 def _linter(key: str, value: Json) -> str | None:
     if value is True:
         return None
@@ -186,6 +242,9 @@ _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "protectedLocalGlobs": ("protected_local_globs", _protected_local_globs),
     "riskGlobs": ("risk_globs", _risk_globs),
     "lowRiskGlobs": ("low_risk_globs", _low_risk_globs),
+    "coverageReport": ("coverage_report", _coverage_report),
+    "envKeep": ("env_keep", _env_keep),
+    "layers": ("layers", _layers),
 }
 
 

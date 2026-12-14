@@ -1,0 +1,117 @@
+"""The gate's `test` check. It runs the tests once, with coverage when `commands.coverage` is
+configured. When that run fails, each test file that failed is run once more, alone: a file
+that passes alone is flaky and does not fail the check."""
+
+from contextlib import suppress
+from dataclasses import replace
+from pathlib import Path
+from typing import NamedTuple
+
+from gauntlet import gate_checks, test_reports
+from gauntlet.gate_checks import Context, Ran, Result
+
+NAME = "test"
+MAX_RERUNS = 10
+
+
+class Run(NamedTuple):
+    """One run of the test command: the command line as it is configured, what it printed and
+    the file it was told to write its test report to."""
+
+    line: str
+    ran: Ran
+    out: Path
+
+
+def _drop_stale_report(context: Context) -> None:
+    # A report an earlier run left behind must never stand for the coverage of this one.
+    report = context.settings.coverage_report
+    if report:
+        with suppress(OSError):
+            (context.root / report).unlink()
+
+
+def run(context: Context) -> Run | str:
+    """Run `commands.coverage`, or `commands.test` when there is none. Returns why nothing ran
+    when no command is configured or the command names a list of files that is empty."""
+    commands = context.settings.commands
+    line = commands.coverage or commands.test
+    if not line:
+        return "no command configured"
+    nothing = gate_checks.empty_list(line, context)
+    if nothing:
+        return nothing
+    if commands.coverage:
+        _drop_stale_report(context)
+    out = context.scratch / f"{NAME}.json"
+    expanded = gate_checks.expand(line, context, out)
+    return Run(line, gate_checks.run_shell(expanded, context.root, context.settings.env_keep), out)
+
+
+def _failed_files(context: Context, out: Path) -> list[str]:
+    """The test files the report at `out` names as failed, or none when there is no report the
+    gate can read."""
+    try:
+        return test_reports.failed_files(test_reports.read(out, context.root))
+    except (OSError, ValueError):
+        return []
+
+
+def _alone_line(context: Context) -> str | None:
+    """The command line that runs one test file alone and reports on it, when one is
+    configured."""
+    line = context.settings.commands.scenario_test
+    if line and {"tests", "out"} <= gate_checks.placeholders(line):
+        return line
+    return None
+
+
+def _passes_alone(context: Context, line: str, file: str, number: int) -> bool:
+    out = context.scratch / f"{NAME}-alone-{number}.json"
+    alone = replace(context, tests=(file,))
+    expanded = gate_checks.expand(line, alone, out)
+    gate_checks.run_shell(expanded, context.root, context.settings.env_keep)
+    try:
+        report = test_reports.read(out, context.root)
+    except (OSError, ValueError):
+        return False
+    statuses = {test.status for test in report.tests}
+    return "passed" in statuses and "failed" not in statuses
+
+
+def _failed(found: Run, why: str = "", flaky: tuple[str, ...] = ()) -> Result:
+    shown = " ".join(found.line.split())
+    detail = f"exit code {found.ran.code}: {shown}{why}"
+    facts = {"flaky": list(flaky)} if flaky else {}
+    return Result(NAME, "fail", detail, gate_checks.tail(found.ran.output), facts=facts)
+
+
+def _run_again(context: Context, found: Run, line: str, failed: list[str]) -> Result:
+    again = [
+        file
+        for number, file in enumerate(failed, start=1)
+        if not _passes_alone(context, line, file, number)
+    ]
+    flaky = tuple(file for file in failed if file not in again)
+    together = f"flaky when run together: {', '.join(flaky)}"
+    if again:
+        why = f"; failed again when run alone: {', '.join(again)}"
+        return _failed(found, why + (f"; {together}" if flaky else ""), flaky)
+    return Result(NAME, "pass", f"passed; {together}", facts={"flaky": list(flaky)})
+
+
+def check(context: Context, found: Run | str) -> Result:
+    """The verdict on the run `found`, as `run` returns it. A run that exits with 0 passes. A
+    failed run passes too when its report names the test files that failed, at most
+    `MAX_RERUNS`, and each of them passes when `commands.scenarioTest` runs it alone."""
+    if isinstance(found, str):
+        return Result(NAME, "skip", found)
+    if found.ran.code == 0:
+        return Result(NAME, "pass", " ".join(found.line.split()))
+    failed = _failed_files(context, found.out)
+    line = _alone_line(context)
+    if not failed or line is None:
+        return _failed(found)
+    if len(failed) > MAX_RERUNS:
+        return _failed(found, f"; {len(failed)} test files failed, too many to run each alone")
+    return _run_again(context, found, line, failed)

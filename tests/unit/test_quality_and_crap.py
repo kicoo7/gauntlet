@@ -1,0 +1,882 @@
+import hashlib
+import json
+import shlex
+from collections.abc import Mapping
+from pathlib import Path
+
+import pytest
+
+from gauntlet import ast_engine, config, coverage_checks, gate, gate_checks, quality
+from gauntlet.ast_engine import Function
+from gauntlet.coverage_checks import NoReport, Row, Score
+from gauntlet.coverage_reports import Coverage
+from tests.conftest import Repo, Result, RunCli, check_lines
+from tests.stories import checks, only, plan_text, publish, story, write_plan
+from tests.tools import COVERAGE, PYTHON, lines, settings
+
+REPORT = "coverage/coverage-final.json"
+SPEC = "coverage-spec.json"
+DISCOUNT = "src/discount.ts"
+IGNORED = {".gitignore": "node_modules/\ncoverage/\n"}
+NOT_CONFIGURED = "no coverage command configured"
+
+SIMPLE = (
+    "export function applyDiscount(total: number, code: string, member: boolean): number {\n"
+    '  if (code === "TEN") {\n'
+    "    return total * 0.9;\n"
+    "  }\n"
+    '  if (code === "TWENTY") {\n'
+    "    return total * 0.8;\n"
+    "  }\n"
+    '  if (code === "HALF" && member) {\n'
+    "    return total * 0.5;\n"
+    "  }\n"
+    "  if (total > 100) {\n"
+    "    return total - 5;\n"
+    "  }\n"
+    "  for (const letter of code) {\n"
+    "    total -= letter.length;\n"
+    "  }\n"
+    "  return total;\n"
+    "}\n"
+)
+COMPLEX = SIMPLE.replace("if (total > 100) {", "if (total > 100 || member) {")
+HALF_COVERED = {2: 4, 3: 1, 5: 3, 6: 0, 8: 3, 9: 0, 11: 3, 12: 0, 14: 0, 17: 0}
+
+
+def coverage_settings(
+    shape: str = "istanbul", report: str = REPORT, **more: object
+) -> dict[str, str]:
+    """The settings of a repository whose coverage command writes the report the file
+    `coverage-spec.json` describes, in the format `shape`."""
+    line = f"{COVERAGE} {shape} {report} {SPEC}"
+    return settings(commands={"coverage": line}, coverageReport=report, **more)
+
+
+def spec(files: Mapping[str, Mapping[int, int | list[int]]]) -> dict[str, str]:
+    """The file that tells the stand-in coverage tool which lines ran how often."""
+    return {SPEC: json.dumps(files)}
+
+
+def numbered(count: int, first: int = 1) -> str:
+    """A TypeScript file of `count` lines, one statement each."""
+    return "".join(f"export const value{line} = {line};\n" for line in range(first, first + count))
+
+
+def complexity(source: str, name: str = "applyDiscount") -> int:
+    found = ast_engine.functions(DISCOUNT, source)
+    return next(function.complexity for function in found if function.name == name)
+
+
+def test_the_gate_runs_the_quality_checks_in_this_order() -> None:
+    assert quality.NAMES == ("types", "deps", "deps-audit", "test", "coverage", "crap")
+    assert gate.CHECKS[-8:] == ("lint", "rules", *quality.NAMES)[1:] + ("scenarios",)
+    assert gate.CHECKS.index("lint") + 1 == gate.CHECKS.index("rules")
+    assert set(quality.NAMES) < set(gate.ONLY)
+
+
+def test_scenario_a_changed_function_above_the_crap_threshold_fails_the_gate(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {**coverage_settings(), **IGNORED, DISCOUNT: SIMPLE})
+    story(js_repo, {DISCOUNT: COMPLEX, **spec({DISCOUNT: HALF_COVERED})})
+
+    result = run_cli("gate", "--json", cwd=js_repo.root)
+
+    found = checks(result)
+    assert (complexity(SIMPLE), complexity(COMPLEX)) == (7, 8)
+    assert result.code == 1
+    assert [name for name, check in found.items() if check["status"] == "fail"] == ["crap"]
+    assert found["crap"] == {
+        "name": "crap",
+        "status": "fail",
+        "detail": (
+            "1 changed function above CRAP 6: src/discount.ts: applyDiscount (line 1): "
+            "complexity 8, coverage 50%, CRAP 16.0"
+        ),
+        "functions": [
+            {
+                "file": "src/discount.ts",
+                "name": "applyDiscount",
+                "line": 1,
+                "complexity": 8,
+                "coverage": 50,
+                "crap": 16.0,
+            }
+        ],
+        "alreadyOver": [],
+    }
+    assert found["coverage"]["detail"] == "1 executable changed line, all covered"
+    assert found["scenarios"]["detail"] == "earlier checks failed"
+    assert result.next_lines == [
+        "next: simplify the functions the failing 'crap' check names, or write tests that run "
+        "them, then run gauntlet-next gate again"
+    ]
+
+
+def digests(repo: Repo, *names: str) -> list[str]:
+    return [hashlib.sha256((repo.root / name).read_bytes()).hexdigest() for name in names]
+
+
+JS_CONFIGS = {
+    "vitest.config.ts": 'import { defineConfig } from "vitest/config";\n'
+    "export default defineConfig({ test: { coverage: { thresholds: { lines: 10 } } } });\n",
+    "jest.config.js": "module.exports = { coverageThreshold: { global: { lines: 10 } } };\n",
+    "package.json": '{"name": "shop", "private": true, "scripts": {"test": "vitest run"}}\n',
+}
+PYTHON_CONFIGS = {
+    "pytest.ini": "[pytest]\naddopts = --cov-fail-under=10\n",
+    ".coveragerc": "[report]\nfail_under = 10\n",
+    "pyproject.toml": '[project]\nname = "shop"\nversion = "0.1.0"\n\n'
+    "[tool.coverage.report]\nfail_under = 10\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("fixture", "shape", "file", "configs", "line"),
+    [
+        ("js_repo", "istanbul", DISCOUNT, JS_CONFIGS, "export const value42 = 42;\n"),
+        ("python_repo", "coveragepy", "src/shop/discount.py", PYTHON_CONFIGS, "VALUE42 = 42\n"),
+    ],
+)
+def test_scenario_an_uncovered_changed_line_fails_the_gate_and_no_test_config_is_touched(
+    request: pytest.FixtureRequest,
+    run_cli: RunCli,
+    fixture: str,
+    shape: str,
+    file: str,
+    configs: dict[str, str],
+    line: str,
+) -> None:
+    repo: Repo = request.getfixturevalue(fixture)
+    before = "".join(line.replace("42", str(number)) for number in range(1, 42))
+    ignored = {".gitignore": "node_modules/\n.venv/\n__pycache__/\ncoverage/\n"}
+    ran = dict.fromkeys(range(1, 42), 1)
+    publish(repo, {**coverage_settings(shape), **ignored, **configs, file: before})
+    story(repo, {file: before + line, **spec({file: {**ran, 42: 0}})})
+    kept = digests(repo, *configs, ".gauntlet.json")
+    head = repo.head()
+
+    result = run_cli("gate", "--json", cwd=repo.root)
+
+    found = checks(result)
+    assert result.code == 1
+    assert [name for name, check in found.items() if check["status"] == "fail"] == ["coverage"]
+    assert found["coverage"] == {
+        "name": "coverage",
+        "status": "fail",
+        "detail": f"1 changed line not covered: {file}:42",
+        "uncovered": [{"file": file, "lines": [42]}],
+        "notInReport": [],
+    }
+    assert digests(repo, *configs, ".gauntlet.json") == kept
+    assert repo.git("status", "--porcelain") == ""
+    assert repo.head() == head
+    assert result.next_lines == [
+        "next: write tests that run the lines the failing 'coverage' check names, then run "
+        "gauntlet-next gate again"
+    ]
+
+
+def coverage(run_cli: RunCli, repo: Repo) -> str:
+    """What the coverage check prints."""
+    return only(run_cli, repo, "coverage").out
+
+
+def test_changed_lines_that_all_ran_pass_and_lines_the_report_does_not_know_are_ignored(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {**coverage_settings(), "src/tax.ts": numbered(3)})
+    added = "// The rates.\n\n" + numbered(3, first=4)
+    story(
+        js_repo,
+        {"src/tax.ts": numbered(3) + added, **spec({"src/tax.ts": {1: 0, 6: 1, 7: 2, 8: 9}})},
+    )
+
+    result = only(run_cli, js_repo, "coverage")
+
+    assert result.code == 0
+    assert result.out == "PASS coverage: 3 executable changed lines, all covered\n"
+
+
+@pytest.mark.parametrize("shape", ["istanbul", "coveragepy", "lcov"])
+def test_uncovered_changed_lines_are_listed_with_neighbours_as_one_range_in_every_format(
+    js_repo: Repo, run_cli: RunCli, shape: str
+) -> None:
+    publish(js_repo, {**coverage_settings(shape), "src/tax.ts": numbered(2)})
+    ran = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 1, 7: 0, 9: 0, 10: 0}
+    story(
+        js_repo,
+        {
+            "src/tax.ts": numbered(10),
+            "src/rates.ts": numbered(2),
+            **spec({"src/tax.ts": ran, "src/rates.ts": {1: 0, 2: 3}}),
+        },
+    )
+
+    result = only(run_cli, js_repo, "coverage", "--json")
+
+    assert result.code == 1
+    assert checks(result)["coverage"] == {
+        "name": "coverage",
+        "status": "fail",
+        "detail": (
+            "7 changed lines not covered: src/rates.ts:1, src/tax.ts:3-5, src/tax.ts:7, "
+            "src/tax.ts:9-10"
+        ),
+        "uncovered": [
+            {"file": "src/rates.ts", "lines": [1]},
+            {"file": "src/tax.ts", "lines": [3, 4, 5, 7, 9, 10]},
+        ],
+        "notInReport": [],
+    }
+
+
+def test_at_most_20_entries_are_listed(js_repo: Repo, run_cli: RunCli) -> None:
+    publish(js_repo, coverage_settings())
+    ran = {line: line % 2 for line in range(1, 51)}
+    story(js_repo, {"src/tax.ts": numbered(50), **spec({"src/tax.ts": ran})})
+
+    listed = ", ".join(f"src/tax.ts:{line}" for line in range(2, 41, 2))
+    assert coverage(run_cli, js_repo) == (
+        f"FAIL coverage: 25 changed lines not covered: {listed}, and 5 more\n"
+    )
+
+
+def test_exactly_20_entries_are_listed_without_a_rest(js_repo: Repo, run_cli: RunCli) -> None:
+    publish(js_repo, coverage_settings())
+    ran = {line: line % 2 for line in range(1, 41)}
+    story(js_repo, {"src/tax.ts": numbered(40), **spec({"src/tax.ts": ran})})
+
+    assert coverage(run_cli, js_repo).endswith("src/tax.ts:38, src/tax.ts:40\n")
+
+
+def test_lines_the_branch_did_not_add_and_test_files_do_not_count(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {**coverage_settings(), "src/tax.ts": numbered(4)})
+    files = {
+        "src/tax.ts": numbered(4) + numbered(1, first=5),
+        "src/tax.test.ts": numbered(3),
+        "docs/notes.md": "notes\n",
+    }
+    ran = {"src/tax.ts": {1: 0, 2: 0, 3: 0, 4: 0, 5: 1}, "src/tax.test.ts": {1: 0, 2: 0}}
+    story(js_repo, {**files, **spec(ran)})
+
+    assert coverage(run_cli, js_repo) == "PASS coverage: 1 executable changed line, all covered\n"
+
+
+def test_uncommitted_and_untracked_lines_count(js_repo: Repo, run_cli: RunCli) -> None:
+    publish(js_repo, coverage_settings())
+    story(
+        js_repo,
+        {"src/tax.ts": numbered(1), **spec({"src/tax.ts": {1: 1, 2: 0}, "src/new.ts": {1: 0}})},
+    )
+    js_repo.write("src/tax.ts", numbered(2))
+    js_repo.write("src/new.ts", numbered(1))
+
+    assert coverage(run_cli, js_repo) == (
+        "FAIL coverage: 2 changed lines not covered: src/new.ts:1, src/tax.ts:2\n"
+    )
+
+
+def test_a_renamed_file_and_a_file_that_only_lost_lines_have_nothing_to_cover(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {**coverage_settings(), "src/tax.ts": numbered(6), "src/vat.ts": numbered(9)})
+    js_repo.story_branch()
+    js_repo.git("mv", "src/tax.ts", "src/rates.ts")
+    js_repo.write("src/vat.ts", numbered(4))
+    js_repo.commit("Move and shorten")
+
+    result = only(run_cli, js_repo, "coverage")
+
+    assert result.code == 0
+    assert result.out == "SKIP coverage: no added line in a changed source file\n"
+    assert only(run_cli, js_repo, "crap").out == "SKIP crap: no function on a changed line\n"
+
+
+def test_a_changed_line_of_a_renamed_file_is_looked_up_under_the_new_name(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {**coverage_settings(), "src/tax.ts": numbered(6)})
+    js_repo.story_branch()
+    js_repo.git("mv", "src/tax.ts", "src/rates.ts")
+    js_repo.write("src/rates.ts", numbered(7))
+    js_repo.write(SPEC, json.dumps({"src/rates.ts": dict.fromkeys(range(1, 8), 0)}))
+    js_repo.commit("Move and grow")
+
+    assert coverage(run_cli, js_repo) == (
+        "FAIL coverage: 1 changed line not covered: src/rates.ts:7\n"
+    )
+
+
+@pytest.mark.parametrize("shape", ["istanbul", "lcov"])
+def test_a_changed_file_the_report_leaves_out_fails_as_not_in_the_report(
+    js_repo: Repo, run_cli: RunCli, shape: str
+) -> None:
+    publish(js_repo, coverage_settings(shape))
+    files = {f"src/new{number}.ts": numbered(1) for number in range(1, 8)}
+    story(js_repo, {**files, "src/tax.ts": numbered(2), **spec({"src/tax.ts": {1: 1, 2: 0}})})
+
+    result = only(run_cli, js_repo, "coverage", "--json")
+
+    assert result.code == 1
+    assert checks(result)["coverage"]["detail"] == (
+        "1 changed line not covered: src/tax.ts:2; not in the report: src/new1.ts, src/new2.ts, "
+        "src/new3.ts, src/new4.ts, src/new5.ts, and 2 more"
+    )
+    assert checks(result)["coverage"]["notInReport"] == sorted(files)
+
+
+def test_a_file_left_out_of_a_report_that_lists_untested_files_is_not_measured(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {**coverage_settings(), "src/never.ts": numbered(2)})
+    ran = {"src/tax.ts": {1: 1}, "src/never.ts": {1: 0, 2: 0}}
+    story(js_repo, {"src/tax.ts": numbered(1), "scripts/build.mjs": numbered(3), **spec(ran)})
+
+    result = only(run_cli, js_repo, "coverage", "--json")
+
+    assert result.code == 0
+    assert checks(result)["coverage"] == {
+        "name": "coverage",
+        "status": "pass",
+        "detail": (
+            "1 executable changed line, all covered; not measured by the coverage run: "
+            "scripts/build.mjs"
+        ),
+        "uncovered": [],
+        "notInReport": ["scripts/build.mjs"],
+    }
+
+
+def test_a_coverage_py_report_counts_as_listing_untested_files(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(python_repo, coverage_settings("coveragepy", "coverage.json"))
+    ran = {"src/shop/tax.py": {1: 1}}
+    story(
+        python_repo, {"src/shop/tax.py": "TAX = 1\n", "tools/build.py": "BUILD = 1\n", **spec(ran)}
+    )
+
+    assert coverage(run_cli, python_repo) == (
+        "PASS coverage: 1 executable changed line, all covered; not measured by the coverage "
+        "run: tools/build.py\n"
+    )
+
+
+def test_a_change_without_a_line_that_can_run_passes(js_repo: Repo, run_cli: RunCli) -> None:
+    publish(js_repo, {**coverage_settings(), "src/tax.ts": numbered(2)})
+    story(
+        js_repo, {"src/tax.ts": "// The tax.\n" + numbered(2), **spec({"src/tax.ts": {2: 0, 3: 0}})}
+    )
+
+    assert coverage(run_cli, js_repo) == "PASS coverage: 0 executable changed lines, all covered\n"
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        {"commands": {"test": "true"}, "coverageReport": REPORT},
+        {"commands": {"coverage": "true"}},
+        {},
+    ],
+    ids=["no command", "no report path", "neither"],
+)
+def test_coverage_and_crap_are_skipped_without_a_coverage_command_and_a_report_path(
+    js_repo: Repo, run_cli: RunCli, keys: dict[str, object]
+) -> None:
+    publish(js_repo, settings(**keys))
+    story(js_repo, {DISCOUNT: COMPLEX})
+
+    assert coverage(run_cli, js_repo) == f"SKIP coverage: {NOT_CONFIGURED}\n"
+    assert only(run_cli, js_repo, "crap").out == f"SKIP crap: {NOT_CONFIGURED}\n"
+
+
+def test_a_coverage_run_that_writes_no_report_fails_coverage_and_skips_crap(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {**coverage_settings(), **IGNORED})
+    story(js_repo, {DISCOUNT: COMPLEX})
+    js_repo.write(REPORT, json.dumps({}))
+    reason = f"commands.coverage wrote no report to {REPORT}"
+
+    result = run_cli("gate", cwd=js_repo.root)
+
+    shown = check_lines(result)
+    assert result.code == 1
+    assert shown[-5].startswith("FAIL test: exit code 1: ")
+    assert shown[-4] == f"coverage run broke off: no {SPEC}"
+    assert shown[-3:] == [
+        f"FAIL coverage: {reason}",
+        f"SKIP crap: {reason}",
+        "SKIP scenarios: earlier checks failed",
+    ]
+    assert not (js_repo.root / REPORT).exists()
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        ("coverage: 80%", "neither JSON nor an LCOV tracefile"),
+        ('{"total": 80}', "JSON that is neither an Istanbul nor a coverage.py report"),
+    ],
+)
+def test_a_report_that_cannot_be_read_fails_coverage(
+    js_repo: Repo, run_cli: RunCli, text: str, problem: str
+) -> None:
+    line = f"mkdir -p coverage && echo {shlex.quote(text)} > {REPORT}"
+    publish(js_repo, settings(commands={"coverage": line}, coverageReport=REPORT))
+    story(js_repo, {DISCOUNT: COMPLEX})
+
+    reason = f"{REPORT} cannot be read as a coverage report: {problem}"
+    assert coverage(run_cli, js_repo) == f"FAIL coverage: {reason}\n"
+    assert only(run_cli, js_repo, "crap").out == f"SKIP crap: {reason}\n"
+
+
+def test_a_coverage_command_that_has_no_file_to_run_on_fails_coverage(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    line = f"{COVERAGE} istanbul {REPORT} {SPEC} {{tests}}"
+    publish(js_repo, settings(commands={"coverage": line}, coverageReport=REPORT))
+    story(js_repo, {DISCOUNT: COMPLEX})
+
+    reason = "commands.coverage did not run: no changed test file"
+    assert only(run_cli, js_repo, "test").out == "SKIP test: no changed test file\n"
+    assert coverage(run_cli, js_repo) == f"FAIL coverage: {reason}\n"
+    assert only(run_cli, js_repo, "crap").out == f"SKIP crap: {reason}\n"
+
+
+def counted(log: Path) -> str:
+    return f"echo ran >> {shlex.quote(str(log))}; {COVERAGE} istanbul {REPORT} {SPEC}"
+
+
+def test_the_coverage_command_runs_once_for_the_three_checks_of_a_gate_run(
+    js_repo: Repo, run_cli: RunCli, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    log = tmp_path_factory.mktemp("log") / "runs"
+    keys = settings(commands={"coverage": counted(log)}, coverageReport=REPORT)
+    publish(js_repo, {**keys, **IGNORED})
+    story(js_repo, {DISCOUNT: SIMPLE, **spec({DISCOUNT: dict.fromkeys(range(1, 18), 1)})})
+
+    result = run_cli("gate", cwd=js_repo.root)
+
+    assert result.code == 1
+    assert check_lines(result)[-4:] == [
+        f"PASS test: {counted(log)}",
+        "PASS coverage: 17 executable changed lines, all covered",
+        "FAIL crap: 1 changed function above CRAP 6: src/discount.ts: applyDiscount (line 1): "
+        "complexity 7, coverage 100%, CRAP 7.0",
+        "SKIP scenarios: earlier checks failed",
+    ]
+    assert lines(log) == ["ran"]
+
+
+@pytest.mark.parametrize("check", ["test", "coverage", "crap"])
+def test_each_of_the_three_checks_runs_the_coverage_command_itself_when_run_alone(
+    js_repo: Repo, run_cli: RunCli, tmp_path_factory: pytest.TempPathFactory, check: str
+) -> None:
+    log = tmp_path_factory.mktemp("log") / "runs"
+    publish(js_repo, settings(commands={"coverage": counted(log)}, coverageReport=REPORT))
+    story(js_repo, {DISCOUNT: SIMPLE, **spec({DISCOUNT: dict.fromkeys(range(1, 18), 1)})})
+
+    result = only(run_cli, js_repo, check)
+
+    assert (
+        result.out.split(":")[0]
+        == {
+            "test": "PASS test",
+            "coverage": "PASS coverage",
+            "crap": "FAIL crap",
+        }[check]
+    )
+    assert lines(log) == ["ran"]
+    assert not (js_repo.root / ".gauntlet/cache").exists()
+
+
+def test_checks_that_need_no_report_do_not_run_the_coverage_command(
+    js_repo: Repo, run_cli: RunCli, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    log = tmp_path_factory.mktemp("log") / "runs"
+    publish(js_repo, settings(commands={"coverage": counted(log)}, coverageReport=REPORT))
+    story(js_repo, {"README.md": "# Shop\n\nReworded.\n"})
+
+    assert coverage(run_cli, js_repo) == "SKIP coverage: no added line in a changed source file\n"
+    assert only(run_cli, js_repo, "crap").out == "SKIP crap: no function on a changed line\n"
+    assert lines(log) == []
+
+
+def test_a_failed_quality_check_skips_the_scenarios(js_repo: Repo, run_cli: RunCli) -> None:
+    publish(js_repo, {**coverage_settings(), **IGNORED})
+    story(js_repo, {"src/tax.ts": numbered(1), **spec({"src/tax.ts": {1: 0}})})
+    scenario = "  Scenario: S1 — adds the tax\n    Then the total holds the tax\n"
+    write_plan(js_repo, plan_text(scenario, ["src/tax.test.ts"], ["src/tax.ts", SPEC]))
+
+    result = run_cli("gate", cwd=js_repo.root)
+
+    assert check_lines(result)[-3:] == [
+        "FAIL coverage: 1 changed line not covered: src/tax.ts:1",
+        "SKIP crap: no function on a changed line",
+        "SKIP scenarios: earlier checks failed",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("complexity", "coverage", "score"),
+    [(8, 0.0, 72.0), (8, 0.5, 16.0), (8, 1.0, 8.0), (1, 0.0, 2.0), (2, 0.0, 6.0), (3, 0.0, 12.0)],
+)
+def test_crap_is_complexity_squared_times_the_uncovered_share_cubed_plus_complexity(
+    complexity: int, coverage: float, score: float
+) -> None:
+    assert coverage_checks.crap(complexity, coverage) == score
+
+
+def test_the_crap_score_falls_as_coverage_rises() -> None:
+    scores = [coverage_checks.crap(5, share / 10) for share in range(11)]
+
+    assert scores == sorted(scores, reverse=True)
+    assert scores[0] == 30
+    assert scores[-1] == 5
+    assert coverage_checks.crap(4, 0.75) == 4.25
+
+
+def test_the_coverage_of_a_function_is_the_share_of_its_executable_lines_that_ran() -> None:
+    functions = {
+        "src/a.ts": [
+            Function("half", 2, 5, 4),
+            Function("none", 7, 9, 3),
+            Function("all", 10, 10, 2),
+        ],
+        "src/b.ts": [Function("absent", 1, 3, 2), Function("big", 4, 9, 9)],
+    }
+    lines_ = {1: 0, 2: 1, 3: 0, 4: 0, 5: 7, 6: 0, 10: 2, 11: 0}
+    report = Coverage("Istanbul", {"src/a.ts": lines_}, False)
+
+    assert coverage_checks.crap_scores(report, functions) == [
+        Score("src/b.ts", "big", 4, 9, 0.0, 90.0),
+        Score("src/a.ts", "none", 7, 3, 0.0, 12.0),
+        Score("src/a.ts", "half", 2, 4, 0.5, 6.0),
+        Score("src/b.ts", "absent", 1, 2, 0.0, 6.0),
+        Score("src/a.ts", "all", 10, 2, 1.0, 2.0),
+    ]
+
+
+def test_the_rows_hold_the_changed_lines_the_report_knows_and_the_ones_that_did_not_run() -> None:
+    report = Coverage("LCOV", {"b.ts": {1: 0, 2: 1, 3: 0, 5: 0, 6: 2, 9: 0}, "a.ts": {4: 0}}, False)
+    ranges = {"b.ts": [(2, 3), (5, 5), (8, 8)], "c.ts": [(1, 9)], "a.ts": [(1, 3), (5, 9)]}
+
+    assert coverage_checks.score_changed(report, ranges) == [
+        Row("a.ts", 0, ()),
+        Row("b.ts", 3, (3, 5)),
+        Row("c.ts", 0, (), missing=True),
+    ]
+
+
+def crap(run_cli: RunCli, repo: Repo) -> Result:
+    return only(run_cli, repo, "crap")
+
+
+def test_a_function_over_the_limit_on_the_base_commit_that_did_not_grow_passes(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {**coverage_settings(), DISCOUNT: SIMPLE})
+    reworded = SIMPLE.replace("total - 5", "total - 10")
+    story(js_repo, {DISCOUNT: reworded, **spec({DISCOUNT: HALF_COVERED})})
+
+    result = only(run_cli, js_repo, "crap", "--json")
+
+    shown = "src/discount.ts: applyDiscount (line 1): complexity 7, coverage 50%, CRAP 13.1"
+    assert result.code == 0
+    assert checks(result)["crap"] == {
+        "name": "crap",
+        "status": "pass",
+        "detail": (
+            f"1 changed function, none above CRAP 6; already over the limit and not grown: {shown}"
+        ),
+        "functions": [],
+        "alreadyOver": [
+            {
+                "file": "src/discount.ts",
+                "name": "applyDiscount",
+                "line": 1,
+                "complexity": 7,
+                "coverage": 50,
+                "crap": 13.1,
+            }
+        ],
+    }
+
+
+def test_a_function_over_the_limit_on_the_base_commit_that_grew_fails(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {**coverage_settings(), DISCOUNT: SIMPLE})
+    story(js_repo, {DISCOUNT: COMPLEX, **spec({DISCOUNT: dict.fromkeys(range(1, 18), 1)})})
+
+    result = crap(run_cli, js_repo)
+
+    assert result.code == 1
+    assert result.out == (
+        "FAIL crap: 1 changed function above CRAP 6: src/discount.ts: applyDiscount (line 1): "
+        "complexity 8, coverage 100%, CRAP 8.0\n"
+    )
+
+
+def test_a_function_that_got_simpler_but_stays_over_the_limit_passes(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {**coverage_settings(), DISCOUNT: COMPLEX})
+    story(js_repo, {DISCOUNT: SIMPLE, **spec({DISCOUNT: {}})})
+
+    assert crap(run_cli, js_repo).out == (
+        "PASS crap: 1 changed function, none above CRAP 6; already over the limit and not grown: "
+        "src/discount.ts: applyDiscount (line 1): complexity 7, coverage 0%, CRAP 56.0\n"
+    )
+
+
+def test_a_function_at_the_limit_on_the_base_commit_is_not_excused(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    six = SIMPLE.replace(" && member", "")
+    publish(js_repo, {**coverage_settings(), DISCOUNT: six})
+    story(js_repo, {DISCOUNT: six.replace("total - 5", "total - 10"), **spec({DISCOUNT: {}})})
+
+    assert complexity(six) == 6
+    assert crap(run_cli, js_repo).out == (
+        "FAIL crap: 1 changed function above CRAP 6: src/discount.ts: applyDiscount (line 1): "
+        "complexity 6, coverage 0%, CRAP 42.0\n"
+    )
+
+
+def test_a_new_function_and_a_renamed_one_have_no_base_complexity_of_their_own(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {**coverage_settings(), DISCOUNT: SIMPLE})
+    renamed = SIMPLE.replace("applyDiscount", "discounted")
+    story(js_repo, {DISCOUNT: renamed, "src/new.ts": SIMPLE, **spec({})})
+
+    result = crap(run_cli, js_repo)
+
+    assert result.code == 1
+    assert result.out == (
+        "FAIL crap: 2 changed functions above CRAP 6: "
+        "src/discount.ts: discounted (line 1): complexity 7, coverage 0%, CRAP 56.0; "
+        "src/new.ts: applyDiscount (line 1): complexity 7, coverage 0%, CRAP 56.0\n"
+    )
+
+
+def test_the_base_complexity_of_a_renamed_file_is_read_under_its_old_name(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {**coverage_settings(), DISCOUNT: SIMPLE})
+    js_repo.story_branch()
+    js_repo.git("mv", DISCOUNT, "src/codes.ts")
+    js_repo.write("src/codes.ts", SIMPLE.replace("total - 5", "total - 10"))
+    js_repo.write(SPEC, "{}")
+    js_repo.commit("Move the discount")
+
+    result = crap(run_cli, js_repo)
+
+    assert result.code == 0
+    assert "already over the limit and not grown: src/codes.ts: applyDiscount" in result.out
+
+
+def test_of_several_functions_with_one_name_the_simplest_of_the_base_commit_counts(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    small = "export const pick = (code: string) => (code ? 1 : 0);\n"
+    twice = SIMPLE.replace("applyDiscount", "pick")
+    publish(
+        js_repo, {**coverage_settings(), DISCOUNT: small.replace("export const", "const") + twice}
+    )
+    story(
+        js_repo,
+        {
+            DISCOUNT: small.replace("export const", "const") + twice.replace("- 5", "- 10"),
+            **spec({}),
+        },
+    )
+
+    assert crap(run_cli, js_repo).out.startswith("FAIL crap: 1 changed function above CRAP 6: ")
+
+
+def test_only_the_functions_a_changed_line_touches_are_scored(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    helpers = (
+        "export const double = (value: number) => value * 2;\n"
+        "export function pick(code: string): number {\n"
+        "  const inner = (text: string) => (text ? text.length : 0);\n"
+        "  return inner(code);\n"
+        "}\n"
+    )
+    publish(js_repo, {**coverage_settings(), DISCOUNT: SIMPLE + helpers})
+    changed = helpers.replace("text.length : 0", "text.length : 1")
+    story(js_repo, {DISCOUNT: SIMPLE + changed, **spec({DISCOUNT: {20: 1, 21: 1, 22: 1}})})
+
+    result = crap(run_cli, js_repo)
+
+    assert result.code == 0
+    assert result.out == "PASS crap: 2 changed functions, none above CRAP 6\n"
+
+
+def test_the_limit_comes_from_crap_max(js_repo: Repo, run_cli: RunCli) -> None:
+    publish(js_repo, coverage_settings(crapMax=16))
+    story(js_repo, {DISCOUNT: COMPLEX, **spec({DISCOUNT: HALF_COVERED})})
+
+    passed = crap(run_cli, js_repo)
+    js_repo.write(
+        ".gauntlet.json",
+        json.dumps({**json.loads(coverage_settings()[".gauntlet.json"]), "crapMax": 15}),
+    )
+    failed = crap(run_cli, js_repo)
+
+    assert passed.out == "PASS crap: 1 changed function, none above CRAP 16\n"
+    assert failed.out.startswith("FAIL crap: 1 changed function above CRAP 15: ")
+
+
+def test_a_function_whose_score_is_the_limit_passes(js_repo: Repo, run_cli: RunCli) -> None:
+    two = "export const pick = (code: string) => (code ? 1 : 0);\n"
+    three = "export const more = (code: string, on: boolean) => (code && on ? 1 : 0);\n"
+    publish(js_repo, coverage_settings())
+    story(js_repo, {"src/two.ts": two, **spec({})})
+
+    passed = crap(run_cli, js_repo)
+    js_repo.write("src/three.ts", three)
+    failed = crap(run_cli, js_repo)
+
+    assert passed.out == "PASS crap: 1 changed function, none above CRAP 6\n"
+    assert failed.out == (
+        "FAIL crap: 1 changed function above CRAP 6: src/three.ts: more (line 1): "
+        "complexity 3, coverage 0%, CRAP 12.0\n"
+    )
+
+
+def test_a_python_function_is_scored_from_a_coverage_py_report(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    source = (
+        "def discount(total: float, code: str) -> float:\n"
+        '    if code == "TEN":\n'
+        "        return total * 0.9\n"
+        '    if code == "HALF" or total > 100:\n'
+        "        return total * 0.5\n"
+        "    return total\n"
+    )
+    publish(python_repo, coverage_settings("coveragepy", "coverage.json"))
+    ran = {"src/shop/discount.py": {1: 1, 2: 1, 3: 0, 4: 0, 5: 0, 6: 0}}
+    story(python_repo, {"src/shop/discount.py": source, **spec(ran)})
+
+    assert crap(run_cli, python_repo).out == (
+        "FAIL crap: 1 changed function above CRAP 6: src/shop/discount.py: discount (line 1): "
+        "complexity 4, coverage 33%, CRAP 8.7\n"
+    )
+
+
+def test_a_changed_source_file_that_does_not_parse_fails_crap(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, coverage_settings())
+    story(
+        js_repo, {"src/tax.ts": "export const = ;\n", "src/styles.vue": "<template>\n", **spec({})}
+    )
+
+    result = crap(run_cli, js_repo)
+
+    assert result.code == 1
+    assert result.out == "FAIL crap: src/tax.ts does not parse: syntax error on line 1\n"
+
+
+REAL = (
+    f"PYTHONPATH=src {PYTHON} -m pytest -q -p no:cacheprovider --cov=src "
+    "--cov-report=json:coverage.json --junitxml={out} tests"
+)
+REAL_DISCOUNT = (
+    "def discount(total: float, code: str) -> float:\n"
+    '    if code == "TEN":\n'
+    "        return total * 0.9\n"
+    '    if code == "HALF" or total > 100:\n'
+    "        return total * 0.5\n"
+    "    if total < 0:\n"
+    "        return 0.0\n"
+    "    return total\n"
+)
+REAL_TEST = (
+    "from shop.discount import discount\n\n\n"
+    "def test_ten_takes_a_tenth_off() -> None:\n"
+    '    assert discount(10, "TEN") == 9\n'
+)
+REAL_TEST_MORE = (
+    "\n\ndef test_half_and_none() -> None:\n"
+    '    assert discount(10, "HALF") == 5\n'
+    '    assert discount(10, "") == 10\n'
+    '    assert discount(-1, "") == 0\n'
+)
+
+
+def test_real_pytest_and_coverage_py_feed_the_three_checks(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    ignored = {".gitignore": ".venv/\n__pycache__/\n.coverage\ncoverage.json\n"}
+    keys = settings(commands={"coverage": REAL}, coverageReport="coverage.json")
+    publish(python_repo, {**keys, **ignored})
+    files = {"src/shop/discount.py": REAL_DISCOUNT, "tests/test_discount.py": REAL_TEST}
+    story(python_repo, files)
+
+    uncovered = checks(run_cli("gate", "--json", cwd=python_repo.root))
+    python_repo.write("tests/test_discount.py", REAL_TEST + REAL_TEST_MORE)
+    python_repo.commit("Test every branch")
+    covered = run_cli("gate", "--json", cwd=python_repo.root)
+
+    assert uncovered["test"]["status"] == "pass"
+    assert uncovered["coverage"] == {
+        "name": "coverage",
+        "status": "fail",
+        "detail": "5 changed lines not covered: src/shop/discount.py:4-8",
+        "uncovered": [{"file": "src/shop/discount.py", "lines": [4, 5, 6, 7, 8]}],
+        "notInReport": [],
+    }
+    assert uncovered["crap"]["detail"] == (
+        "1 changed function above CRAP 6: src/shop/discount.py: discount (line 1): "
+        "complexity 5, coverage 38%, CRAP 11.1"
+    )
+    assert covered.code == 0
+    assert checks(covered)["test"]["status"] == "pass"
+    assert checks(covered)["coverage"]["detail"] == "8 executable changed lines, all covered"
+    assert checks(covered)["crap"]["detail"] == "1 changed function, none above CRAP 6"
+    assert python_repo.git("status", "--porcelain") == ""
+
+
+def test_a_changed_file_without_a_grammar_has_no_function_to_score(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, coverage_settings(sourceExts=[".ts", ".vue"]))
+    story(js_repo, {"src/Cart.vue": "<template>\n</template>\n", **spec({"src/Cart.vue": {1: 1}})})
+
+    assert coverage(run_cli, js_repo) == "PASS coverage: 1 executable changed line, all covered\n"
+    assert crap(run_cli, js_repo).out == "SKIP crap: no function on a changed line\n"
+
+
+def test_no_report_is_read_and_no_command_runs_without_the_coverage_settings(
+    js_repo: Repo,
+) -> None:
+    def never() -> str:
+        raise AssertionError("the coverage command must not run")
+
+    for keys in ({"commands": {"coverage": "true"}}, {"coverageReport": REPORT}):
+        js_repo.write(".gauntlet.json", json.dumps(keys))
+        context = gate_checks.context(js_repo.root, config.load(js_repo.root), "HEAD", Path("/"))
+
+        assert coverage_checks.read_report(context, never) == NoReport(NOT_CONFIGURED)
+
+
+def test_a_file_that_did_not_parse_on_the_base_commit_excuses_no_function(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {**coverage_settings(), DISCOUNT: SIMPLE + "export const = ;\n"})
+    story(js_repo, {DISCOUNT: SIMPLE.replace("total - 5", "total - 10"), **spec({})})
+
+    assert crap(run_cli, js_repo).out.startswith(
+        "FAIL crap: 1 changed function above CRAP 6: src/discount.ts: applyDiscount (line 1)"
+    )

@@ -15,13 +15,18 @@ def test_a_missing_file_gives_every_default(repo: Repo) -> None:
         max_diff_lines=400,
         dep_dirs=("node_modules", ".venv"),
         link_paths=(),
-        commands=config.Commands(lint=None, types=None, test=None, scenario_test=None),
+        commands=config.Commands(
+            lint=None, types=None, test=None, scenario_test=None, coverage=None, audit=None
+        ),
         source_exts=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"),
         test_globs=("**/*.spec.*", "**/*.test.*", "**/test_*.py", "**/*_test.py"),
         linters={},
         protected_local_globs=(".env*",),
         risk_globs=(),
         low_risk_globs=("**/*.md", "docs/**"),
+        coverage_report=None,
+        env_keep=(),
+        layers=(),
         extra={},
     )
 
@@ -161,6 +166,20 @@ def test_unknown_keys_are_kept(repo: Repo) -> None:
         ("commands.types", '{"commands": {"types": null}}'),
         ("commands.test", '{"commands": {"test": "  "}}'),
         ("commands.scenarioTest", '{"commands": {"scenarioTest": ["npx", "jest"]}}'),
+        ("commands.coverage", '{"commands": {"coverage": ""}}'),
+        ("commands.audit", '{"commands": {"audit": true}}'),
+        ("coverageReport", "5"),
+        ("coverageReport", '""'),
+        ("coverageReport", '["coverage.json"]'),
+        ("coverageReport", '"../coverage.json"'),
+        ("coverageReport", '"/tmp/coverage.json"'),
+        ("coverageReport", '".git/coverage.json"'),
+        ("envKeep", '"NPM_TOKEN"'),
+        ("envKeep", '[""]'),
+        ("envKeep", "[1]"),
+        ("envKeep", "{}"),
+        ("layers", "{}"),
+        ("layers", '"src/ui/**"'),
         ("linters", '"ruff"'),
         ("linters", '["ruff"]'),
         ("linters", "true"),
@@ -281,3 +300,93 @@ def test_a_linked_worktree_reads_its_own_config_file(repo: Repo) -> None:
 
     assert config.load(linked).crap_max == 9
     assert config.load(repo.root).crap_max == 6
+
+
+def test_the_file_sets_the_coverage_and_audit_commands_and_what_goes_with_them(repo: Repo) -> None:
+    repo.write(
+        ".gauntlet.json",
+        '{"commands": {"coverage": "npx jest --coverage", "audit": "npm audit --json"},'
+        ' "coverageReport": "./coverage/coverage-final.json", "envKeep": ["NPM_TOKEN", "CI"]}',
+    )
+
+    loaded = config.load(repo.root)
+
+    assert loaded.commands == config.Commands(
+        coverage="npx jest --coverage", audit="npm audit --json"
+    )
+    assert loaded.coverage_report == "coverage/coverage-final.json"
+    assert loaded.env_keep == ("NPM_TOKEN", "CI")
+    assert loaded.extra == {}
+
+
+def test_the_file_sets_the_layers_in_the_order_they_are_written(repo: Repo) -> None:
+    repo.write(
+        ".gauntlet.json",
+        '{"layers": ['
+        '{"from": ["src/ui/**", "src/pages/**"], "notTo": ["src/db/**"], "why": "Ask the API."},'
+        '{"why": "No test in product code.", "notTo": ["**/*.test.ts"], "from": ["src/**"]}]}',
+    )
+
+    assert config.load(repo.root).layers == (
+        config.Layer(("src/ui/**", "src/pages/**"), ("src/db/**",), "Ask the API."),
+        config.Layer(("src/**",), ("**/*.test.ts",), "No test in product code."),
+    )
+    assert config.load(repo.root).extra == {}
+
+
+@pytest.mark.parametrize(
+    ("key", "rule"),
+    [
+        ("layers[0]", '"src/ui/**"'),
+        ("layers[0]", '{"from": ["src/ui/**"], "notTo": ["src/db/**"]}'),
+        ("layers[0]", '{"from": ["a/**"], "notTo": ["b/**"], "why": "x", "except": ["c"]}'),
+        ("layers[0]", '{"from": ["a/**"], "notto": ["b/**"], "why": "x"}'),
+        ("layers[0]", '{"from": [], "notTo": ["b/**"], "why": "x"}'),
+        ("layers[0]", '{"from": ["a/**"], "notTo": [], "why": "x"}'),
+        ("layers[0].why", '{"from": ["a/**"], "notTo": ["b/**"], "why": " "}'),
+        ("layers[0].why", '{"from": ["a/**"], "notTo": ["b/**"], "why": ["x"]}'),
+        ("layers[0].from", '{"from": "a/**", "notTo": ["b/**"], "why": "x"}'),
+        ("layers[0].from", '{"from": [""], "notTo": ["b/**"], "why": "x"}'),
+        ("layers[0].notTo", '{"from": ["a/**"], "notTo": [7], "why": "x"}'),
+    ],
+)
+def test_a_wrong_layer_fails_and_names_its_place(repo: Repo, key: str, rule: str) -> None:
+    repo.write(".gauntlet.json", f'{{"layers": [{rule}]}}')
+
+    with pytest.raises(UsageError, match=f"'{key}' must be".replace("[", r"\[")):
+        config.load(repo.root)
+
+
+def test_a_wrong_layer_is_named_by_its_position(repo: Repo) -> None:
+    good = '{"from": ["a/**"], "notTo": ["b/**"], "why": "x"}'
+    repo.write(".gauntlet.json", f'{{"layers": [{good}, {good}, 5]}}')
+
+    with pytest.raises(UsageError, match=r"'layers\[2\]' must be an object with from, notTo, why"):
+        config.load(repo.root)
+
+
+def test_an_unknown_command_is_refused_with_the_commands_the_gate_runs(repo: Repo) -> None:
+    repo.write(".gauntlet.json", '{"commands": {"mutation": "npx stryker run"}}')
+
+    with pytest.raises(UsageError) as raised:
+        config.load(repo.root)
+
+    assert str(raised.value).endswith("it runs lint, types, test, scenarioTest, coverage, audit")
+
+
+def test_a_wrong_env_keep_or_report_path_is_refused_with_what_it_must_be(repo: Repo) -> None:
+    repo.write(".gauntlet.json", '{"envKeep": "NPM_TOKEN"}')
+    with pytest.raises(UsageError) as names:
+        config.load(repo.root)
+    repo.write(".gauntlet.json", '{"coverageReport": "../coverage.json"}')
+    with pytest.raises(UsageError) as path:
+        config.load(repo.root)
+
+    assert str(names.value) == (
+        ".gauntlet.json: 'envKeep' must be a list of environment variable names like "
+        '"NPM_TOKEN", not "NPM_TOKEN"'
+    )
+    assert str(path.value) == (
+        ".gauntlet.json: 'coverageReport' must be the path of a file inside the checkout, not "
+        '"../coverage.json"'
+    )

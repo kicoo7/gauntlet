@@ -128,6 +128,7 @@ def config_hash(settings: Config) -> str:
         "testGlobs": settings.test_globs,
         "depDirs": settings.dep_dirs,
         "linkPaths": settings.link_paths,
+        "envKeep": settings.env_keep,
         "version": gauntlet.__version__,
     }
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
@@ -182,9 +183,8 @@ def _type_errors(root: Path, tree: Path, settings: Config, base_sha: str, line: 
     with tempfile.TemporaryDirectory(prefix="gauntlet-baseline-") as scratch:
         context = Context(tree, settings, base_sha, (), (), (), Path(scratch).resolve())
         try:
-            ran = gate_checks.run_shell(
-                gate_checks.expand(line, context, context.scratch / "types.json"), tree
-            )
+            expanded = gate_checks.expand(line, context, context.scratch / "types.json")
+            ran = gate_checks.run_shell(expanded, tree, settings.env_keep)
         except UsageError as error:
             return BaseTypes(unmeasured=str(error))
     found = type_reports.diagnostics(ran.output, tree, root)

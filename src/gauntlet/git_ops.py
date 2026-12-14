@@ -178,6 +178,12 @@ def _untracked(root: Path) -> list[str]:
     return [name for name in out.split("\0") if name and not name.endswith("/")]
 
 
+def present_files(root: Path) -> list[str]:
+    """The files of the checkout that git tracks, and the untracked ones it does not ignore."""
+    out = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", cwd=root)
+    return list(dict.fromkeys(name for name in out.split("\0") if name))
+
+
 @contextmanager
 def _index_with(root: Path, untracked: Sequence[str]) -> Generator[dict[str, str]]:
     # `git diff` reads only files the index knows. The untracked ones go into a throwaway copy of
