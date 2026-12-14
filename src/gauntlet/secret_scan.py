@@ -9,9 +9,11 @@ from typing import NamedTuple
 REDACTED = "[redacted]"
 PRIVATE_KEY = "private-key"
 SHOWN_CHARS = 160
+APPROVABLE_KINDS = frozenset({"assigned-secret", "url-credentials"})
 
 _NAMED = (
-    r"(?i)(?:passw(?:or)?d|pwd|secret(?:[_-]?key)?|private[_-]?key|api[_-]?key|token|credentials?)"
+    r"(?i)(?:(?<![a-z])pass(?:w(?:or)?d)?|pwd|secret(?:[_-]?key)?"
+    r"|access[_-]?key(?:[_-]?id)?|private[_-]?key|api[_-]?key|token|credentials?)"
 )
 
 # A pattern with a group finds a place where a secret may stand: the group is the value, and it

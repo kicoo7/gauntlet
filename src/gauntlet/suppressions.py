@@ -90,6 +90,10 @@ MARKERS: tuple[tuple[str, _Find], ...] = (
     ("biome-ignore", _pattern(r"biome-ignore(?:-all|-start)?(?![\w-])")),
     ("# type: ignore", _pattern(r"#\s*type:\s*ignore\b")),
     ("# pyright: ignore", _pattern(r"#\s*pyright:\s*ignore\b")),
+    (
+        "# pyright: mode",
+        _pattern(r"(?i)#\s*pyright:\s*(?:basic|off|report\w+\s*=\s*(?:false|none))\b"),
+    ),
     ("# noqa", _pattern(r"(?i)#\s*noqa\b")),
     ("# ruff: noqa", _pattern(r"(?i)#\s*ruff\s*:\s*noqa\b")),
     ("# flake8: noqa", _pattern(r"(?i)#\s*flake8\s*[:=]\s*noqa\b")),
@@ -117,10 +121,20 @@ BROAD_MARKERS: tuple[tuple[str, str, _Find], ...] = (
     ("eslint-disable", "file-wide eslint-disable", _pattern(r"eslint-disable(?![\w-])")),
     (
         "eslint-disable",
+        "blanket file-wide eslint-disable",
+        _pattern(r"eslint-disable" + _LINE_END),
+    ),
+    (
+        "eslint-disable",
         "blanket eslint-disable",
         _pattern(r"eslint-disable(?:-next-line|-line)" + _LINE_END),
     ),
     ("oxlint-disable", "file-wide oxlint-disable", _pattern(r"oxlint-disable(?![\w-])")),
+    (
+        "oxlint-disable",
+        "blanket file-wide oxlint-disable",
+        _pattern(r"oxlint-disable" + _LINE_END),
+    ),
     (
         "oxlint-disable",
         "blanket oxlint-disable",
@@ -146,6 +160,24 @@ BROAD_MARKERS: tuple[tuple[str, str, _Find], ...] = (
     ),
     ("c8 ignore", "c8 ignore start", _pattern(r"\bc8\s+ignore\s+start\b")),
     ("v8 ignore", "v8 ignore start", _pattern(r"\bv8\s+ignore\s+start\b")),
+)
+
+_SCOPED_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "eslint-disable",
+        re.compile(r"eslint-disable(?:-next-line|-line)?[ \t]+([^\r\n*]+?)(?=[ \t]*(?:--|\*/|$))"),
+    ),
+    (
+        "oxlint-disable",
+        re.compile(r"oxlint-disable(?:-next-line|-line)?[ \t]+([^\r\n*]+?)(?=[ \t]*(?:--|\*/|$))"),
+    ),
+    ("# noqa", re.compile(r"(?i)#\s*(?:ruff\s*:\s*)?noqa\s*:\s*([A-Z0-9,\s]+)")),
+    ("# type: ignore", re.compile(r"#\s*type:\s*ignore\s*\[([^\]]+)\]")),
+    ("# pyright: ignore", re.compile(r"#\s*pyright:\s*ignore\s*\[([^\]]+)\]")),
+    (
+        "# pylint: disable",
+        re.compile(r"#[^\n]*?\bpylint\s*:[^\n#]*?\bdisable(?:-next|-all)?\s*=\s*([A-Za-z0-9_,-]+)"),
+    ),
 )
 
 
@@ -216,4 +248,22 @@ def broad_markers_in(
     for family, name, find in BROAD_MARKERS:
         if family not in skip_families and (lines := _lines(find, comments)):
             found[name] = lines
+    return found
+
+
+def scoped_rules_in(
+    text: str, path: str | None = None, skip_families: frozenset[str] = frozenset()
+) -> dict[str, list[int]]:
+    """{`<family> <rule>`: lines where that rule is suppressed} for rule-scoped suppression
+    comments, so widening `# noqa: T201` to `# noqa: T201, F401` is caught."""
+    comments, _ = (text, text) if path is None else _views(path, text)
+    found: dict[str, list[int]] = {}
+    for family, pattern in _SCOPED_RULES:
+        if family in skip_families:
+            continue
+        for match in pattern.finditer(comments):
+            line = comments.count("\n", 0, match.start()) + 1
+            for rule in re.split(r"[\s,]+", match[1].strip()):
+                if rule:
+                    found.setdefault(f"{family} ({rule})", []).append(line)
     return found

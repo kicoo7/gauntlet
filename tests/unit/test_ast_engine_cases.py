@@ -603,7 +603,7 @@ def test_a_skipping_decorator_marks_a_python_test(decorator: str) -> None:
     "decorator",
     [
         "@pytest.mark.slow",
-        '@pytest.mark.parametrize("skip", [pytest.param(1, marks=pytest.mark.skip)])',
+        '@pytest.mark.parametrize("skip", [1, 2])',
         '@pytest.mark.usefixtures("xfail")',
         "@patch.object(cart, skip)",
         "@skipper",

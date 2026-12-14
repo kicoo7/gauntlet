@@ -47,6 +47,7 @@ _DIFF = ("--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-tex
 # diff.mnemonicPrefix say.
 _PATCH = (
     "-U0",
+    "--text",
     "--src-prefix=a/",
     "--dst-prefix=b/",
     "--output-indicator-new=>",

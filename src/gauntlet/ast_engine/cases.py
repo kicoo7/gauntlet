@@ -29,8 +29,15 @@ _ESCAPED = {"n": "\n", "t": "\t", "r": "\r"}
 
 _PYTHON_SKIPS = frozenset({"skip", "skipif", "xfail", "skipIf", "skipUnless", "expectedFailure"})
 _PYTHON_FIXTURES = frozenset({"fixture"})
-_PYTEST_SKIP_CALL_NAMES = frozenset({"skip", "xfail"})
-_PYTHON_SKIP_CALLS = frozenset({"pytest.skip", "pytest.xfail", "self.skipTest"})
+_PYTEST_SKIP_CALL_NAMES = frozenset({"skip", "xfail", "importorskip"})
+_PYTHON_SKIP_CALLS = frozenset(
+    {"pytest.skip", "pytest.xfail", "pytest.importorskip", "self.skipTest"}
+)
+_JS_BODY_SKIP_METHODS = frozenset({"skip", "fixme"})
+_JS_OPT_SKIPS = frozenset({"skip", "todo", "fails"})
+_JS_FUNC_NODES = frozenset(
+    {"arrow_function", "function_expression", "function_declaration", "method_definition"}
+)
 _PYTHON_SEPARATOR = "::"
 _SCRIPT_SEPARATOR = " > "
 
@@ -158,6 +165,23 @@ def _defines(callee: Node, chain: tuple[str, ...]) -> bool:
     return _known_chain(chain) and (callee.type == "call_expression" or chain[-1] not in _TABLES)
 
 
+def _script_options(parsed: Parsed, args: list[Node]) -> tuple[bool, bool]:
+    """(focus, skipped) from a Vitest-style options object in `test(name, { skip: true }, fn)`."""
+    if len(args) < 2 or args[1].type != "object":
+        return False, False
+    focus, skipped = False, False
+    for child in args[1].named_children:
+        if child.type != "pair":
+            continue
+        key = parsed.text(field(child, "key")).strip("'\"")
+        value = parsed.text(field(child, "value")).strip()
+        if value in ("false", "0", "''", '""', "null", "undefined"):
+            continue
+        focus |= key == "only"
+        skipped |= key in _JS_OPT_SKIPS
+    return focus, skipped
+
+
 def _script_call(parsed: Parsed, node: Node, aliases: _Aliases) -> _Call | None:
     if node.type != "call_expression":
         return None
@@ -166,12 +190,38 @@ def _script_call(parsed: Parsed, node: Node, aliases: _Aliases) -> _Call | None:
     args = [child for child in arguments.named_children if not child.is_extra]
     if arguments.type != "arguments" or not args or not _defines(callee, chain):
         return None
+    opt_focus, opt_skipped = _script_options(parsed, args)
     return _Call(
         suite=not _SUITES.isdisjoint(chain),
         title=_title(parsed, args[0]),
-        focus=not _FOCUSED.isdisjoint(chain),
-        skipped=not _SKIPPED.isdisjoint(chain),
+        focus=opt_focus or not _FOCUSED.isdisjoint(chain),
+        skipped=opt_skipped or not _SKIPPED.isdisjoint(chain),
     )
+
+
+def _script_callback(node: Node) -> Node | None:
+    args = [child for child in field(node, "arguments").named_children if not child.is_extra]
+    for arg in reversed(args):
+        if arg.type in _JS_FUNC_NODES:
+            return arg.child_by_field_name("body")
+    return None
+
+
+def _script_body_skips(parsed: Parsed, node: Node) -> bool:
+    body = _script_callback(node)
+    if body is None:
+        return False
+    for inner in walk(body, lambda child: child.type in _JS_FUNC_NODES):
+        if inner.type == "return_statement" and not inner.named_children:
+            return True
+        if inner.type == "call_expression":
+            callee = field(inner, "function")
+            if (
+                callee.type == "member_expression"
+                and parsed.text(field(callee, "property")) in _JS_BODY_SKIP_METHODS
+            ):
+                return True
+    return False
 
 
 def _case(parsed: Parsed, scope: _Scope, node: Node, separator: str, counted: Node) -> TestCase:
@@ -191,6 +241,8 @@ def _script_cases(parsed: Parsed) -> _Found:
     pending: _Pending = [(parsed.root, _Scope())]
     while pending:
         node, scope = pending.pop()
+        if node.type == "if_statement":
+            scope = scope.skipping(True)
         call = _script_call(parsed, node, aliases)
         if call is None:
             pending.extend((child, scope) for child in node.children[::-1])
@@ -200,15 +252,41 @@ def _script_cases(parsed: Parsed) -> _Found:
             body = field(node, "arguments")
             pending.extend((child, inner) for child in body.children[::-1])
         else:
+            inner = inner.skipping(_script_body_skips(parsed, node))
             found.append((_case(parsed, inner, node, _SCRIPT_SEPARATOR, node), node))
     return found
 
 
 def _marks_skip(parsed: Parsed, node: Node, skips: frozenset[str]) -> bool:
-    """Whether a decorator or a `pytestmark` value names a skipping mark. The arguments of the
-    marks are not searched."""
+    """Whether a decorator or a `pytestmark` value names a skipping mark, including
+    `pytest.param(..., marks=...)` inside `@pytest.mark.parametrize`."""
     names = (node, *walk(node, lambda inner: inner.type == "argument_list"))
-    return any(inner.type == "identifier" and parsed.text(inner) in skips for inner in names)
+    if any(inner.type == "identifier" and parsed.text(inner) in skips for inner in names):
+        return True
+    return any(
+        inner.type == "keyword_argument"
+        and parsed.text(field(inner, "name")) == "marks"
+        and _marks_skip(parsed, field(inner, "value"), skips)
+        for inner in walk(node)
+    )
+
+
+def _raises_skip_test(parsed: Parsed, node: Node) -> bool:
+    if node.type != "raise_statement":
+        return False
+    return any(
+        inner.type == "identifier" and parsed.text(inner) == "SkipTest" for inner in walk(node)
+    )
+
+
+def _statement_skips_block(parsed: Parsed, statement: Node, calls: frozenset[str]) -> bool:
+    if _raises_skip_test(parsed, statement):
+        return True
+    if statement.type == "expression_statement" and statement.named_children:
+        expr = statement.named_children[0]
+        if expr.type == "call" and parsed.text(field(expr, "function")) in calls:
+            return True
+    return False
 
 
 def _assignment(statement: Node) -> tuple[Node, Node] | None:
@@ -229,13 +307,18 @@ def _imported_skips(parsed: Parsed, statement: Node, skips: frozenset[str]) -> l
     ]
 
 
-def _block_skips(parsed: Parsed, block: Node, known: frozenset[str]) -> tuple[frozenset[str], bool]:
+def _block_skips(
+    parsed: Parsed, block: Node, known: frozenset[str], calls: frozenset[str]
+) -> tuple[frozenset[str], bool]:
     skips = set(known)
     skipped = False
     for statement in block.named_children:
         skips.update(_imported_skips(parsed, statement, frozenset(skips)))
+        skipped |= _statement_skips_block(parsed, statement, calls)
         pair = _assignment(statement)
-        if pair and _marks_skip(parsed, pair[1], frozenset(skips)):
+        if pair and parsed.text(pair[0]) == "__test__" and parsed.text(pair[1]) == "False":
+            skipped = True
+        elif pair and _marks_skip(parsed, pair[1], frozenset(skips)):
             skipped |= parsed.text(pair[0]) == "pytestmark"
             skips.update([parsed.text(pair[0])] if pair[0].type == "identifier" else [])
     return frozenset(skips), skipped
@@ -250,16 +333,23 @@ def _has_decorator(parsed: Parsed, node: Node, names: frozenset[str]) -> bool:
 
 
 def _skips_itself(parsed: Parsed, definition: Node, calls: frozenset[str]) -> bool:
-    return any(
-        inner.type == "call" and parsed.text(field(inner, "function")) in calls
-        for inner in walk(definition)
-    )
+    body = field(definition, "body")
+    for inner in walk(body, lambda child: child.type in ("function_definition", "lambda")):
+        if inner.type == "return_statement" and not inner.named_children:
+            return True
+        if _raises_skip_test(parsed, inner):
+            return True
+        if inner.type == "call" and parsed.text(field(inner, "function")) in calls:
+            return True
+    return False
 
 
-def _python_class(parsed: Parsed, definition: Node, scope: _Scope, pending: _Pending) -> None:
+def _python_class(
+    parsed: Parsed, definition: Node, scope: _Scope, pending: _Pending, calls: frozenset[str]
+) -> None:
     body = field(definition, "body")
     name = parsed.text(field(definition, "name"))
-    skips, skipped = _block_skips(parsed, body, scope.skips)
+    skips, skipped = _block_skips(parsed, body, scope.skips, calls)
     inner = scope.inside(name, False, skipped, skips)
     pending.extend((child, inner) for child in body.named_children[::-1])
 
@@ -279,15 +369,17 @@ def _python_cases(parsed: Parsed) -> _Found:
     calls = assertions.python_callables(
         parsed, "pytest", _PYTEST_SKIP_CALL_NAMES, _PYTHON_SKIP_CALLS
     )
-    skips, skipped = _block_skips(parsed, parsed.root, _PYTHON_SKIPS)
+    skips, skipped = _block_skips(parsed, parsed.root, _PYTHON_SKIPS, calls)
     top = _Scope(skipped=skipped, skips=skips)
     pending: _Pending = [(child, top) for child in parsed.root.named_children[::-1]]
     while pending:
         node, scope = pending.pop()
+        if node.type == "if_statement":
+            scope = scope.skipping(True)
         definition = node.child_by_field_name("definition") or node
         scope = scope.skipping(_has_decorator(parsed, node, scope.skips))
         if definition.type == "class_definition":
-            _python_class(parsed, definition, scope, pending)
+            _python_class(parsed, definition, scope, pending, calls)
         elif definition.type == "function_definition":
             found += _python_test(parsed, node, definition, scope, calls)
         else:

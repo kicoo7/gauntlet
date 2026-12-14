@@ -2,9 +2,11 @@
 three kinds that are protected only in part: `package.json`, `pyproject.toml` and snapshots."""
 
 import json
+import posixpath
 import re
 import tomllib
 from collections.abc import Sequence
+from pathlib import Path, PurePosixPath
 from typing import cast
 
 from gauntlet.gate_checks import glob_pattern
@@ -48,12 +50,16 @@ LINT = (
     "**/pyrightconfig.json",
     "**/.stylelintrc*",
     "**/stylelint.config.*",
+    "**/.gitattributes",
 )
 TESTS = (
     "**/jest.config.*",
+    "**/jest.setup.*",
     "**/vite.config.*",
     "**/vitest.config.*",
+    "**/vitest.setup.*",
     "**/vitest.workspace.*",
+    "**/setupTests.*",
     "**/playwright.config.*",
     "**/cypress.config.*",
     "**/karma.conf.*",
@@ -109,6 +115,57 @@ _PATTERNS = tuple((kind, tuple(glob_pattern(glob) for glob in globs)) for kind, 
 _SNAPSHOTS = tuple(glob_pattern(glob) for glob in SNAPSHOTS)
 _SNAP_ENTRY = re.compile(r"exports\[`((?:[^`\\]|\\.)*)`\]\s*=\s*`((?:[^`\\]|\\.)*)`;", re.S)
 _NAMED_ENTRIES = 2
+_SETUP_CONFIGS = (
+    "jest.config.*",
+    "vitest.config.*",
+    "vite.config.*",
+    "package.json",
+)
+_SETUP_KEY = re.compile(
+    r"""(?:"|')?(?:setupFilesAfterEnv|setupFiles|globalSetup|globalTeardown)(?:"|')?\s*:\s*(\[[^\]]*\]|["'][^"']+["'])""",
+    re.S,
+)
+_QUOTED = re.compile(r"""["']([^"']+)["']""")
+
+
+def _resolve_setup_target(config_rel: str, raw: str) -> str | None:
+    cleaned = raw.replace("<rootDir>", ".").strip()
+    if not cleaned or cleaned.startswith(("/", "http://", "https://")):
+        return None
+    if not cleaned.startswith(".") and "/" not in cleaned:
+        return None
+    base = posixpath.dirname(config_rel)
+    joined = posixpath.normpath(posixpath.join(base, cleaned)).removeprefix("./")
+    return None if joined.startswith("..") else joined
+
+
+def _targets_in_config(root: Path, path: Path) -> set[str]:
+    rel = path.relative_to(root).as_posix()
+    text = path.read_text(encoding="utf-8", errors="replace")
+    found: set[str] = set()
+    for match in _SETUP_KEY.finditer(text):
+        for raw in _QUOTED.findall(match[1]):
+            if target := _resolve_setup_target(rel, raw):
+                found.add(target)
+                found.add(PurePosixPath(target).with_suffix("").as_posix())
+    return found
+
+
+def setup_targets(root: Path) -> frozenset[str]:
+    """Paths referenced by `setupFiles`, `setupFilesAfterEnv`, `globalSetup` or `globalTeardown`
+    in root Jest/Vitest/Vite config files or `package.json`."""
+    found: set[str] = set()
+    for pattern in _SETUP_CONFIGS:
+        for path in root.glob(pattern):
+            if path.is_file() and not path.is_symlink():
+                found.update(_targets_in_config(root, path))
+    return frozenset(found)
+
+
+def is_setup_target(path: str, targets: frozenset[str]) -> bool:
+    if not targets:
+        return False
+    return path in targets or PurePosixPath(path).with_suffix("").as_posix() in targets
 
 
 def _inside(path: str, folder: str) -> bool:

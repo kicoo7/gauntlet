@@ -31,6 +31,30 @@ TEST_COUNT = "test-count"
 ASSERTIONS_KEPT = "assertions-kept"
 NEED_BASELINE = (TEST_COUNT, ASSERTIONS_KEPT)
 NEVER_APPROVED = (SECRETS, NO_SKIP_ONLY, NO_SUPPRESSIONS)
+_EXTRA_CODE_EXTS = frozenset({".mts", ".cts", ".vue", ".svelte", ".pyi", ".astro"})
+_RUNNER_IGNORED_DIRS = frozenset(
+    {"build", "dist", "out", "coverage", ".next", ".nuxt", ".cache", "target"}
+)
+_IGNORED_PROTECTED_SKIP_DIRS = frozenset(
+    {
+        "node_modules",
+        ".venv",
+        "venv",
+        ".tox",
+        ".nox",
+        "dist",
+        "build",
+        ".next",
+        ".nuxt",
+        ".cache",
+        "coverage",
+        "target",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -91,6 +115,17 @@ def _settled(name: str, items: Sequence[_Item], scope: Scope, passed: str, faile
     )
 
 
+def _decoded_text(path: Path) -> str | None:
+    """The decoded text of a regular file, even if it contains NUL bytes. None for links or
+    unreadable paths."""
+    if path.is_symlink():
+        return None
+    try:
+        return path.read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+
+
 def _plain_text(path: Path) -> str | None:
     """The text of a file, or None for a link, a binary file and a file that cannot be read."""
     if path.is_symlink():
@@ -106,29 +141,56 @@ def _added(ranges: Iterable[tuple[int, int]]) -> list[int]:
     return [line for first, last in ranges for line in range(first, last + 1)]
 
 
+def _secret_approval(name: str, hit: secret_scan.Hit) -> str | None:
+    return f"secret:{name}:{hit.kind}" if hit.kind in secret_scan.APPROVABLE_KINDS else None
+
+
+def _secret_text(path: Path, is_source: bool) -> str | None:
+    return _decoded_text(path) if is_source else _plain_text(path)
+
+
 def _secrets(scope: Scope) -> Result:
-    """No added line holds a credential. Binary files and lock files are not read."""
+    """No added line holds a credential. Lock files and links are not read. Known-format tokens
+    are never approvable; heuristic assignments and URL credentials carry an approval id."""
     context = scope.context
     ranges = git_ops.changed_lines(context.root, context.base)
     found: list[tuple[str, secret_scan.Hit]] = []
     scanned = 0
     for name in context.changed:
-        text = None if secret_scan.lock_file(name) else _plain_text(context.root / name)
+        code = PurePosixPath(name).suffix in context.settings.source_exts
+        text = None if secret_scan.lock_file(name) else _secret_text(context.root / name, code)
         if text is None or name not in ranges:
             continue
         scanned += 1
-        code = PurePosixPath(name).suffix in context.settings.source_exts
         hits = secret_scan.scan(text.split("\n"), _added(ranges[name]), code)
         found += [(name, hit) for hit in hits]
     if not scanned:
         return Result(SECRETS, "skip", "no added line in a text file")
-    if not found:
+    used = tuple(
+        dict.fromkeys(
+            approval
+            for name, hit in found
+            if (approval := _secret_approval(name, hit)) and approval in scope.approved
+        )
+    )
+    left = [
+        (name, hit, _secret_approval(name, hit))
+        for name, hit in found
+        if _secret_approval(name, hit) not in scope.approved
+    ]
+    if not left:
         files = _many(scanned, "file")
-        return Result(SECRETS, "pass", f"no credential on the added lines of {files}")
-    named = ", ".join(f"{name}:{hit.line} ({hit.kind})" for name, hit in found)
-    shown = "\n".join(f"{name}:{hit.line}: {hit.shown}" for name, hit in found)
-    count = _many(len(found), "credential")
-    return Result(SECRETS, "fail", f"{count} on added lines: {named}", shown)
+        extra = f", {len(used)} approved" if used else ""
+        return Result(
+            SECRETS, "pass", f"no credential on the added lines of {files}{extra}", approvals=used
+        )
+    named = ", ".join(
+        f"{name}:{hit.line} ({hit.kind})" + (f" [{approval}]" if approval else "")
+        for name, hit, approval in left
+    )
+    shown = "\n".join(f"{name}:{hit.line}: {hit.shown}" for name, hit, _ in left)
+    count = _many(len(left), "credential")
+    return Result(SECRETS, "fail", f"{count} on added lines: {named}", shown, approvals=used)
 
 
 def _test_files(context: Context) -> list[str]:
@@ -160,9 +222,14 @@ def _base_cases(path: str, texts: Mapping[str, str]) -> list[TestCase]:
         return []
 
 
+def _in_ignored_test_dir(path: str) -> bool:
+    return any(part.lower() in _RUNNER_IGNORED_DIRS for part in PurePosixPath(path).parts[:-1])
+
+
 def _no_skip_only(scope: Scope) -> Result:
     """No changed test file has a focused or skipped test that its content on the base commit
-    did not have under the same full name."""
+    did not have under the same full name, and no test file was moved into a runner-ignored
+    directory."""
     context = scope.context
     files = _test_files(context)
     if not files:
@@ -170,11 +237,14 @@ def _no_skip_only(scope: Scope) -> Result:
     texts = scope.base_texts(scope.old.get(name, name) for name in files)
     found: list[str] = []
     for name in files:
+        base_name = scope.old.get(name, name)
+        if _in_ignored_test_dir(name) and not _in_ignored_test_dir(base_name):
+            found.append(f"{name}: moved into a runner-ignored folder")
         try:
             now = _flagged(_head_tests(context, name))
         except ast_engine.SyntaxEngineError as error:
             return ast_engine.failed_check(NO_SKIP_ONLY, error)
-        before = _flagged(_base_cases(scope.old.get(name, name), texts))
+        before = _flagged(_base_cases(base_name, texts))
         found += [f'{name}: "{test}" is {state}' for test, state in sorted(now - before)]
     if found:
         count = _many(len(found), "test")
@@ -194,23 +264,55 @@ class _More(NamedTuple):
     base_file: str
 
 
-def _more_markers(scope: Scope, name: str, text: str, texts: Mapping[str, str]) -> list[_More]:
+def _more_markers(
+    scope: Scope,
+    name: str,
+    text: str,
+    texts: Mapping[str, str],
+    added: frozenset[int],
+) -> list[_More]:
     base_file = scope.old.get(name, name)
     base_text = texts.get(base_file, "")
     before = suppressions.markers_in(base_text, base_file)
+    now_markers = suppressions.markers_in(text, name)
     found = [
         _More(name, marker, lines, len(before.get(marker, [])), base_file)
-        for marker, lines in suppressions.markers_in(text, name).items()
+        for marker, lines in now_markers.items()
         if len(lines) > len(before.get(marker, []))
     ]
     flagged = frozenset(more.marker for more in found)
     before_broad = suppressions.broad_markers_in(base_text, base_file, flagged)
-    found += [
+    broad_added = [
         _More(name, marker, lines, len(before_broad.get(marker, [])), base_file)
         for marker, lines in suppressions.broad_markers_in(text, name, flagged).items()
         if len(lines) > len(before_broad.get(marker, []))
     ]
+    broad_names = {more.marker for more in broad_added}
+    found += [
+        more
+        for more in broad_added
+        if not (
+            more.marker.startswith("blanket file-wide ")
+            and more.marker.removeprefix("blanket ") in broad_names
+        )
+    ]
+    before_rules = suppressions.scoped_rules_in(base_text, base_file, flagged)
+    found += [
+        _More(name, marker, lines, len(before_rules.get(marker, [])), base_file)
+        for marker, lines in suppressions.scoped_rules_in(text, name, flagged).items()
+        if len(lines) > len(before_rules.get(marker, []))
+    ]
+    if not found and added:
+        for marker, lines in now_markers.items():
+            moved = [line for line in lines if line in added]
+            if moved:
+                found.append(_More(name, marker, moved, 0, base_file))
     return found
+
+
+def _suppression_files(context: Context) -> list[str]:
+    exts = set(context.settings.source_exts) | _EXTRA_CODE_EXTS
+    return [name for name in context.changed if PurePosixPath(name).suffix in exts]
 
 
 def _named_marker(more: _More) -> str:
@@ -229,15 +331,19 @@ def _marker_lines(context: Context, found: Sequence[_More]) -> str | None:
 
 
 def _no_suppressions(scope: Scope) -> Result:
-    """No changed source file has more of a suppression marker than its content on the base
-    commit has, so moving code that carries one is not a new one."""
+    """No changed source file adds, widens, or moves a suppression marker onto new code."""
     context = scope.context
-    sources = {name: _plain_text(context.root / name) for name in context.files}
+    sources = {name: _decoded_text(context.root / name) for name in _suppression_files(context)}
     now = {name: text for name, text in sources.items() if text is not None}
     if not now:
         return Result(NO_SUPPRESSIONS, "skip", "no changed source file")
     texts = scope.base_texts(scope.old.get(name, name) for name in now)
-    found = [more for name, text in now.items() for more in _more_markers(scope, name, text, texts)]
+    ranges = git_ops.changed_lines(context.root, context.base)
+    found = [
+        more
+        for name, text in now.items()
+        for more in _more_markers(scope, name, text, texts, frozenset(_added(ranges.get(name, []))))
+    ]
     if not found:
         checked = _many(len(now), "changed source file")
         return Result(NO_SUPPRESSIONS, "pass", f"no new suppression marker in {checked}")
@@ -271,12 +377,20 @@ def _partly(path: str) -> bool:
     return check_files.snapshot(path) or check_files.in_part(path)
 
 
-def _change(scope: Scope, path: str, state: str, rule_dirs: Sequence[str]) -> str | None:
+def _change(
+    scope: Scope,
+    path: str,
+    state: str,
+    rule_dirs: Sequence[str],
+    setup_files: frozenset[str],
+) -> str | None:
     """What the change to the path means for how the checks run, or None when it means
     nothing."""
     kind = check_files.kind(path, rule_dirs)
     if kind:
         return f"{kind}, {state}"
+    if check_files.is_setup_target(path, setup_files):
+        return f"test setup file, {state}"
     if not _partly(path):
         return None
     then, now = scope.base_texts([path]).get(path), _plain_text(scope.context.root / path)
@@ -286,16 +400,43 @@ def _change(scope: Scope, path: str, state: str, rule_dirs: Sequence[str]) -> st
     return f"check settings, {how}" if how else None
 
 
+def _has_star_gitignore(root: Path, rel: str) -> bool:
+    """Whether any parent folder of `rel` inside `root` has its own `.gitignore` containing `*`
+    (such as `.husky/_/.gitignore`)."""
+    parent = (root / rel).parent
+    while parent != root and root in parent.parents:
+        ignore = parent / ".gitignore"
+        if ignore.is_file():
+            lines = ignore.read_text(encoding="utf-8", errors="replace").splitlines()
+            if any(line.strip() == "*" for line in lines):
+                return True
+        parent = parent.parent
+    return False
+
+
 def _ignored_protected(scope: Scope, rule_dirs: Sequence[str], seen: set[str]) -> list[_Item]:
-    """Protected config files hidden from git via ignore rules (outside `depDirs`)."""
+    """Protected config files hidden from git via ignore rules (outside dependency, build, and
+    self-ignored folders such as `.husky/_/`). When plan-approval hashes are recorded, unchanged
+    pre-existing ignored files are not flagged."""
     context = scope.context
     out = git_ops.try_git(
         "ls-files", "-z", "--others", "--ignored", "--exclude-standard", cwd=context.root
     )
-    dep_dirs = {PurePosixPath(name).name for name in context.settings.dep_dirs}
+    skip_dirs = _IGNORED_PROTECTED_SKIP_DIRS | {
+        PurePosixPath(name).name for name in context.settings.dep_dirs
+    }
+    recorded = scope.local_files
     items: list[_Item] = []
     for path in sorted(name for name in (out or "").split("\0") if name and name not in seen):
-        if dep_dirs & set(PurePosixPath(path).parts[:-1]):
+        if skip_dirs & set(PurePosixPath(path).parts[:-1]):
+            continue
+        if _has_star_gitignore(context.root, path):
+            continue
+        if (
+            recorded is not None
+            and path in recorded
+            and _digest(context.root / path) == recorded[path]
+        ):
             continue
         if kind := check_files.kind(path, rule_dirs):
             items.append(_Item(f"protected-path:{path}", f"{path}: {kind}, ignored"))
@@ -304,8 +445,10 @@ def _ignored_protected(scope: Scope, rule_dirs: Sequence[str], seen: set[str]) -
 
 def _protected_changes(scope: Scope, rule_dirs: Sequence[str]) -> list[_Item]:
     states = _states(scope)
+    setup_files = check_files.setup_targets(scope.context.root)
     changes = (
-        (path, _change(scope, path, state, rule_dirs)) for path, state in sorted(states.items())
+        (path, _change(scope, path, state, rule_dirs, setup_files))
+        for path, state in sorted(states.items())
     )
     items = [_Item(f"protected-path:{path}", f"{path}: {what}") for path, what in changes if what]
     items += _ignored_protected(scope, rule_dirs, set(states))

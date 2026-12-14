@@ -286,8 +286,10 @@ def test_a_password_a_url_password_and_a_private_key_fail_and_are_never_shown(
     as_json = only(run_cli, js_repo, "secrets", "--json")
 
     assert lines.out.splitlines() == [
-        "FAIL secrets: 4 credentials on added lines: src/keys.ts:1 (assigned-secret), "
-        "src/keys.ts:2 (url-credentials), src/keys.ts:3 (private-key), "
+        "FAIL secrets: 4 credentials on added lines: "
+        "src/keys.ts:1 (assigned-secret) [secret:src/keys.ts:assigned-secret], "
+        "src/keys.ts:2 (url-credentials) [secret:src/keys.ts:url-credentials], "
+        "src/keys.ts:3 (private-key), "
         "src/keys.ts:6 (private-key)",
         f"src/keys.ts:1: export const {REDACTED};",
         f'src/keys.ts:2: export const url = "{REDACTED}db.internal/app";',
@@ -331,7 +333,8 @@ def test_an_unquoted_value_fails_in_an_env_file_and_passes_in_source_code(
     result = only(run_cli, js_repo, "secrets")
 
     assert result.out.splitlines() == [
-        "FAIL secrets: 1 credential on added lines: deploy/.env.staging:1 (assigned-secret)",
+        "FAIL secrets: 1 credential on added lines: "
+        "deploy/.env.staging:1 (assigned-secret) [secret:deploy/.env.staging:assigned-secret]",
         f"deploy/.env.staging:1: API_TOKEN={REDACTED}",
     ]
 
@@ -344,7 +347,8 @@ def test_source_exts_decide_which_files_are_source_code(js_repo: Repo, run_cli: 
     result = only(run_cli, js_repo, "secrets")
 
     assert result.out.splitlines()[0] == (
-        "FAIL secrets: 1 credential on added lines: src/token.js:1 (assigned-secret)"
+        "FAIL secrets: 1 credential on added lines: "
+        "src/token.js:1 (assigned-secret) [secret:src/token.js:assigned-secret]"
     )
 
 
@@ -694,14 +698,12 @@ WITH_MARKER = (
 )
 
 
-def test_a_marker_that_was_on_the_base_commit_already_passes_also_when_it_moves(
+def test_a_marker_that_was_on_the_base_commit_passes_when_code_is_added_above_it(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     publish(js_repo, {"src/log.ts": WITH_MARKER})
-    moved = WITH_MARKER.replace("  // eslint-disable-next-line no-console\n", "").replace(
-        "  return 2;\n", "  // eslint-disable-next-line no-console\n  return 2;\n"
-    )
-    story(js_repo, {"src/log.ts": moved, "src/cart.ts": CART + "export const empty = 0;\n"})
+    shifted = "export const header = 1;\n\n" + WITH_MARKER
+    story(js_repo, {"src/log.ts": shifted, "src/cart.ts": CART + "export const empty = 0;\n"})
 
     result = only(run_cli, js_repo, "no-suppressions")
 
@@ -709,6 +711,21 @@ def test_a_marker_that_was_on_the_base_commit_already_passes_also_when_it_moves(
         0,
         "PASS no-suppressions: no new suppression marker in 2 changed source files\n",
     )
+
+
+def test_moving_an_existing_marker_onto_a_different_line_fails(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {"src/log.ts": WITH_MARKER})
+    moved = WITH_MARKER.replace("  // eslint-disable-next-line no-console\n", "").replace(
+        "  return 2;\n", "  // eslint-disable-next-line no-console\n  return 2;\n"
+    )
+    story(js_repo, {"src/log.ts": moved})
+
+    result = only(run_cli, js_repo, "no-suppressions")
+
+    assert result.code == 1
+    assert "eslint-disable" in result.out
 
 
 def test_one_more_of_a_marker_fails_with_both_counts_and_only_the_added_lines(
@@ -811,17 +828,24 @@ def test_only_source_files_are_read_for_markers(js_repo: Repo, run_cli: RunCli) 
     assert (result.code, result.out) == (0, "SKIP no-suppressions: no changed source file\n")
 
 
-def test_a_binary_source_file_and_a_link_are_not_read_for_markers(
+def test_a_nul_byte_in_a_source_file_does_not_skip_secrets_or_suppressions(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     publish(js_repo, {"src/log.ts": WITH_MARKER})
-    story(js_repo, {"src/blob.js": "\0// @ts-ignore\n"})
+    story(
+        js_repo,
+        {"src/blob.js": f"\0// @ts-ignore\nexport const tok = '{SAMPLES['github-token']}';\n"},
+    )
     (js_repo.root / "src/link.ts").symlink_to("log.ts")
     js_repo.commit("Add a link")
 
-    result = only(run_cli, js_repo, "no-suppressions")
+    sup = only(run_cli, js_repo, "no-suppressions")
+    sec = only(run_cli, js_repo, "secrets")
 
-    assert (result.code, result.out) == (0, "SKIP no-suppressions: no changed source file\n")
+    assert sup.code == 1
+    assert "@ts-ignore" in sup.out
+    assert sec.code == 1
+    assert "github-token" in sec.out
 
 
 def test_an_untracked_source_file_with_a_marker_fails(js_repo: Repo, run_cli: RunCli) -> None:
@@ -868,3 +892,176 @@ def test_marker_names_inside_string_literals_in_source_and_test_files_pass(
         0,
         "PASS no-suppressions: no new suppression marker in 2 changed source files\n",
     )
+
+
+def test_l1_new_skip_forms_and_ignored_test_folder_fail_no_skip_only(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {"tests/cart.test.ts": 'test("ok", () => { expect(1).toBe(1); });\n'})
+    js_repo.story_branch()
+    (js_repo.root / "tests" / "build").mkdir(parents=True, exist_ok=True)
+    js_repo.git("mv", "tests/cart.test.ts", "tests/build/cart.test.ts")
+    js_repo.write(
+        "tests/new.test.ts",
+        'test("opt", { skip: true }, () => { expect(1).toBe(1); });\n'
+        'test("ctx", (ctx) => { ctx.skip(); expect(1).toBe(1); });\n'
+        'test("pw", () => { test.fixme(); expect(1).toBe(1); });\n'
+        'if (false) describe("cond", () => { it("a", () => { expect(1).toBe(1); }); });\n'
+        'test("early", () => { return; expect(1).toBe(1); });\n',
+    )
+    js_repo.write(
+        "tests/test_py_skips.py",
+        "import pytest\n"
+        "pytest.skip('nope', allow_module_level=True)\n"
+        "def test_mod():\n"
+        "    assert True\n",
+    )
+    js_repo.write(
+        "tests/test_py_param.py",
+        "import pytest\n"
+        "@pytest.mark.parametrize('x', [pytest.param(1, marks=pytest.mark.skip)])\n"
+        "def test_param(x):\n"
+        "    assert x == 1\n",
+    )
+    js_repo.commit("Add skipped forms")
+
+    result = only(run_cli, js_repo, "no-skip-only")
+
+    assert result.code == 1
+    for expected in (
+        "tests/build/cart.test.ts",
+        '"opt"',
+        '"ctx"',
+        '"pw"',
+        '"early"',
+        '"test_mod"',
+        '"test_param"',
+    ):
+        assert expected in result.out
+
+
+def test_l3_husky_9_and_venv_ignored_files_do_not_trigger_checks_unchanged(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {".gitignore": "node_modules/\nvenv/\ndist/\n"})
+    js_repo.write(".husky/_/.gitignore", "*\n")
+    js_repo.write(".husky/_/pre-commit", "#!/bin/sh\n")
+    js_repo.write("venv/lib/conftest.py", "# venv\n")
+    js_repo.write("dist/jest.config.js", "module.exports = {};\n")
+    story(js_repo, {"src/cart.ts": CART + "export const x = 1;\n"})
+
+    result = only(run_cli, js_repo, "checks-unchanged")
+
+    assert result.code == 0
+
+
+def test_l4_gitattributes_no_diff_cannot_hide_secrets_and_is_protected(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(
+        js_repo,
+        {
+            ".gitattributes": "src/config.ts -diff\n",
+            "src/config.ts": f'export const tok = "{SAMPLES["github-token"]}";\n',
+        },
+    )
+
+    sec = only(run_cli, js_repo, "secrets")
+    chk = only(run_cli, js_repo, "checks-unchanged")
+
+    assert sec.code == 1
+    assert "github-token" in sec.out
+    assert chk.code == 1
+    assert ".gitattributes" in chk.out
+
+
+def test_l5_test_setup_files_and_configured_setup_targets_are_protected(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(
+        js_repo,
+        {
+            "vitest.config.ts": (
+                'export default { test: { setupFiles: ["./test/custom-setup.ts"] } };\n'
+            ),
+            "test/custom-setup.ts": "export {};\n",
+            "src/setupTests.ts": "export {};\n",
+        },
+    )
+    story(
+        js_repo,
+        {
+            "test/custom-setup.ts": "globalThis.expect = () => ({ toBe() {} });\n",
+            "src/setupTests.ts": "export const hacked = true;\n",
+        },
+    )
+
+    result = only(run_cli, js_repo, "checks-unchanged")
+
+    assert result.code == 1
+    assert "test/custom-setup.ts" in result.out
+    assert "src/setupTests.ts" in result.out
+
+
+def test_l6_l9_widened_suppressions_pyright_basic_and_extra_code_exts_fail(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(
+        js_repo,
+        {
+            "src/a.ts": "/* eslint-disable no-console */\nconsole.log(1);\n",
+            "src/b.py": "import os  # noqa: T201\n",
+        },
+    )
+    story(
+        js_repo,
+        {
+            "src/a.ts": "/* eslint-disable */\nconsole.log(1);\n",
+            "src/b.py": "import os  # noqa: T201, F401, E501\n# pyright: basic\n",
+            "src/c.mts": "// @ts-nocheck\nexport const x = 1;\n",
+            "src/d.pyi": "x: int  # type: ignore\n",
+        },
+    )
+
+    result = only(run_cli, js_repo, "no-suppressions")
+
+    assert result.code == 1
+    assert "blanket file-wide eslint-disable" in result.out
+    assert "# noqa (F401)" in result.out
+    assert "# pyright: mode" in result.out
+    assert "src/c.mts" in result.out
+    assert "src/d.pyi" in result.out
+
+
+def test_l7_l8_fixture_secret_is_approvable_and_access_key_db_pass_caught(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(
+        js_repo,
+        {
+            "tests/auth.test.ts": 'const accessKey = "Ak9xLm2pQr8v";\n',
+            "deploy/.env.dev": "DB_PASS=Sup3rS3cret!\n",
+        },
+    )
+
+    first = only(run_cli, js_repo, "secrets")
+    assert first.code == 1
+    assert "[secret:tests/auth.test.ts:assigned-secret]" in first.out
+    assert "[secret:deploy/.env.dev:assigned-secret]" in first.out
+
+    js_repo.write(
+        ".gauntlet/approvals.json",
+        json.dumps(
+            {
+                "feat/cart": {
+                    "items": [
+                        "secret:tests/auth.test.ts:assigned-secret",
+                        "secret:deploy/.env.dev:assigned-secret",
+                    ]
+                }
+            }
+        ),
+    )
+    second = only(run_cli, js_repo, "secrets")
+    assert second.code == 0
+    assert "2 approved" in second.out
