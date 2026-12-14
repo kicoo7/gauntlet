@@ -138,8 +138,8 @@ def test_a_failed_anti_cheat_check_does_not_stop_the_later_checks_but_skips_the_
     ]
     assert check_lines(result)[-1] == "SKIP scenarios: earlier checks failed"
     assert result.next_lines == [
-        "next: undo what the failing 'no-suppressions' check names, or stop and ask the user to "
-        "approve it, then run gauntlet-next gate again"
+        "next: undo what the failing 'no-suppressions' check names, then run gauntlet-next gate "
+        "again"
     ]
 
 
@@ -743,6 +743,40 @@ def test_a_marker_swapped_for_another_kind_fails_for_the_new_kind(
         "FAIL no-suppressions: 1 new suppression marker: "
         "src/log.ts: 1 of oxlint-disable, 0 on the base commit",
         "src/log.ts:2: oxlint-disable",
+    ]
+
+
+def test_a_scoped_marker_swapped_for_a_file_wide_or_blanket_one_fails(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(
+        js_repo,
+        {
+            "src/log.ts": WITH_MARKER,
+            "src/util.py": "import os  # noqa: F401\nx = 1  # type: ignore[assignment]\n",
+        },
+    )
+    story(
+        js_repo,
+        {
+            "src/log.ts": WITH_MARKER.replace(
+                "// eslint-disable-next-line no-console", "/* eslint-disable */"
+            ),
+            "src/util.py": "import os  # noqa\nx = 1  # type: ignore\n",
+        },
+    )
+
+    result = only(run_cli, js_repo, "no-suppressions")
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        "FAIL no-suppressions: 3 new suppression markers: "
+        "src/log.ts: 1 of file-wide eslint-disable, 0 on the base commit; "
+        "src/util.py: 1 of blanket # type: ignore, 0 on the base commit; "
+        "src/util.py: 1 of blanket # noqa, 0 on the base commit",
+        "src/log.ts:2: file-wide eslint-disable",
+        "src/util.py:2: blanket # type: ignore",
+        "src/util.py:1: blanket # noqa",
     ]
 
 

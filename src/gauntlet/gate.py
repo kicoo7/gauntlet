@@ -82,6 +82,8 @@ def _as_json(base: str, measured: Baseline | None, done: Sequence[Result]) -> di
 
 
 def _fix(name: str) -> str:
+    if name in anticheat.NEVER_APPROVED:
+        return f"undo what the failing '{name}' check names, then run {_AGAIN} again"
     if name in anticheat.NAMES:
         return (
             f"undo what the failing '{name}' check names, or stop and ask the user to approve "

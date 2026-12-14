@@ -30,6 +30,7 @@ PROTECTED_FILES = "protected-files"
 TEST_COUNT = "test-count"
 ASSERTIONS_KEPT = "assertions-kept"
 NEED_BASELINE = (TEST_COUNT, ASSERTIONS_KEPT)
+NEVER_APPROVED = (SECRETS, NO_SKIP_ONLY, NO_SUPPRESSIONS)
 
 
 @dataclass(frozen=True)
@@ -195,12 +196,21 @@ class _More(NamedTuple):
 
 def _more_markers(scope: Scope, name: str, text: str, texts: Mapping[str, str]) -> list[_More]:
     base_file = scope.old.get(name, name)
-    before = suppressions.markers_in(texts.get(base_file, ""), base_file)
-    return [
+    base_text = texts.get(base_file, "")
+    before = suppressions.markers_in(base_text, base_file)
+    found = [
         _More(name, marker, lines, len(before.get(marker, [])), base_file)
         for marker, lines in suppressions.markers_in(text, name).items()
         if len(lines) > len(before.get(marker, []))
     ]
+    flagged = frozenset(more.marker for more in found)
+    before_broad = suppressions.broad_markers_in(base_text, base_file, flagged)
+    found += [
+        _More(name, marker, lines, len(before_broad.get(marker, [])), base_file)
+        for marker, lines in suppressions.broad_markers_in(text, name, flagged).items()
+        if len(lines) > len(before_broad.get(marker, []))
+    ]
+    return found
 
 
 def _named_marker(more: _More) -> str:

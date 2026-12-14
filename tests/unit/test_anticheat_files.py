@@ -27,7 +27,10 @@ PROTECTED = [
     ("jest.config.ts", "test or coverage configuration"),
     ("apps/web/vitest.config.ts", "test or coverage configuration"),
     ("pytest.ini", "test or coverage configuration"),
+    ("pytest.toml", "test or coverage configuration"),
     ("conftest.py", "test or coverage configuration"),
+    ("tests/conftest.py", "test or coverage configuration"),
+    ("vite.config.ts", "test or coverage configuration"),
     (".coveragerc", "test or coverage configuration"),
     (".github/workflows/ci.yml", "CI workflow"),
     (".gitlab-ci.yml", "CI workflow"),
@@ -80,7 +83,7 @@ def test_a_story_that_changes_only_other_files_passes(js_repo: Repo, run_cli: Ru
         {
             "src/cart.ts": JS_FILES["src/cart.ts"] + "export const empty = 0;\n",
             "docs/rules/guide.md": "A guide.\n",
-            "tests/conftest.py": "",
+            "tests/helpers.py": "",
             "src/config.json": "{}\n",
         },
     )

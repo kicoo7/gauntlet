@@ -112,6 +112,42 @@ MARKERS: tuple[tuple[str, _Find], ...] = (
     ("import ci-info", _pattern(_IMPORTS + r"['\"]ci-info['\"]")),
 )
 
+_LINE_END = r"(?=[ \t]*(?:--[^\n*]*)?(?:\*/|\r?$|[\r\n]))"
+BROAD_MARKERS: tuple[tuple[str, str, _Find], ...] = (
+    ("eslint-disable", "file-wide eslint-disable", _pattern(r"eslint-disable(?![\w-])")),
+    (
+        "eslint-disable",
+        "blanket eslint-disable",
+        _pattern(r"eslint-disable(?:-next-line|-line)" + _LINE_END),
+    ),
+    ("oxlint-disable", "file-wide oxlint-disable", _pattern(r"oxlint-disable(?![\w-])")),
+    (
+        "oxlint-disable",
+        "blanket oxlint-disable",
+        _pattern(r"oxlint-disable(?:-next-line|-line)" + _LINE_END),
+    ),
+    ("biome-ignore", "file-wide biome-ignore", _pattern(r"biome-ignore(?:-all|-start)(?![\w-])")),
+    ("# type: ignore", "blanket # type: ignore", _pattern(r"#\s*type:\s*ignore(?!\s*\[)\b")),
+    (
+        "# pyright: ignore",
+        "blanket # pyright: ignore",
+        _pattern(r"#\s*pyright:\s*ignore(?!\s*\[)\b"),
+    ),
+    ("# noqa", "blanket # noqa", _pattern(r"(?i)#\s*noqa(?![ \t]*:[ \t]*[A-Z])(?![\w])")),
+    (
+        "# pylint: disable",
+        "file-wide # pylint: disable-all",
+        _pattern(r"#[^\n]*?\bpylint\s*:[^\n#]*?\bdisable-all(?![\w-])"),
+    ),
+    (
+        "istanbul ignore",
+        "file-wide istanbul ignore file",
+        _pattern(r"\bistanbul\s+ignore\s+file\b"),
+    ),
+    ("c8 ignore", "c8 ignore start", _pattern(r"\bc8\s+ignore\s+start\b")),
+    ("v8 ignore", "v8 ignore start", _pattern(r"\bv8\s+ignore\s+start\b")),
+)
+
 
 _CODE_MARKERS = frozenset(
     {
@@ -166,5 +202,18 @@ def markers_in(text: str, path: str | None = None) -> dict[str, list[int]]:
     for name, find in MARKERS:
         lines = _lines(find, code if name in _CODE_MARKERS else comments)
         if lines:
+            found[name] = lines
+    return found
+
+
+def broad_markers_in(
+    text: str, path: str | None = None, skip_families: frozenset[str] = frozenset()
+) -> dict[str, list[int]]:
+    """{broad marker: the line each one starts on} for file-wide or blanket comment markers
+    whose parent family is not in `skip_families`."""
+    comments, _ = (text, text) if path is None else _views(path, text)
+    found: dict[str, list[int]] = {}
+    for family, name, find in BROAD_MARKERS:
+        if family not in skip_families and (lines := _lines(find, comments)):
             found[name] = lines
     return found

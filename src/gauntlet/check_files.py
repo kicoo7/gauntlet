@@ -44,13 +44,16 @@ LINT = (
 )
 TESTS = (
     "**/jest.config.*",
+    "**/vite.config.*",
     "**/vitest.config.*",
     "**/vitest.workspace.*",
     "**/playwright.config.*",
     "**/cypress.config.*",
     "**/karma.conf.*",
     "**/pytest.ini",
-    "conftest.py",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/conftest.py",
     "**/tox.ini",
     "**/noxfile.py",
     "**/.coveragerc",
