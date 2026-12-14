@@ -1,10 +1,11 @@
 import os
+import posixpath
 import re
 import secrets
 import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from gauntlet import git_ops, locks, test_reports
 from gauntlet import plan as plan_file
@@ -22,7 +23,7 @@ from gauntlet.gate_checks import (
 )
 from gauntlet.plan import PASSES_ON_BASE, Absent, Plan, Scenario
 from gauntlet.plan_checks import Story
-from gauntlet.test_reports import Case, Report
+from gauntlet.test_reports import Case, LoadError, Report
 
 NAME = "scenarios"
 
@@ -31,11 +32,18 @@ _ON_BASE = {
     "failed": "fails on the base",
     "skipped": "is skipped on the base",
     "unloaded": "does not load on the base",
+    "unloaded-unrelated": "does not load on the base for an unrelated reason",
     "absent": "did not run on the base",
     "mixed": "has more than one result on the base",
 }
 _NOW = {"failed": "fails", "skipped": "is skipped"}
 _MESSAGE_LIMIT = 200
+_SUPPORT_DIRS = frozenset(
+    {"test", "tests", "spec", "specs", "__tests__", "fixtures", "__fixtures__", "__mocks__"}
+)
+_SUPPORT_FILES = frozenset({"conftest.py"})
+_RELATIVE_SPEC = re.compile(r"(?<![A-Za-z0-9_./-])(\.\.?/[^\s'\"`()[\]{},;:]+)")
+_ERROR_LINE = re.compile(r"^(?:E\s+)?([A-Za-z_]*Error|Cannot find|Failed to load|ENOENT)\b")
 
 
 class _NoReport(Exception):
@@ -47,24 +55,89 @@ class _NoReport(Exception):
 
 @dataclass(frozen=True)
 class _Base:
-    unloaded: frozenset[str]
+    unloaded: Mapping[str, str]
+    accepted_unloaded: frozenset[str]
     states: Mapping[tuple[str, str], frozenset[str]]
 
     def state(self, case: Case) -> str:
         if case.file in self.unloaded:
-            return "unloaded"
+            return "unloaded" if case.file in self.accepted_unloaded else "unloaded-unrelated"
         found = self.states.get((case.file, case.full_name), frozenset[str]())
         if len(found) == 1:
             return next(iter(found))
         return "mixed" if found else "absent"
 
 
-def _base(report: Report) -> _Base:
+def _is_test_support(path: str) -> bool:
+    parts = PurePosixPath(path).parts
+    if parts[-1] in _SUPPORT_FILES:
+        return True
+    return any(part.lower() in _SUPPORT_DIRS for part in parts[:-1])
+
+
+def _test_support_files(context: Context) -> list[str]:
+    tests = set(context.tests)
+    return [name for name in context.changed if name not in tests and _is_test_support(name)]
+
+
+def _product_changes(context: Context) -> list[str]:
+    tests = set(context.tests)
+    return [name for name in context.changed if name not in tests and not _is_test_support(name)]
+
+
+def _error_summary(error: LoadError) -> str:
+    if error.text:
+        matched = [
+            line.strip().removeprefix("E").strip()
+            for line in error.text.splitlines()
+            if _ERROR_LINE.match(line.strip())
+        ]
+        if matched:
+            return matched[-1][:_MESSAGE_LIMIT]
+    return error.message[:_MESSAGE_LIMIT]
+
+
+def _file_identifiers(path: str) -> set[str]:
+    pure = PurePosixPath(path)
+    no_ext = path[: -len(pure.suffix)] if pure.suffix else path
+    names = {path, no_ext}
+    if pure.stem == "index" and pure.parent != PurePosixPath("."):
+        names.add(pure.parent.as_posix())
+    if path.endswith(".py"):
+        mod = no_ext.removesuffix("/__init__")
+        names.add(mod.replace("/", "."))
+        if mod.startswith("src/"):
+            names.add(mod[4:].replace("/", "."))
+    return {name for name in names if name}
+
+
+def _names_changed_file(test_file: str, text: str, changed: Sequence[str]) -> bool:
+    if not changed:
+        return False
+    idents = {ident for path in changed for ident in _file_identifiers(path)}
+    for ident in idents:
+        if re.search(rf"(?<![A-Za-z0-9_./-]){re.escape(ident)}(?![A-Za-z0-9_./-])", text):
+            return True
+    base_dir = posixpath.dirname(test_file)
+    for found in _RELATIVE_SPEC.findall(text):
+        resolved = posixpath.normpath(posixpath.join(base_dir, found)).removeprefix("./")
+        if resolved in idents:
+            return True
+    return False
+
+
+def _base(report: Report, changed: Sequence[str]) -> _Base:
     states: dict[tuple[str, str], frozenset[str]] = {}
     for case in report.tests:
         key = (case.file, case.full_name)
         states[key] = states.get(key, frozenset()) | {case.status}
-    return _Base(frozenset(error.file for error in report.load_errors), states)
+    unloaded = {error.file: _error_summary(error) for error in report.load_errors}
+    accepted = frozenset(
+        error.file
+        for error in report.load_errors
+        if _names_changed_file(error.file, f"{error.message}\n{error.text}", changed)
+    )
+    return _Base(unloaded, accepted, states)
 
 
 def _report_problem(error: Exception) -> str:
@@ -94,7 +167,13 @@ def _place_test(source: Path, target: Path, inside: Path) -> None:
 
 def _copy_tests(context: Context, tree: Path) -> None:
     inside = tree.resolve()
-    names = dict.fromkeys([*context.tests, *(n for n in context.changed if is_test_support(n))])
+    names = dict.fromkeys(
+        [
+            *context.tests,
+            *(n for n in context.changed if is_test_support(n)),
+            *_test_support_files(context),
+        ]
+    )
     for name in names:
         try:
             _place_test(context.root / name, tree / name, inside)
@@ -174,6 +253,13 @@ def _tests_of(scenario: Scenario, head: Report) -> list[Case]:
     ]
 
 
+def _base_detail(case: Case, base: _Base) -> str:
+    state = base.state(case)
+    label = _ON_BASE[state]
+    message = base.unloaded.get(case.file, "")
+    return f"{label}: {message}" if message else label
+
+
 def _unproven(scenario: Scenario, head: Report, base: _Base) -> str | None:
     """Why the scenario's tests do not prove it, or None when they do."""
     cases = _tests_of(scenario, head)
@@ -187,13 +273,13 @@ def _unproven(scenario: Scenario, head: Report, base: _Base) -> str | None:
     if not off:
         return None
     rule = f"is tagged {PASSES_ON_BASE}" if scenario.passes_on_base else "must fail on the base"
-    return f'{scenario.id} {rule}, but "{off[0].full_name}" {_ON_BASE[base.state(off[0])]}'
+    return f'{scenario.id} {rule}, but "{off[0].full_name}" {_base_detail(off[0], base)}'
 
 
 def _summary(found: Sequence[Scenario], unloaded: Sequence[str]) -> str:
     kept = sum(scenario.passes_on_base for scenario in found)
     text = f"{len(found)} scenarios: {len(found) - kept} fail on the base and pass now"
-    note = f" ({', '.join(unloaded)}: the test file does not load on the base)" if unloaded else ""
+    note = f" ({'; '.join(unloaded)})" if unloaded else ""
     return f"{text}, {kept} pass on both{note}"
 
 
@@ -215,8 +301,11 @@ def _group_by_lock(
 def _run_group(
     context: Context, line: str, lock_sha: str | None, group_files: tuple[str, ...]
 ) -> tuple[Report, _Base]:
+    product = _product_changes(context)
     if lock_sha is None:
-        return _run(context, line, context.root, "HEAD", "head"), _base(_base_report(context, line))
+        return _run(context, line, context.root, "HEAD", "head"), _base(
+            _base_report(context, line), product
+        )
     promoted = product_support_files(context.root, context.settings, context.changed)
     run_ctx = replace(context, tests=group_files)
     lock_support = _test_and_support_at(context.root, context.settings, lock_sha, promoted)
@@ -234,7 +323,21 @@ def _run_group(
         "the base commit",
         f"base-{lock_sha[:8]}",
     )
-    return head, _base(base_report)
+    return head, _base(base_report, product)
+
+
+def _unloaded_entries(found: Sequence[Scenario], head: Report, base: _Base) -> list[str]:
+    notes: list[str] = []
+    for scenario in found:
+        files = dict.fromkeys(
+            case.file for case in _tests_of(scenario, head) if base.state(case) == "unloaded"
+        )
+        if files:
+            first = next(iter(files))
+            error = base.unloaded[first]
+            detail = f": {error[:_MESSAGE_LIMIT]}" if error else ""
+            notes.append(f"{scenario.id}: the test file does not load on the base{detail}")
+    return notes
 
 
 def _prove(story: Story, found: Sequence[Scenario], line: str) -> Result:
@@ -261,11 +364,7 @@ def _prove(story: Story, found: Sequence[Scenario], line: str) -> Result:
         reasons += [
             reason for scenario in group_scenarios if (reason := _unproven(scenario, head, base))
         ]
-        unloaded += [
-            scenario.id
-            for scenario in group_scenarios
-            if any(base.state(case) == "unloaded" for case in _tests_of(scenario, head))
-        ]
+        unloaded += _unloaded_entries(group_scenarios, head, base)
     if reasons:
         return Result(NAME, "fail", "; ".join(reasons), approvals=used)
     return Result(NAME, "pass", _summary(found, unloaded), approvals=used)

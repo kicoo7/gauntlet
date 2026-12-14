@@ -233,7 +233,7 @@ def test_a_test_file_that_does_not_load_on_the_base_counts_as_failing_there(
     assert result.code == 0
     assert result.out == (
         "PASS scenarios: 2 scenarios: 2 fail on the base and pass now, 0 pass on both "
-        "(S1: the test file does not load on the base)\n"
+        "(S1: the test file does not load on the base: Cannot find module 'src/discount.ts')\n"
     )
 
 
@@ -244,7 +244,7 @@ def test_a_tagged_scenario_whose_test_file_does_not_load_on_the_base_fails(
 
     assert gate(run_cli, js_repo).out == (
         'FAIL scenarios: S2 is tagged @passes-on-base, but "S2 adds the prices" does not load on '
-        "the base\n"
+        "the base: Cannot find module 'src/discount.ts'\n"
     )
 
 
@@ -562,3 +562,94 @@ def test_a_problem_with_the_ids_of_the_scenarios_fails_whatever_part_is_named(
     first = run_cli("gate", "--only", "scenarios", "--part", "1", cwd=js_repo.root)
 
     assert first.out == "FAIL scenarios: S1 names more than one scenario\n"
+
+
+def test_an_unrelated_base_load_error_fails_even_with_no_product_change(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.story_branch()
+    js_repo.write(".gitignore", "node_modules/\ngenerated/\n")
+    js_repo.write(".gauntlet.json", json.dumps({"commands": {"scenarioTest": SCENARIO_TEST}}))
+    js_repo.write(
+        TEST_FILE,
+        "needs generated/client.ts\ntest S1 already true on base | src/cart.ts | reduce\n",
+    )
+    js_repo.commit("Add test needing ignored generated file")
+    js_repo.write("generated/client.ts", "export const ok = true;\n")
+    js_repo.write(".gauntlet/plan.md", "```gherkin\nScenario: S1 already true on base\n```\n")
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 1
+    assert "does not load on the base for an unrelated reason" in result.out
+    assert "Cannot find module 'generated/client.ts'" in result.out
+
+
+def test_a_changed_test_helper_is_copied_into_the_base_tree(js_repo: Repo, run_cli: RunCli) -> None:
+    js_repo.story_branch()
+    js_repo.write(".gauntlet.json", json.dumps({"commands": {"scenarioTest": SCENARIO_TEST}}))
+    js_repo.write("spec/helpers.ts", "export const make = () => 1;\n")
+    js_repo.write(
+        TEST_FILE,
+        "needs spec/helpers.ts\ntest S1 already true on base | src/cart.ts | reduce\n",
+    )
+    js_repo.commit("Add test with helper and no product change")
+    js_repo.write(".gauntlet/plan.md", "```gherkin\nScenario: S1 already true on base\n```\n")
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 1
+    assert result.out == (
+        'FAIL scenarios: S1 must fail on the base, but "S1 already true on base" passes on the '
+        "base\n"
+    )
+
+
+def test_a_python_test_importing_a_new_module_passes_and_prints_the_error(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    pytest_cmd = (
+        f"PYTHONPATH=src {shlex.quote(sys.executable)} -m pytest -q -p no:cacheprovider "
+        "--continue-on-collection-errors --junitxml={out} {tests}"
+    )
+    python_repo.story_branch()
+    python_repo.write(".gauntlet.json", json.dumps({"commands": {"scenarioTest": pytest_cmd}}))
+    python_repo.write("src/shop/discount.py", "def apply(x: float) -> float:\n    return x * 0.9\n")
+    python_repo.write(
+        "tests/test_discount.py",
+        "from shop.discount import apply\n\n\ndef test_s1_applies() -> None:\n"
+        "    assert apply(10) == 9.0\n",
+    )
+    python_repo.commit("Add discount module")
+    python_repo.write(".gauntlet/plan.md", "```gherkin\nScenario: S1 applies\n```\n")
+
+    result = gate(run_cli, python_repo)
+
+    assert result.code == 0
+    assert "does not load on the base" in result.out
+    assert "No module named 'shop.discount'" in result.out
+
+
+def test_a_python_test_failing_to_load_an_unrelated_module_fails(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    pytest_cmd = (
+        f"PYTHONPATH=src {shlex.quote(sys.executable)} -m pytest -q -p no:cacheprovider "
+        "--continue-on-collection-errors --junitxml={out} {tests}"
+    )
+    python_repo.story_branch()
+    python_repo.write(".gitignore", ".venv/\nsrc/generated.py\n")
+    python_repo.write(".gauntlet.json", json.dumps({"commands": {"scenarioTest": pytest_cmd}}))
+    python_repo.write(
+        "tests/test_discount.py",
+        "import generated\n\n\ndef test_s1_always_passes() -> None:\n    assert generated.OK\n",
+    )
+    python_repo.commit("Add test importing ignored generated file")
+    python_repo.write("src/generated.py", "OK = True\n")
+    python_repo.write(".gauntlet/plan.md", "```gherkin\nScenario: S1 always passes\n```\n")
+
+    result = gate(run_cli, python_repo)
+
+    assert result.code == 1
+    assert "does not load on the base for an unrelated reason" in result.out
+    assert "No module named 'generated'" in result.out
