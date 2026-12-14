@@ -4,8 +4,8 @@ import sys
 from collections.abc import Callable, Sequence
 from typing import NamedTuple
 
-from gauntlet import __version__, config, git_ops
-from gauntlet.errors import EXIT_OK, EXIT_USAGE, UsageError
+from gauntlet import __version__, config, gate, git_ops
+from gauntlet.errors import EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE, UsageError
 
 PROG = "gauntlet-next"
 HOOK_API = 1
@@ -45,13 +45,17 @@ def _gate(args: argparse.Namespace) -> Outcome:
             "create a story branch (git switch -c <branch-name>), commit the work there, then "
             f"run {PROG} gate again",
         )
-    return _not_built("gate")
+    verdict = gate.run(root, settings, args.base, args.only, args.json)
+    return Outcome(EXIT_OK if verdict.ok else EXIT_CHECK_FAILED, verdict.next_step)
 
 
 def _tree_create(args: argparse.Namespace) -> Outcome:
     root = config.repo_root()
     settings = config.load(root)
-    commit = git_ops.base_commit(root, settings.default_branch, args.ref)
+    if args.ref:
+        commit = git_ops.resolve_commit(root, args.ref)
+    else:
+        commit = git_ops.base_commit(root, settings.default_branch)
     name = args.name or f"{commit[:12]}-{secrets.token_hex(3)}"
     print(git_ops.create_tree(root, commit, name, settings.dep_dirs))
     return Outcome(
@@ -97,14 +101,25 @@ def _add_tree_actions(tree: argparse.ArgumentParser) -> None:
     remove.add_argument("name", help="the name the tree was created with")
 
 
+def _add_gate_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--base",
+        metavar="REF",
+        help="compare with the commit where HEAD left REF (default: origin/<default branch>)",
+    )
+    parser.add_argument("--only", choices=gate.CHECKS, help="run just this check")
+    parser.add_argument(
+        "--json", action="store_true", help="print one JSON object instead of a line per check"
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=PROG, description="Model-free checks for the work of a coding agent."
     )
     commands = parser.add_subparsers(dest="command", required=True, metavar="<command>")
-    gate = commands.add_parser("gate", help="check the story branch against its base commit")
-    gate.add_argument(
-        "--base", metavar="REF", help="compare with this commit instead of the merge base"
+    _add_gate_options(
+        commands.add_parser("gate", help="check the story branch against its base commit")
     )
     _add_tree_actions(commands.add_parser("tree", help="create or remove a throwaway git worktree"))
     commands.add_parser("hook-api", help="print the hook API version")

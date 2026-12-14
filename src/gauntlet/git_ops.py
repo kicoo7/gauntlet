@@ -1,3 +1,4 @@
+import hashlib
 import os
 import re
 import shutil
@@ -135,18 +136,38 @@ def resolve_commit(root: Path, ref: str) -> str:
     return out.strip()
 
 
-def base_commit(root: Path, default_branch: str, base: str | None = None) -> str:
-    """The commit the work is compared with: `base` when given, else the commit where HEAD left
-    `origin/<default_branch>`."""
-    if base:
-        return resolve_commit(root, base)
-    out = try_git("merge-base", "HEAD", f"refs/remotes/origin/{default_branch}", cwd=root)
-    if not out:
+def base_commit(root: Path, default_branch: str, ref: str | None = None) -> str:
+    """The commit the work is compared with: where HEAD left `ref`, or `origin/<default_branch>`
+    when no ref is given."""
+    target = resolve_commit(root, ref) if ref else f"refs/remotes/origin/{default_branch}"
+    out = try_git("merge-base", "HEAD", target, cwd=root)
+    if out:
+        return out.strip()
+    if ref:
         raise UsageError(
-            f"HEAD has no commit in common with origin/{default_branch}",
-            f"run git fetch origin {default_branch}, or pass --base <ref>, then run again",
+            f"HEAD has no commit in common with '{ref}'",
+            "pass a --base <ref> that shares history with this branch, then run again",
         )
-    return out.strip()
+    raise UsageError(
+        f"HEAD has no commit in common with origin/{default_branch}",
+        f"run git fetch origin {default_branch}, or pass --base <ref>, then run again",
+    )
+
+
+def uncommitted(root: Path) -> list[str]:
+    """The files with uncommitted changes and the untracked files git does not ignore."""
+    out = git(
+        "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", cwd=root
+    )
+    fields = iter(out.split("\0"))
+    names: list[str] = []
+    for entry in fields:
+        if entry:
+            names.append(entry[3:])
+            if entry[0] in "RC" or entry[1] in "RC":
+                # The old name of a renamed or copied file follows in a field of its own.
+                next(fields, "")
+    return names
 
 
 def _untracked(root: Path) -> list[str]:
@@ -260,8 +281,17 @@ def changed_lines(
     return ranges
 
 
+def _cache_dir() -> Path:
+    given = os.environ.get("XDG_CACHE_HOME", "")
+    return Path(given) if os.path.isabs(given) else Path.home() / ".cache"
+
+
 def trees_dir(root: Path) -> Path:
-    return state_dir(root) / "trees"
+    """The folder that holds the throwaway trees of the clone `root` belongs to, one folder per
+    clone. It lies outside the git directory because test runners such as Jest skip every file
+    below a `.git` folder."""
+    key = hashlib.sha256(os.fsencode(common_dir(root))).hexdigest()[:12]
+    return (_cache_dir() / "gauntlet" / "trees" / key).resolve()
 
 
 def tree_path(root: Path, name: str) -> Path:
@@ -301,8 +331,11 @@ def link_deps(root: Path, tree: Path, dep_dirs: Sequence[str]) -> list[str]:
 
 
 def _tracked_deps(tree: Path, names: set[str]) -> set[str]:
+    # A leftover folder that is no worktree tracks nothing, and there git would answer for
+    # whatever repository happens to lie around the folder.
+    listed = try_git("ls-files", "-z", cwd=tree) if os.path.lexists(tree / ".git") else None
     tracked: set[str] = set()
-    for path in git("ls-files", "-z", cwd=tree).split("\0"):
+    for path in (listed or "").split("\0"):
         parts = path.split("/")
         tracked.update("/".join(parts[: i + 1]) for i, part in enumerate(parts) if part in names)
     return tracked
@@ -356,7 +389,13 @@ def create_tree(root: Path, commit: str, name: str, dep_dirs: Sequence[str]) -> 
             f"a tree named '{name}' already exists at {path}",
             f"pick another --name, or run gauntlet-next tree remove {name} first",
         )
-    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise UsageError(
+            f"the folder for throwaway trees could not be created: {error}",
+            "set XDG_CACHE_HOME to a folder you can write to, then run the same command again",
+        ) from error
     # No hooks: a post-checkout hook of the repository must not run for a throwaway tree.
     hooks_off = f"core.hooksPath={os.devnull}"
     git("-c", hooks_off, "worktree", "add", "--detach", str(path), commit, cwd=root)

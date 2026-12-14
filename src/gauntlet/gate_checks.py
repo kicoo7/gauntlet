@@ -1,0 +1,137 @@
+import os
+import re
+import shlex
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Literal, NamedTuple
+
+from gauntlet import git_ops
+from gauntlet.config import Config
+from gauntlet.errors import UsageError
+
+TAIL_LINES = 40
+NAMED_FILES = 5
+
+_PLACEHOLDER = re.compile(r"\{(files|tests|out)\}")
+_GLOB_TOKEN = re.compile(r"\*\*/|\*\*|\*|\?|[^*?]+")
+_GLOB_PART = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
+
+
+@dataclass(frozen=True)
+class Result:
+    name: str
+    status: Literal["pass", "fail", "skip"]
+    detail: str
+    output: str | None = None
+
+
+@dataclass(frozen=True)
+class Context:
+    """What every check of one gate run works with. `files` and `tests` are the changed source
+    and test files that still exist, and `scratch` is a folder for the reports of this run."""
+
+    root: Path
+    settings: Config
+    base: str
+    files: tuple[str, ...]
+    tests: tuple[str, ...]
+    scratch: Path
+
+
+class Ran(NamedTuple):
+    code: int
+    output: str
+
+
+def glob_pattern(glob: str) -> re.Pattern[str]:
+    """`glob` as a pattern for a whole path: `*` and `?` stay inside one folder, `**` crosses
+    folders and `**/` also matches no folder at all."""
+    parts = (_GLOB_PART.get(token) or re.escape(token) for token in _GLOB_TOKEN.findall(glob))
+    return re.compile("".join(parts))
+
+
+def context(root: Path, settings: Config, base: str, scratch: Path) -> Context:
+    present, _ = git_ops.changed_files(root, base)
+    here = [name for name in present if (root / name).is_file()]
+    globs = [glob_pattern(glob) for glob in settings.test_globs]
+    return Context(
+        root=root,
+        settings=settings,
+        base=base,
+        files=tuple(name for name in here if PurePosixPath(name).suffix in settings.source_exts),
+        tests=tuple(name for name in here if any(glob.fullmatch(name) for glob in globs)),
+        scratch=scratch,
+    )
+
+
+def empty_list(line: str, context: Context) -> str | None:
+    """Why the command line has nothing to run on: it names a list of files that is empty."""
+    used = set(_PLACEHOLDER.findall(line))
+    if "files" in used and not context.files:
+        return "no changed source file"
+    if "tests" in used and not context.tests:
+        return "no changed test file"
+    return None
+
+
+def _safe_path(path: str) -> str:
+    return f"./{path}" if path.startswith("-") else path
+
+
+def expand(line: str, context: Context, out: Path) -> str:
+    values = {
+        "files": shlex.join(_safe_path(path) for path in context.files),
+        "tests": shlex.join(_safe_path(path) for path in context.tests),
+        "out": shlex.quote(str(out)),
+    }
+    return _PLACEHOLDER.sub(lambda found: values[found[1]], line)
+
+
+def run_shell(line: str, cwd: Path) -> Ran:
+    """Run the command line with the shell in `cwd` and return its exit code with everything it
+    wrote to stdout and stderr, in the order it was written."""
+    clean = {
+        name: value for name, value in os.environ.items() if name not in git_ops.SCRUBBED_GIT_ENV
+    }
+    try:
+        done = subprocess.run(
+            line,
+            shell=True,
+            cwd=cwd,
+            env=clean,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+    except OSError as error:
+        raise UsageError(f"the shell could not start in {cwd}: {error}") from error
+    return Ran(done.returncode, done.stdout.decode("utf-8", errors="replace"))
+
+
+def tail(output: str) -> str:
+    return "\n".join(output.splitlines()[-TAIL_LINES:])
+
+
+def clean_tree(context: Context) -> Result:
+    names = git_ops.uncommitted(context.root)
+    if not names:
+        return Result("clean-tree", "pass", "nothing uncommitted or untracked")
+    more = f", and {len(names) - NAMED_FILES} more" if len(names) > NAMED_FILES else ""
+    shown = ", ".join(names[:NAMED_FILES])
+    return Result("clean-tree", "fail", f"uncommitted or untracked: {shown}{more}")
+
+
+def command(context: Context, name: str, line: str | None) -> Result:
+    """Run one configured command line: it passes when the command exits with 0."""
+    if not line:
+        return Result(name, "skip", "no command configured")
+    nothing = empty_list(line, context)
+    if nothing:
+        return Result(name, "skip", nothing)
+    ran = run_shell(expand(line, context, context.scratch / f"{name}.json"), context.root)
+    shown = " ".join(line.split())
+    if ran.code == 0:
+        return Result(name, "pass", shown)
+    return Result(name, "fail", f"exit code {ran.code}: {shown}", tail(ran.output))

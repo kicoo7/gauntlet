@@ -131,6 +131,16 @@ def isolated_git(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def isolated_cache(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    """Keep throwaway trees out of the developer's own cache folder."""
+    cache = tmp_path_factory.mktemp("cache").resolve()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
+    return cache
+
+
 @pytest.fixture
 def js_repo(tmp_path: Path) -> Repo:
     return _build(tmp_path.resolve(), JS_FILES, JS_DEPENDENCIES, "src/cart.ts")
