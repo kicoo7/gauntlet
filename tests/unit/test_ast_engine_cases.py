@@ -1272,3 +1272,45 @@ def test_q1_q2_q3_q4_q6_structural_conditional_skip_keys_distinguish_bypasses() 
     assert ast_engine.conditional_skips("t.test.ts", nested) != ast_engine.conditional_skips(
         "t.test.ts", flat
     )
+
+
+def test_s1_s2_nested_call_second_args_preserved_and_nested_defs_omitted() -> None:
+    # S1: second string arg on nested calls inside a JS condition must not be dropped.
+    assert ast_engine.conditional_skips(
+        "t.test.ts",
+        'test.skip(!fs.existsSync(path.join(__dirname, ".auth/user.json")), "needs auth");\n',
+    ) != ast_engine.conditional_skips(
+        "t.test.ts",
+        'test.skip(!fs.existsSync(path.join(__dirname, ".auth/nope.json")), "needs auth");\n',
+    )
+    assert ast_engine.conditional_skips(
+        "t.test.ts", 'test.skip(semver.lt(process.version, "18.0.0"));\n'
+    ) != ast_engine.conditional_skips(
+        "t.test.ts", 'test.skip(semver.lt(process.version, "999.0.0"));\n'
+    )
+    assert ast_engine.conditional_skips(
+        "t.test.ts", 'test.skip(!Object.hasOwn(process.env, "DATABASE_URL"));\n'
+    ) != ast_engine.conditional_skips(
+        "t.test.ts", 'test.skip(!Object.hasOwn(process.env, "NOPE"));\n'
+    )
+
+    # S2: adding a test or editing a fixture inside an if/else-skip block keeps the same key.
+    before = (
+        "if HAS_DOCKER:\n"
+        "    def test_a():\n"
+        "        assert True\n"
+        "else:\n"
+        "    pytest.skip('no docker', allow_module_level=True)\n"
+    )
+    after = (
+        "if HAS_DOCKER:\n"
+        "    def test_a():\n"
+        "        assert True\n"
+        "    def test_b():\n"
+        "        assert 1 + 1 == 2\n"
+        "else:\n"
+        "    pytest.skip('no docker', allow_module_level=True)\n"
+    )
+    assert ast_engine.conditional_skips("t.py", before) == ast_engine.conditional_skips(
+        "t.py", after
+    )

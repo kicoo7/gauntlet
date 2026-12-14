@@ -523,6 +523,7 @@ def _statement_skips_block(parsed: Parsed, statement: Node, calls: frozenset[str
 
 
 _TRIVIA_PUNCT = frozenset({",", ";", "(", ")"})
+_SKIPPED_DEF_NODES = frozenset({"function_definition", "class_definition", "decorated_definition"})
 
 
 def _plain_string_value(parsed: Parsed, node: Node) -> str | None:
@@ -547,9 +548,10 @@ def _is_reason_arg(
     idx: int,
     skip_calls: frozenset[str],
     imp_calls: frozenset[str],
+    top_pw_call: Node | None = None,
 ) -> bool:
     if call.type == "call_expression":
-        return idx == 1 and arg.type == "string"
+        return call == top_pw_call and idx == 1 and arg.type == "string"
     fn = parsed.text(field(call, "function"))
     if arg.type == "keyword_argument":
         return fn in (skip_calls | imp_calls) and parsed.text(field(arg, "name")) == "reason"
@@ -561,7 +563,11 @@ def _is_reason_arg(
 
 
 def _call_sexp(
-    parsed: Parsed, node: Node, skip_calls: frozenset[str], imp_calls: frozenset[str]
+    parsed: Parsed,
+    node: Node,
+    skip_calls: frozenset[str],
+    imp_calls: frozenset[str],
+    top_pw_call: Node | None = None,
 ) -> str:
     fn_sexp = _ast_sexp(parsed, field(node, "function"), skip_calls, imp_calls)
     args_node = field(node, "arguments")
@@ -569,13 +575,17 @@ def _call_sexp(
     kept = [
         _ast_sexp(parsed, arg, skip_calls, imp_calls)
         for idx, arg in enumerate(raw_args)
-        if not _is_reason_arg(parsed, node, arg, idx, skip_calls, imp_calls)
+        if not _is_reason_arg(parsed, node, arg, idx, skip_calls, imp_calls, top_pw_call)
     ]
     return f"({node.type} {fn_sexp} (args {' '.join(kept)}))"
 
 
 def _ast_sexp(
-    parsed: Parsed, node: Node, skip_calls: frozenset[str], imp_calls: frozenset[str]
+    parsed: Parsed,
+    node: Node,
+    skip_calls: frozenset[str],
+    imp_calls: frozenset[str],
+    top_pw_call: Node | None = None,
 ) -> str:
     """Structural AST key preserving node types, branches, clauses, tuples, operator precedence,
     and template literals, while normalising whitespace, comments, trailing commas, redundant
@@ -585,14 +595,18 @@ def _ast_sexp(
     if (plain := _plain_string_value(parsed, node)) is not None:
         return f"(str {plain})"
     if node.type in ("call", "call_expression"):
-        return _call_sexp(parsed, node, skip_calls, imp_calls)
+        return _call_sexp(parsed, node, skip_calls, imp_calls, top_pw_call)
     children = [
         child
         for child in node.children
-        if child.type != "comment" and child.type not in _TRIVIA_PUNCT
+        if child.type != "comment"
+        and child.type not in _TRIVIA_PUNCT
+        and not (node.type == "block" and child.type in _SKIPPED_DEF_NODES)
     ]
     if not children:
-        return f"({node.type} {json.dumps(parsed.text(node))})"
+        return (
+            "(block)" if node.type == "block" else f"({node.type} {json.dumps(parsed.text(node))})"
+        )
     parts = " ".join(_ast_sexp(parsed, child, skip_calls, imp_calls) for child in children)
     return f"({node.type} {parts})"
 
@@ -656,7 +670,8 @@ def _script_conditional_skips(parsed: Parsed) -> list[str]:
         if node.type == "expression_statement":
             pw = _playwright_annotation_call(parsed, node, aliases)
             if pw is not None and not _is_unconditional_pw_call(parsed, pw):
-                found.append(f"{json.dumps(list(titles))}: {_ast_sexp(parsed, pw, empty, empty)}")
+                sexp = _ast_sexp(parsed, pw, empty, empty, top_pw_call=pw)
+                found.append(f"{json.dumps(list(titles))}: {sexp}")
                 continue
         call = _script_call(parsed, node, aliases, opt_vars)
         if call is not None:
