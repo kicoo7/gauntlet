@@ -44,7 +44,8 @@ def _gate(args: argparse.Namespace) -> Outcome:
             "create a story branch (git switch -c <branch-name>), commit the work there, then "
             f"run {PROG} gate again",
         )
-    verdict = gate.run(root, settings, args.base, args.only, args.json)
+    options = gate.Options(args.base, args.only, args.json, args.no_baseline_cache)
+    verdict = gate.run(root, settings, options)
     return Outcome(EXIT_OK if verdict.ok else EXIT_CHECK_FAILED, verdict.next_step)
 
 
@@ -56,7 +57,7 @@ def _tree_create(args: argparse.Namespace) -> Outcome:
     else:
         commit = git_ops.base_commit(root, settings.default_branch)
     name = args.name or f"{commit[:12]}-{secrets.token_hex(3)}"
-    print(git_ops.create_tree(root, commit, name, settings.dep_dirs))
+    print(git_ops.create_tree(root, commit, name, settings.dep_dirs, settings.link_paths))
     return Outcome(
         EXIT_OK,
         f"run what you need inside that folder, then remove it with {PROG} tree remove {name}",
@@ -124,6 +125,11 @@ def _add_gate_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--only", choices=gate.CHECKS, help="run just this check")
     parser.add_argument(
         "--json", action="store_true", help="print one JSON object instead of a line per check"
+    )
+    parser.add_argument(
+        "--no-baseline-cache",
+        action="store_true",
+        help="measure the base commit again instead of reading its cached baseline",
     )
 
 

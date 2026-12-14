@@ -4,7 +4,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-from gauntlet import gate_checks, git_ops, linters, scenarios
+from gauntlet import baseline, gate_checks, git_ops, linters, scenarios
+from gauntlet.baseline import Baseline
 from gauntlet.config import Config
 from gauntlet.gate_checks import Context, Result
 
@@ -42,7 +43,12 @@ def _show(result: Result) -> None:
         print(result.output, flush=True)
 
 
-def _as_json(base: str, done: Sequence[Result]) -> dict[str, object]:
+def _measured(found: Baseline) -> str:
+    how = "cached" if found.cached else f"measured in {found.seconds:.1f}s"
+    return f"baseline {found.sha[:12]}: {how}"
+
+
+def _as_json(base: str, measured: Baseline | None, done: Sequence[Result]) -> dict[str, object]:
     checks: list[dict[str, str]] = []
     for result in done:
         entry = {"name": result.name, "status": result.status, "detail": result.detail}
@@ -50,7 +56,10 @@ def _as_json(base: str, done: Sequence[Result]) -> dict[str, object]:
             entry["output"] = result.output
         checks.append(entry)
     ok = all(result.status != "fail" for result in done)
-    return {"ok": ok, "base": base, "checks": checks}
+    if measured is None:
+        return {"ok": ok, "base": base, "checks": checks}
+    about = {"sha": measured.sha, "cached": measured.cached}
+    return {"ok": ok, "base": base, "baseline": about, "checks": checks}
 
 
 def _verdict(done: Sequence[Result], only: str | None) -> Verdict:
@@ -67,20 +76,40 @@ def _verdict(done: Sequence[Result], only: str | None) -> Verdict:
     return Verdict(True, "the gate passed, continue to review")
 
 
-def run(
-    root: Path, settings: Config, base_ref: str | None, only: str | None, as_json: bool
-) -> Verdict:
-    """Run the checks in order, print one line per check (or one JSON object) on stdout and say
-    whether any failed. `base_ref` moves the comparison to where HEAD left that ref."""
+class Options(NamedTuple):
+    """How one gate run was asked for. `base_ref` moves the comparison to where HEAD left that
+    ref, `only` names the one check to run and `fresh_baseline` measures the base commit again
+    instead of reading its cached baseline."""
+
+    base_ref: str | None = None
+    only: str | None = None
+    as_json: bool = False
+    fresh_baseline: bool = False
+
+
+def _baseline(root: Path, settings: Config, base: str, options: Options) -> Baseline | None:
+    # No check reads the baseline yet, so a run of one check does not pay for measuring it.
+    if options.only:
+        return None
+    found = baseline.load(root, settings, base, options.fresh_baseline)
+    if not options.as_json:
+        print(_measured(found), flush=True)
+    return found
+
+
+def run(root: Path, settings: Config, options: Options) -> Verdict:
+    """Load the baseline of the base commit, run the checks in order, print one line for the
+    baseline and one per check (or one JSON object) on stdout and say whether any failed."""
     git_ops.exclude_local_paths(root)
-    base = git_ops.base_commit(root, settings.default_branch, base_ref)
+    base = git_ops.base_commit(root, settings.default_branch, options.base_ref)
+    measured = _baseline(root, settings, base, options)
     done: list[Result] = []
     with tempfile.TemporaryDirectory(prefix="gauntlet-gate-") as scratch:
         context = gate_checks.context(root, settings, base, Path(scratch).resolve())
-        for name in [only] if only else CHECKS:
+        for name in [options.only] if options.only else CHECKS:
             done.append(_check(name, context, done))
-            if not as_json:
+            if not options.as_json:
                 _show(done[-1])
-    if as_json:
-        print(json.dumps(_as_json(base, done)))
-    return _verdict(done, only)
+    if options.as_json:
+        print(json.dumps(_as_json(base, measured, done)))
+    return _verdict(done, options.only)

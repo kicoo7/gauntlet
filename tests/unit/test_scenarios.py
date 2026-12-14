@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from gauntlet import git_ops, scenarios
-from tests.conftest import Repo, Result, RunCli
+from tests.conftest import Repo, Result, RunCli, check_lines, trees
 
 RUNNER = Path(__file__).parents[1] / "fake_runner.py"
 SCENARIO_TEST = f"{shlex.quote(sys.executable)} {shlex.quote(str(RUNNER))} {{out}} {{tests}}"
@@ -59,12 +59,6 @@ def gate(run_cli: RunCli, repo: Repo) -> Result:
     return run_cli("gate", "--only", "scenarios", cwd=repo.root)
 
 
-def trees(repo: Repo) -> list[str]:
-    left = [path.name for path in git_ops.trees_dir(repo.root).glob("*")]
-    records = repo.git("worktree", "list", "--porcelain").count("worktree ")
-    return [*left, *["record"] * (records - 1)]
-
-
 def test_scenarios_that_fail_on_the_base_or_are_tagged_as_passing_there_are_proven(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
@@ -76,7 +70,7 @@ def test_scenarios_that_fail_on_the_base_or_are_tagged_as_passing_there_are_prov
     assert result.out.splitlines()[-1] == (
         "PASS scenarios: 2 scenarios: 1 fail on the base and pass now, 1 pass on both"
     )
-    assert result.out.splitlines()[0] == "PASS clean-tree: nothing uncommitted or untracked"
+    assert check_lines(result)[0] == "PASS clean-tree: nothing uncommitted or untracked"
     assert trees(js_repo) == []
 
 
@@ -379,6 +373,25 @@ def test_the_base_run_happens_in_a_tree_of_the_base_commit_with_dependencies_lin
     assert (base_commit, linked) == (base, "left-pad")
     assert not Path(there).exists()
     assert (js_repo.root / js_repo.dep_file).is_file()
+
+
+def test_the_tree_of_the_base_commit_gets_the_local_paths_of_link_paths(
+    js_repo: Repo, run_cli: RunCli, tmp_path: Path
+) -> None:
+    log = tmp_path / "runs.txt"
+    record = f"cat next-env.d.ts >> {shlex.quote(str(log))}"
+    story(js_repo, S1 + S2)
+    commands = {"scenarioTest": f"{record}; {SCENARIO_TEST}"}
+    js_repo.write(
+        ".gauntlet.json", json.dumps({"commands": commands, "linkPaths": ["next-env.d.ts"]})
+    )
+    js_repo.commit("Name the local file")
+    js_repo.write("next-env.d.ts", "local types\n")
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 0
+    assert log.read_text(encoding="utf-8") == "local types\nlocal types\n"
 
 
 def test_a_runner_that_finds_no_tests_below_a_git_folder_still_runs_on_the_base(

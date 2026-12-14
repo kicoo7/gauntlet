@@ -40,6 +40,7 @@ _ESCAPED = {
     b"t": b"\t",
     b"v": b"\v",
 }
+_FILE_MODES = ("100644", "100755")
 _DIFF = ("--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M")
 # Added and removed lines get their own markers, so a line of content can never be read as a
 # "+++ b/<file>" or "@@" header, and the prefixes hold whatever diff.noprefix and
@@ -281,6 +282,38 @@ def changed_lines(
     return ranges
 
 
+def files_at(root: Path, commit: str) -> dict[str, str]:
+    """{path: blob id} of every regular file `commit` holds. Links and submodules are left
+    out."""
+    files: dict[str, str] = {}
+    for entry in git("ls-tree", "-r", "-z", commit, cwd=root).split("\0"):
+        about, _, path = entry.partition("\t")
+        fields = about.split(" ")
+        if len(fields) == 3 and fields[0] in _FILE_MODES:
+            files[path] = fields[2]
+    return files
+
+
+def read_blobs(root: Path, blobs: Sequence[str]) -> list[bytes]:
+    """The content of each blob, in the order given, read with one git process."""
+    args = ("cat-file", "--batch")
+    done = _run(args, root, None, "".join(f"{blob}\n" for blob in blobs))
+    if done.returncode != 0:
+        reason = os.fsdecode(done.stderr).strip()[-600:]
+        raise UsageError(f"git {' '.join(args)} failed: {reason}")
+    contents: list[bytes] = []
+    position = 0
+    for blob in blobs:
+        # Each answer is "<id> blob <size>", a line feed, the content and one more line feed.
+        end = done.stdout.find(b"\n", position)
+        header = done.stdout[position : max(end, position)].split()
+        if header[1:2] != [b"blob"]:
+            raise UsageError(f"git cat-file found no file content under {blob}")
+        position = end + 1 + int(header[2]) + 1
+        contents.append(done.stdout[end + 1 : position - 1])
+    return contents
+
+
 def _cache_dir() -> Path:
     given = os.environ.get("XDG_CACHE_HOME", "")
     return Path(given) if os.path.isabs(given) else Path.home() / ".cache"
@@ -380,9 +413,32 @@ def _has_record(root: Path, tree: Path) -> bool:
     return os.path.realpath(tree) in {os.path.realpath(path) for path in recorded}
 
 
-def create_tree(root: Path, commit: str, name: str, dep_dirs: Sequence[str]) -> Path:
+def copy_local(root: Path, tree: Path, link_paths: Sequence[str]) -> list[str]:
+    """Copy each local file or folder of `link_paths` that the checkout at `root` has into the
+    throwaway tree, and return the ones copied. A path the tree has already keeps what the
+    commit holds there, and nothing is written through a link that leads out of the tree."""
+    copied: list[str] = []
+    inside = tree.resolve()
+    for name in link_paths:
+        source, target = root / name, tree / name
+        if not source.exists() or not target.parent.resolve().is_relative_to(inside):
+            continue
+        if os.path.lexists(target):
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_dir():
+            shutil.copytree(source, target, symlinks=True)
+        else:
+            shutil.copy2(source, target)
+        copied.append(name)
+    return copied
+
+
+def create_tree(
+    root: Path, commit: str, name: str, dep_dirs: Sequence[str], link_paths: Sequence[str]
+) -> Path:
     """Check `commit` out, detached, as the throwaway worktree `name`, with the checkout's
-    dependency folders linked in."""
+    dependency folders linked in and its local files and folders of `link_paths` copied in."""
     path = tree_path(root, name)
     if os.path.lexists(path):
         raise UsageError(
@@ -400,6 +456,15 @@ def create_tree(root: Path, commit: str, name: str, dep_dirs: Sequence[str]) -> 
     hooks_off = f"core.hooksPath={os.devnull}"
     git("-c", hooks_off, "worktree", "add", "--detach", str(path), commit, cwd=root)
     link_deps(root, path, dep_dirs)
+    try:
+        copy_local(root, path, link_paths)
+    except OSError as error:
+        remove_tree(root, name, dep_dirs)
+        raise UsageError(
+            f"a path of 'linkPaths' could not be copied into the tree '{name}': {error}",
+            "make the path readable or take it out of 'linkPaths' in .gauntlet.json, then run "
+            "the same command again",
+        ) from error
     return path
 
 

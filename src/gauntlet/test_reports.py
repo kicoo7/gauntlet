@@ -10,7 +10,7 @@ from xml.etree import ElementTree
 
 from gauntlet.config import Json
 
-_COLOUR = re.compile(r"\x1b\[[0-9;]*m")
+COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 _SUITE_HEADING = ("● Test suite failed to run",)
 _STATUS = {"passed": "passed", "failed": "failed"}
 _TEXT_LIMIT = 20_000
@@ -48,7 +48,7 @@ class Report:
     load_errors: tuple[LoadError, ...]
 
 
-def _relpath(path: str, root: Path) -> str:
+def relpath(path: str, root: Path) -> str:
     path = path.replace("\\", "/")
     if os.path.isabs(path):
         # On Windows no relative path leads from one drive to another.
@@ -58,7 +58,7 @@ def _relpath(path: str, root: Path) -> str:
 
 
 def _first_line(message: str, skip: Sequence[str] = ()) -> str:
-    lines = (line.strip() for line in _COLOUR.sub("", message).splitlines())
+    lines = (line.strip() for line in COLOUR.sub("", message).splitlines())
     return next((line for line in lines if line and line not in skip), "")
 
 
@@ -92,7 +92,7 @@ def _case(file: str, assertion: dict[str, Json]) -> Case:
     if status != "failed":
         return Case(file, title, full_name, status)
     messages = _texts(assertion.get("failureMessages"))
-    text = _COLOUR.sub("", "\n".join(messages))[:_TEXT_LIMIT]
+    text = COLOUR.sub("", "\n".join(messages))[:_TEXT_LIMIT]
     return Case(file, title, full_name, status, _first_line("".join(messages[:1])), text)
 
 
@@ -119,7 +119,7 @@ def jest_json(path: Path, root: Path) -> Report:
     tests: list[Case] = []
     load_errors: list[LoadError] = []
     for suite in _objects(raw.get("testResults")):
-        file = _relpath(_text(suite.get("name")) or _text(suite.get("testFilePath")), root)
+        file = relpath(_text(suite.get("name")) or _text(suite.get("testFilePath")), root)
         assertions = _objects(suite.get("assertionResults")) or _objects(suite.get("testResults"))
         files.append(file)
         tests += [_case(file, assertion) for assertion in assertions]
@@ -151,7 +151,7 @@ def _module_file(module: str, root: Path) -> str:
 def _junit_file(case: ElementTree.Element, root: Path) -> str:
     written = case.get("file")
     if written:
-        return _relpath(written, root)
+        return relpath(written, root)
     # pytest reports a file that does not load as a case without a class, named after the file.
     module = case.get("classname") or case.get("name") or ""
     return _module_file(module, root) if module else ""
@@ -176,7 +176,7 @@ def _junit_case(case: ElementTree.Element, root: Path) -> Case:
     if failure is None:
         return Case(file, title, full_name, status)
     said = [part for part in (failure.get("message"), failure.text) if part]
-    text = _COLOUR.sub("", "\n".join(said))[:_TEXT_LIMIT]
+    text = COLOUR.sub("", "\n".join(said))[:_TEXT_LIMIT]
     return Case(file, title, full_name, status, _first_line("".join(said[:1])), text)
 
 

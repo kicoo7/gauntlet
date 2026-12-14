@@ -6,7 +6,7 @@ import pytest
 
 from gauntlet import gate_checks
 from gauntlet.errors import UsageError
-from tests.conftest import Repo, Result, RunCli
+from tests.conftest import Repo, Result, RunCli, check_lines
 
 NO_PLAN = "SKIP scenarios: no .gauntlet/plan.md"
 NO_LINTER = "SKIP rules: no linter configured"
@@ -38,7 +38,7 @@ def test_a_story_branch_with_nothing_configured_passes_with_skips(
     result = run_cli("gate", cwd=repo.root)
 
     assert result.code == 0
-    assert result.out.splitlines() == [
+    assert check_lines(result) == [
         "PASS clean-tree: nothing uncommitted or untracked",
         "SKIP lint: no command configured",
         NO_LINTER,
@@ -55,7 +55,7 @@ def test_every_command_that_exits_with_0_passes(repo: Repo, run_cli: RunCli) -> 
     result = run_cli("gate", cwd=repo.root)
 
     assert result.code == 0
-    assert result.out.splitlines() == [
+    assert check_lines(result) == [
         "PASS clean-tree: nothing uncommitted or untracked",
         "PASS lint: true",
         NO_LINTER,
@@ -73,7 +73,7 @@ def test_a_failing_command_fails_the_gate_and_later_checks_still_run(
     result = run_cli("gate", cwd=repo.root)
 
     assert result.code == 1
-    assert result.out.splitlines() == [
+    assert check_lines(result) == [
         "PASS clean-tree: nothing uncommitted or untracked",
         "FAIL lint: exit code 3: echo 'cart.ts: unused variable'; exit 3",
         "cart.ts: unused variable",
@@ -140,7 +140,7 @@ def test_clean_tree_does_not_stop_the_other_checks(js_repo: Repo, run_cli: RunCl
     result = run_cli("gate", cwd=js_repo.root)
 
     assert result.code == 1
-    assert result.out.splitlines()[1:] == [
+    assert check_lines(result)[1:] == [
         "PASS lint: true",
         NO_LINTER,
         "SKIP types: no command configured",
@@ -234,7 +234,7 @@ def test_a_command_with_an_empty_list_is_skipped_with_the_reason(
     result = run_cli("gate", cwd=js_repo.root)
 
     assert result.code == 0
-    assert result.out.splitlines() == [
+    assert check_lines(result) == [
         "PASS clean-tree: nothing uncommitted or untracked",
         "SKIP lint: no changed source file",
         NO_LINTER,
@@ -306,6 +306,7 @@ def test_json_prints_one_object_and_keeps_the_next_line_on_stderr(
     assert json.loads(result.out) == {
         "ok": False,
         "base": fork,
+        "baseline": {"sha": fork, "cached": False},
         "checks": [
             {
                 "name": "clean-tree",
