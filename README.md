@@ -119,7 +119,7 @@ Switch the tools on in `.gauntlet.json`. `true` runs the tool's default command,
 |---|---|---|---|
 | `eslint` | `npx eslint --format json` | `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.mts`, `.cts` | `npm install --save-dev eslint` |
 | `oxlint` | `npx oxlint --format json` | the same | `npm install --save-dev oxlint` |
-| `ruff` | `ruff check --output-format json --exit-zero` | `.py` | `uv tool install ruff`, or `pip install ruff` |
+| `ruff` | `ruff check --no-fix --no-fix-only --force-exclude --output-format json --exit-zero` | `.py` | `uv tool install ruff`, or `pip install ruff` |
 | `ast-grep` | `ast-grep scan --json` | every extension in `sourceExts` | `npm install --global @ast-grep/cli`, or `brew install ast-grep` |
 
 The gate adds the file names to the end of the command line, shell-quoted. A command line of your own must print the tool's JSON on stdout, so keep the format option. Its exit code does not count: ESLint exits with 1 when it finds something.
@@ -139,11 +139,11 @@ src/new_name.ts:4: no-console (eslint): Unexpected console statement.
 
 A failure lists the hits of the rule in the file, at most 10 per file. The check cannot say which of them is the new one, only that there is one more than before.
 
-A tool that is not installed is left out, and the line says so with its install command: `PASS rules: ...; ran without ruff, which is not installed ('ruff' was not found, install it with ...)`. The default `npx` commands count as not installed when the tool is neither in `node_modules/.bin` nor on the `PATH`, so `npx` never downloads it. A tool that prints no JSON, on either side, fails the check and shows the last 40 lines it printed. The check is skipped when `linters` is empty, when no changed file belongs to a configured tool, or when none of the tools is installed.
+A tool that is not installed is left out, and the line says so with its install command: `PASS rules: ...; ran without ruff, which is not installed ('ruff' was not found, install it with ...)`. The default `ruff` and `ast-grep` commands also look in `.venv/bin` and `node_modules/.bin` before falling back to `PATH`, and the default `npx` commands count as not installed when the tool is neither in `node_modules/.bin` nor on the `PATH`, so `npx` never downloads it. A tool that prints no JSON, on either side, fails the check and shows the last 40 lines it printed. The check is skipped when `linters` is empty, when no changed file belongs to a configured tool, or when none of the tools is installed.
 
 Because both sides are measured with the rules of today, a story may add a rule, make one stricter or bring in a tool's configuration, and still touch files that break the rule already: only the hits the story adds count. The tree is made from `HEAD`, so commit a configuration change before you run the gate.
 
-A tool's own configuration file is never measured: `eslint.config.*`, `.eslintrc.*` and `oxlint.config.*` are left out of the files every tool gets. A file whose base content does not parse is counted like any other: the tool reports the parse failure as its hit there.
+Each tool's own root-level configuration file is left out of the files that tool gets: `eslint.config.*` and `.eslintrc.*` for ESLint, and `oxlint.config.*` for oxlint. Nested config-named files are measured, and kept at `HEAD` while ordinary files are rewound on the base side so a nested config change applies to both sides. A file whose base content does not parse is counted like any other: the tool reports the parse failure as its hit there.
 
 ### The scenarios check
 
@@ -199,7 +199,7 @@ invalid:
   - fetch("/cart")
 ```
 
-The folders come from `sgconfig.yml` in the root of the repository: `ruleDirs` for the rules and `testDir` of `testConfigs` for the tests. Without them the folders are the two above. ast-grep reads every YAML file below a rule folder as a rule, so a test folder inside one must be hidden from it with a line in `rules/.ignore`:
+The folders come from `sgconfig.yml` in the root of the repository: `ruleDirs` for the rules and `testDir` of `testConfigs` for the tests (both must stay inside the repository root). Without them the folders are the two above. ast-grep reads every YAML file below a rule folder as a rule, so a test folder inside one must be hidden from it with a line in `rules/.ignore`:
 
 ```
 __tests__/

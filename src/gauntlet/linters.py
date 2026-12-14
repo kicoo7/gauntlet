@@ -23,7 +23,10 @@ _JS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
 _JSON_START = re.compile(r"^[\[{]", re.MULTILINE)
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 _PROGRAM = re.compile(r"[\w./+-]+")
-_OWN_CONFIG = re.compile(r"(eslint\.config|\.eslintrc|oxlint\.config)\.[^.]+")
+_OWN_CONFIG_OF: Mapping[str, re.Pattern[str]] = {
+    "eslint": re.compile(r"(?:eslint\.config|\.eslintrc)\.[^.]+"),
+    "oxlint": re.compile(r"oxlint\.config\.[^.]+"),
+}
 
 type _Record = Mapping[str, object]
 
@@ -53,7 +56,7 @@ TOOLS = (
     Tool("oxlint", "npx oxlint --format json", "npm install --save-dev oxlint", _JS),
     Tool(
         "ruff",
-        "ruff check --no-fix --force-exclude --output-format json --exit-zero",
+        "ruff check --no-fix --no-fix-only --force-exclude --output-format json --exit-zero",
         "uv tool install ruff, or pip install ruff",
         (".py",),
     ),
@@ -294,18 +297,26 @@ def _missing(tool: Tool, line: str, root: Path) -> str | None:
     return None if found else tool.name
 
 
-def _measured(name: str, extensions: Sequence[str]) -> bool:
-    # A tool's own configuration file at the repository root is left out: the base side could not
-    # hold both its old content, to count its hits, and its present content, to configure the tool.
+def _is_config_name(name: str) -> bool:
+    base = PurePosixPath(name).name
+    return any(pattern.fullmatch(base) for pattern in _OWN_CONFIG_OF.values())
+
+
+def _is_root_config(tool_name: str, name: str) -> bool:
+    pattern = _OWN_CONFIG_OF.get(tool_name)
     path = PurePosixPath(name)
-    return path.suffix in extensions and not (
-        len(path.parts) == 1 and bool(_OWN_CONFIG.fullmatch(path.name))
-    )
+    return pattern is not None and len(path.parts) == 1 and bool(pattern.fullmatch(path.name))
+
+
+def _measured(tool_name: str, name: str, extensions: Sequence[str]) -> bool:
+    # A tool's own configuration file at the repository root is left out of that tool's files:
+    # the base side could not hold both its old content and its present configuration.
+    return PurePosixPath(name).suffix in extensions and not _is_root_config(tool_name, name)
 
 
 def _job(tool: Tool, context: Context) -> _Job:
     extensions = context.settings.source_exts if tool.extensions is None else tool.extensions
-    files = tuple(name for name in context.changed if _measured(name, extensions))
+    files = tuple(name for name in context.changed if _measured(tool.name, name, extensions))
     line = context.settings.linters[tool.name] or _default_line(tool, context.root)
     return _Job(tool, line, files, _missing(tool, line, context.root) if files else None)
 
@@ -327,6 +338,29 @@ def _measure(job: _Job, files: Sequence[str], cwd: Path, side: str) -> list[Hit]
     return [hit for hit in hits if hit.file in files]
 
 
+def _measure_subset(
+    tree: Path,
+    base: str,
+    jobs: Sequence[_Job],
+    head: Mapping[str, Sequence[Hit]],
+    old: Mapping[str, str],
+    subset: Sequence[str],
+) -> dict[str, list[Hit]]:
+    if not subset:
+        return {job.tool.name: [] for job in jobs}
+    subset_set = set(subset)
+    before = sorted({old.get(file, file) for file in subset})
+    there = git_ops.rewind_files(tree, base, subset, before)
+    hits: dict[str, list[Hit]] = {}
+    for job in jobs:
+        mine = {
+            old.get(hit.file, hit.file) for hit in head[job.tool.name] if hit.file in subset_set
+        }
+        files = [path for path in there if path in mine]
+        hits[job.tool.name] = _measure(job, files, tree, BASE_SIDE) if files else []
+    return hits
+
+
 def _on_base(
     context: Context,
     jobs: Sequence[_Job],
@@ -338,14 +372,11 @@ def _on_base(
     tree = git_ops.create_tree(context.root, commit, name, context.settings.dep_dirs)
     try:
         now = sorted({hit.file for hits in head.values() for hit in hits})
-        before = sorted({old.get(file, file) for file in now})
-        there = git_ops.rewind_files(tree, context.base, now, before)
-        hits: dict[str, list[Hit]] = {}
-        for job in jobs:
-            mine = {old.get(hit.file, hit.file) for hit in head[job.tool.name]}
-            files = [path for path in there if path in mine]
-            hits[job.tool.name] = _measure(job, files, tree, BASE_SIDE) if files else []
-        return hits
+        ordinary = [file for file in now if not _is_config_name(file)]
+        configs = [file for file in now if _is_config_name(file)]
+        first = _measure_subset(tree, context.base, jobs, head, old, ordinary)
+        second = _measure_subset(tree, context.base, jobs, head, old, configs)
+        return {job.tool.name: [*first[job.tool.name], *second[job.tool.name]] for job in jobs}
     finally:
         git_ops.remove_tree(context.root, name, context.settings.dep_dirs)
 

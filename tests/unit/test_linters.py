@@ -89,7 +89,9 @@ def test_the_gate_knows_the_tools_the_config_accepts_with_these_default_commands
     assert {tool.name: tool.command for tool in linters.TOOLS} == {
         "eslint": "npx eslint --format json",
         "oxlint": "npx oxlint --format json",
-        "ruff": "ruff check --no-fix --force-exclude --output-format json --exit-zero",
+        "ruff": (
+            "ruff check --no-fix --no-fix-only --force-exclude --output-format json --exit-zero"
+        ),
         "ast-grep": "ast-grep scan --json",
     }
     assert gate.CHECKS.index("rules") == gate.CHECKS.index("lint") + 1
@@ -425,20 +427,54 @@ def test_the_configuration_file_of_a_tool_is_not_measured_itself(
         "src/eslint.config.loader.ts": PADDING,
         "src/config.ts": PADDING,
     }
-    story(js_repo, {"eslint": fake("eslint"), "ast-grep": fake("ast-grep")}, files)
+    story(js_repo, {"eslint": fake("eslint"), "oxlint": fake("oxlint")}, files)
 
     result = rules(run_cli, js_repo)
 
     assert result.code == 1
-    assert result.out.splitlines()[0] == (
-        "FAIL rules: 3 files, 0 existing hits kept, 2 new: "
-        "src/lib/oxlint.config.js: 1 hit of no-debugger (eslint), 0 on the base commit; "
-        "src/lib/oxlint.config.js: 1 hit of no-debugger (ast-grep), 0 on the base commit"
-    )
     assert [arguments for _, arguments in recorded(runs)] == [
-        ["eslint", "src/config.ts", "src/eslint.config.loader.ts", "src/lib/oxlint.config.js"],
-        ["ast-grep", "src/config.ts", "src/eslint.config.loader.ts", "src/lib/oxlint.config.js"],
+        [
+            "eslint",
+            "oxlint.config.ts",
+            "src/config.ts",
+            "src/eslint.config.loader.ts",
+            "src/lib/oxlint.config.js",
+        ],
+        [
+            "oxlint",
+            ".eslintrc.cjs",
+            "eslint.config.mjs",
+            "src/config.ts",
+            "src/eslint.config.loader.ts",
+            "src/lib/oxlint.config.js",
+        ],
     ]
+
+
+def test_a_nested_config_with_a_hit_is_not_rewound_while_measuring_ordinary_files(
+    js_repo: Repo, run_cli: RunCli, runs: Path
+) -> None:
+    publish(js_repo, {"src/log.ts": PADDING + LOGS})
+    story(
+        js_repo,
+        {"eslint": fake("eslint")},
+        {
+            "packages/app/eslint.config.mjs": "debugger;\n",
+            "src/log.ts": PADDING + LOGS + "export {};\n",
+        },
+    )
+
+    result = rules(run_cli, js_repo)
+
+    assert result.code == 1
+    assert [arguments for _, arguments in recorded(runs)] == [
+        ["eslint", "packages/app/eslint.config.mjs", "src/log.ts"],
+        ["eslint", "src/log.ts"],
+    ]
+    assert (
+        "packages/app/eslint.config.mjs: 1 hit of no-debugger (eslint), 0 on the base commit"
+        in (result.out)
+    )
 
 
 def test_a_new_file_with_a_hit_fails_against_a_base_count_of_0(
@@ -1103,7 +1139,9 @@ def test_real_ruff_run_without_json_output_fails_the_check(
 def test_real_ruff_does_not_rewrite_with_fix_true_and_honours_exclude(
     python_repo: Repo, run_cli: RunCli
 ) -> None:
-    publish(python_repo, {"ruff.toml": 'fix = true\nexclude = ["migrations/**"]\n'})
+    publish(
+        python_repo, {"ruff.toml": 'fix = true\nfix-only = true\nexclude = ["migrations/**"]\n'}
+    )
     story(
         python_repo,
         {"ruff": True},
