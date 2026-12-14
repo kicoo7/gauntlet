@@ -1,4 +1,5 @@
 import json
+import os
 import posixpath
 import re
 import subprocess
@@ -10,7 +11,7 @@ from typing import NamedTuple, cast
 
 import yaml
 
-from gauntlet import linters
+from gauntlet import git_ops, linters
 from gauntlet.errors import UsageError
 from gauntlet.gate_checks import tail
 
@@ -134,6 +135,12 @@ def _names_fix(message: object) -> bool:
     return any(line.startswith("Fix:") and line != "Fix:" for line in lines)
 
 
+def _has_fix(fix: object) -> bool:
+    if isinstance(fix, dict):
+        return _has_text(cast(_Record, fix).get("template"))
+    return _has_text(fix)
+
+
 def _wrong_id(name: str, found: object, rule_id: str) -> str:
     return f"{name}: 'id' is {json.dumps(found, default=str)}, it must be \"{rule_id}\""
 
@@ -147,7 +154,7 @@ def _rule_problems(root: Path, files: _Files, rule_id: str) -> list[str]:
     metadata = rule.get("metadata")
     why = cast(_Record, metadata).get("why") if isinstance(metadata, dict) else None
     message = rule.get("message")
-    replaced = _has_text(rule.get("note")) or bool(rule.get("fix")) or _names_fix(message)
+    replaced = _has_text(rule.get("note")) or _has_fix(rule.get("fix")) or _names_fix(message)
     checks = [
         (rule.get("id") == rule_id, _wrong_id(name, rule.get("id"), rule_id)),
         (_has_text(message), f"{name} has no 'message'"),
@@ -199,9 +206,17 @@ def _ignore_problems(root: Path, files: _Files) -> list[str]:
 
 
 def _run(binary: str, root: Path, *args: str) -> _Ran:
+    clean = {
+        name: value for name, value in os.environ.items() if name not in git_ops.SCRUBBED_GIT_ENV
+    }
     try:
         done = subprocess.run(
-            [binary, *args], cwd=root, stdin=subprocess.DEVNULL, capture_output=True, check=False
+            [binary, *args],
+            cwd=root,
+            env=clean,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
         )
     except OSError as error:
         raise UsageError(f"{binary} could not start in {root}: {error}") from error

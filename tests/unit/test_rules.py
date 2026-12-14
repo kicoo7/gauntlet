@@ -186,6 +186,14 @@ def test_a_rule_without_a_replacement_or_a_test_file_is_rejected(
             [NO_REPLACEMENT],
         ),
         (without(RULE, "note:") + "fix: ''\n", TEST, "__tests__/", [NO_REPLACEMENT]),
+        (without(RULE, "note:") + "fix: '   '\n", TEST, "__tests__/", [NO_REPLACEMENT]),
+        (without(RULE, "note:") + "fix: {}\n", TEST, "__tests__/", [NO_REPLACEMENT]),
+        (
+            without(RULE, "note:") + "fix:\n  template: '  '\n",
+            TEST,
+            "__tests__/",
+            [NO_REPLACEMENT],
+        ),
         (RULE, None, "__tests__/", ["rules/__tests__/no-raw-fetch-test.yml does not exist"]),
         (
             RULE,
