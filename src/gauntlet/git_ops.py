@@ -523,10 +523,39 @@ def clear_deps(root: Path, tree: Path, dep_dirs: Sequence[str]) -> list[Path]:
     return _untracked_deps(tree, names, tracked)
 
 
-def _has_record(root: Path, tree: Path) -> bool:
+def _recorded_paths(root: Path) -> list[str]:
     lines = git("worktree", "list", "--porcelain", cwd=root).split("\n")
-    recorded = [line.removeprefix("worktree ") for line in lines if line.startswith("worktree ")]
-    return os.path.realpath(tree) in {os.path.realpath(path) for path in recorded}
+    return [line.removeprefix("worktree ") for line in lines if line.startswith("worktree ")]
+
+
+def _has_record(root: Path, tree: Path) -> bool:
+    return os.path.realpath(tree) in {os.path.realpath(path) for path in _recorded_paths(root)}
+
+
+def _pid_file(tree: Path) -> Path:
+    return tree.parent / f".{tree.name}.pid"
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _owner_alive(tree: Path) -> bool:
+    marker = _pid_file(tree)
+    if not marker.is_file():
+        return False
+    with suppress(OSError, ValueError):
+        pid = int(marker.read_text(encoding="utf-8").strip())
+        return pid != os.getpid() and _pid_alive(pid)
+    return False
 
 
 def _merge_dir(source: Path, target: Path) -> bool:
@@ -593,7 +622,23 @@ def create_tree(
     # No hooks: a post-checkout hook of the repository must not run for a throwaway tree.
     hooks_off = f"core.hooksPath={os.devnull}"
     git("-c", hooks_off, "worktree", "add", "--detach", str(path), commit, cwd=root)
-    link_deps(root, path, dep_dirs)
+    _populate_tree(root, path, name, dep_dirs, link_paths)
+    with suppress(OSError):
+        _pid_file(path).write_text(str(os.getpid()), encoding="utf-8")
+    return path
+
+
+def _populate_tree(
+    root: Path, path: Path, name: str, dep_dirs: Sequence[str], link_paths: Sequence[str]
+) -> None:
+    try:
+        link_deps(root, path, dep_dirs)
+    except OSError as error:
+        remove_tree(root, name, dep_dirs)
+        raise UsageError(
+            f"a path of 'depDirs' could not be linked into the tree '{name}': {error}",
+            "check 'depDirs' in .gauntlet.json so no entry lies under a file on the base commit",
+        ) from error
     try:
         copy_local(root, path, link_paths)
     except OSError as error:
@@ -603,7 +648,6 @@ def create_tree(
             "make the path readable or take it out of 'linkPaths' in .gauntlet.json, then run "
             "the same command again",
         ) from error
-    return path
 
 
 def rewind_files(tree: Path, commit: str, gone: Sequence[str], wanted: Sequence[str]) -> list[str]:
@@ -658,7 +702,62 @@ def remove_tree(root: Path, name: str, dep_dirs: Sequence[str]) -> None:
     left = clear_deps(root, path, dep_dirs)
     if left:
         raise UsageError(f"{left[0]} could not be removed, so the tree '{name}' is kept")
-    if recorded:
+    _drop_worktree(root, path, recorded)
+    with suppress(OSError):
+        _pid_file(path).unlink(missing_ok=True)
+    with suppress(OSError):
+        path.parent.rmdir()
+
+
+def _drop_worktree(root: Path, path: Path, recorded: bool) -> None:
+    if recorded and os.path.lexists(path):
         git("worktree", "remove", "--force", "--force", str(path), cwd=root)
+    elif recorded:
+        git("worktree", "prune", cwd=root)
     if os.path.lexists(path):
         shutil.rmtree(path)
+
+
+def _stale_names(root: Path, folder: Path, prefixes: Sequence[str]) -> list[str]:
+    names: set[str] = set()
+    if folder.is_dir():
+        for entry in folder.iterdir():
+            if not entry.name.startswith(".") and any(entry.name.startswith(p) for p in prefixes):
+                names.add(entry.name)
+    for recorded in _recorded_paths(root):
+        path = Path(os.path.realpath(recorded))
+        if path.parent == folder and any(path.name.startswith(p) for p in prefixes):
+            names.add(path.name)
+    return sorted(names)
+
+
+def _prune_orphan_pids(folder: Path) -> None:
+    if not folder.is_dir():
+        return
+    for entry in folder.iterdir():
+        if entry.name.startswith(".") and entry.name.endswith(".pid"):
+            tree_name = entry.name[1:-4]
+            if not os.path.lexists(folder / tree_name):
+                with suppress(OSError):
+                    entry.unlink()
+    with suppress(OSError):
+        folder.rmdir()
+
+
+def sweep_stale_trees(
+    root: Path,
+    dep_dirs: Sequence[str],
+    prefixes: Sequence[str] = ("gate-", "baseline-"),
+) -> list[str]:
+    """Remove leftover throwaway trees from earlier crashed gate runs whose owning process is no
+    longer running, and return the names removed."""
+    folder = trees_dir(root)
+    removed: list[str] = []
+    for name in _stale_names(root, folder, prefixes):
+        if _owner_alive(folder / name):
+            continue
+        with suppress(UsageError, OSError):
+            remove_tree(root, name, dep_dirs)
+            removed.append(name)
+    _prune_orphan_pids(folder)
+    return removed

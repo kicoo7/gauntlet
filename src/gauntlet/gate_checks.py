@@ -1,8 +1,10 @@
 import os
 import re
 import shlex
+import signal
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
@@ -243,11 +245,33 @@ def child_env(keep: Sequence[str]) -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name not in gone}
 
 
+def _signal_group(proc: subprocess.Popen[bytes], sig: int) -> None:
+    with suppress(OSError):
+        if os.name == "posix":
+            os.killpg(proc.pid, sig)
+        elif sig == signal.SIGTERM:
+            proc.terminate()
+        else:
+            proc.kill()
+
+
+def _stop_group(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is not None:
+        return
+    _signal_group(proc, signal.SIGTERM)
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        _signal_group(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
+        with suppress(OSError, subprocess.TimeoutExpired):
+            proc.wait(timeout=2)
+
+
 def _shell(
     line: str, cwd: Path, keep: Sequence[str], stderr: int
 ) -> subprocess.CompletedProcess[bytes]:
     try:
-        return subprocess.run(
+        proc = subprocess.Popen(
             line,
             shell=True,
             cwd=cwd,
@@ -255,10 +279,17 @@ def _shell(
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=stderr,
-            check=False,
+            start_new_session=os.name == "posix",
         )
     except OSError as error:
         raise UsageError(f"the shell could not start in {cwd}: {error}") from error
+    with proc:
+        try:
+            stdout, err = proc.communicate()
+        except BaseException:
+            _stop_group(proc)
+            raise
+    return subprocess.CompletedProcess(line, proc.returncode, stdout, err)
 
 
 def run_shell(line: str, cwd: Path, keep: Sequence[str]) -> Ran:

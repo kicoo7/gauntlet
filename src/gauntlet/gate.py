@@ -236,6 +236,7 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
     and the approvals that were used (or one JSON object) on stdout and say whether any
     failed."""
     git_ops.exclude_local_paths(root)
+    git_ops.sweep_stale_trees(root, settings.dep_dirs)
     base = git_ops.base_commit(root, settings.default_branch, options.base_ref)
     branch = git_ops.current_branch(root)
     approved = approvals.load(root, branch)

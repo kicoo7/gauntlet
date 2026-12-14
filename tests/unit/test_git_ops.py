@@ -961,3 +961,61 @@ def test_copy_local_merges_into_an_existing_folder_without_overwriting_tracked_f
         assert not (tree / "escape.txt").exists()
     finally:
         git_ops.remove_tree(repo.root, "merge-t", ())
+
+
+def test_create_tree_removes_tree_and_record_when_link_deps_fails(python_repo: Repo) -> None:
+    repo = python_repo
+    repo.write("packages/web", "a regular file on the base commit\n")
+    base = repo.commit("Track file at nested dep parent")
+    repo.story_branch()
+    (repo.root / "packages/web").unlink()
+    repo.write("packages/web/node_modules/pkg/index.js", "")
+
+    with pytest.raises(UsageError, match="depDirs"):
+        git_ops.create_tree(repo.root, base, "bad-dep", ["packages/web/node_modules"], ())
+
+    assert trees(repo) == []
+    assert "bad-dep" not in repo.git("worktree", "list", "--porcelain")
+    assert not git_ops.trees_dir(repo.root).exists()
+
+
+def test_remove_tree_deletes_the_empty_repo_key_folder(python_repo: Repo) -> None:
+    repo = python_repo
+    git_ops.create_tree(repo.root, repo.head(), "only", DEP_DIRS, ())
+    assert git_ops.trees_dir(repo.root).is_dir()
+
+    git_ops.remove_tree(repo.root, "only", DEP_DIRS)
+
+    assert not git_ops.trees_dir(repo.root).exists()
+
+
+def test_sweep_stale_trees_removes_dead_gate_trees_and_keeps_manual_and_live_trees(
+    python_repo: Repo,
+) -> None:
+    import subprocess
+    import sys
+
+    repo = python_repo
+    base = repo.head()
+    git_ops.create_tree(repo.root, base, "gate-deadbeef1234-111111", DEP_DIRS, ())
+    dead = git_ops.create_tree(repo.root, base, "baseline-deadbeef1234-222222", DEP_DIRS, ())
+    (dead.parent / f".{dead.name}.pid").write_text("99999999", encoding="utf-8")
+    live = git_ops.create_tree(repo.root, base, "gate-deadbeef1234-333333", DEP_DIRS, ())
+    manual = git_ops.create_tree(repo.root, base, "manual-tree", DEP_DIRS, ())
+    holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        (live.parent / f".{live.name}.pid").write_text(str(holder.pid), encoding="utf-8")
+
+        removed = git_ops.sweep_stale_trees(repo.root, DEP_DIRS)
+
+        assert removed == ["baseline-deadbeef1234-222222", "gate-deadbeef1234-111111"]
+        assert live.is_dir()
+        assert manual.is_dir()
+        listed = repo.git("worktree", "list", "--porcelain")
+        assert "gate-deadbeef1234-111111" not in listed
+        assert "baseline-deadbeef1234-222222" not in listed
+    finally:
+        holder.terminate()
+        holder.wait(timeout=5)
+        git_ops.remove_tree(repo.root, "gate-deadbeef1234-333333", DEP_DIRS)
+        git_ops.remove_tree(repo.root, "manual-tree", DEP_DIRS)

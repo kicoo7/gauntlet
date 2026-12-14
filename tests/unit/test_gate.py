@@ -562,3 +562,103 @@ def test_clean_tree_allows_committed_setup_and_rules_under_gauntlet(
 
     assert result.code == 0
     assert result.out == "PASS clean-tree: nothing uncommitted or untracked\n"
+
+
+def test_gate_sweeps_stale_gate_trees_at_start(js_repo: Repo, run_cli: RunCli) -> None:
+    from gauntlet import git_ops
+
+    base = js_repo.head()
+    story(js_repo)
+    stale = git_ops.create_tree(
+        js_repo.root, base, "gate-abcdef123456-000001", ("node_modules",), ()
+    )
+    assert stale.is_dir()
+
+    result = run_cli("gate", "--only", "clean-tree", cwd=js_repo.root)
+
+    assert result.code == 0
+    assert not stale.exists()
+    assert "gate-abcdef123456-000001" not in js_repo.git("worktree", "list", "--porcelain")
+
+
+def test_sigterm_during_base_run_cleans_up_tree_worktree_and_child_processes(
+    python_repo: Repo, tmp_path: Path
+) -> None:
+    import os
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    from gauntlet import git_ops
+
+    repo = python_repo
+    repo.story_branch()
+    repo.write(
+        ".gauntlet/plan.md",
+        "```gherkin\nScenario: S1 computes total\n  Given items\n  Then total is 1\n```\n",
+    )
+    ready = tmp_path / "grandchild.pid"
+    runner = tmp_path / "runner.py"
+    xml = '<testsuite><testcase classname="tests.test_cart" name="test_s1"/></testsuite>'
+    runner.write_text(
+        "import pathlib, subprocess, sys, time\n"
+        f"root = pathlib.Path({str(repo.root)!r}).resolve()\n"
+        f"ready = pathlib.Path({str(ready)!r})\n"
+        "out = pathlib.Path(sys.argv[1])\n"
+        "if pathlib.Path.cwd().resolve() == root:\n"
+        f"    out.write_text({xml!r}, encoding='utf-8')\n"
+        "    sys.exit(0)\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        "ready.write_text(str(child.pid), encoding='utf-8')\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    repo.write(
+        ".gauntlet.json",
+        json.dumps({"commands": {"scenarioTest": f"{sys.executable} {runner} {{out}}"}}),
+    )
+    repo.write("tests/test_cart.py", "def test_s1():\n    assert True\n")
+    repo.commit("Add scenario test")
+
+    cache = tmp_path / "xdg-cache"
+    env = {**os.environ, "XDG_CACHE_HOME": str(cache)}
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from gauntlet.cli import main; sys.exit(main(sys.argv[1:]))",
+            "gate",
+            "--only",
+            "scenarios",
+        ],
+        cwd=repo.root,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    deadline = time.monotonic() + 10
+    while not ready.is_file() and time.monotonic() < deadline:
+        assert proc.poll() is None, f"gate exited early: {proc.communicate()}"
+        time.sleep(0.05)
+    assert ready.is_file(), "base-commit runner never started"
+    grandchild_pid = int(ready.read_text(encoding="utf-8").strip())
+
+    proc.send_signal(signal.SIGTERM)
+    proc.wait(timeout=10)
+
+    assert proc.returncode == 128 + int(signal.SIGTERM)
+    trees_root = cache / "gauntlet" / "trees"
+    assert not trees_root.exists() or list(trees_root.iterdir()) == []
+    assert "gate-" not in repo.git("worktree", "list", "--porcelain")
+    reap_by = time.monotonic() + 3
+    while time.monotonic() < reap_by:
+        try:
+            os.kill(grandchild_pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        with pytest.raises(ProcessLookupError):
+            os.kill(grandchild_pid, 0)
+    assert not git_ops.trees_dir(repo.root).exists()

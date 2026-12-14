@@ -1,7 +1,9 @@
 import argparse
 import secrets
+import signal
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
 from typing import NamedTuple
 
 from gauntlet import __version__, config, gate, git_ops, locks, rules
@@ -222,7 +224,36 @@ def _run(parser: argparse.ArgumentParser, argv: Sequence[str] | None) -> Outcome
         return Outcome(EXIT_USAGE, "report this internal error to the user and stop")
 
 
+class _Terminated(BaseException):
+    pass
+
+
+@contextmanager
+def _handle_sigterm() -> Generator[None]:
+    sigterm = getattr(signal, "SIGTERM", None)
+    if sigterm is None:
+        yield
+        return
+
+    def _stop(_sig: int, _frame: object) -> None:
+        raise _Terminated
+
+    try:
+        previous = signal.signal(sigterm, _stop)
+    except ValueError:
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(sigterm, previous)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    outcome = _run(build_parser(), argv)
+    try:
+        with _handle_sigterm():
+            outcome = _run(build_parser(), argv)
+    except _Terminated:
+        return 128 + int(signal.SIGTERM)
     print(f"next: {outcome.next_step}", file=sys.stderr)
     return outcome.code
