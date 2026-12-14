@@ -1,10 +1,15 @@
-"""A stand-in for a lint tool: `fake_linter.py <tool> [options] <file>...`.
+"""A stand-in for a lint tool: `fake_linter.py <tool> [--config <file>] [options] <file>...`.
 
 It reads each named file in the current folder and prints what it finds in the JSON shape of
 <tool>: eslint, oxlint, ruff or ast-grep. A line of a file is a hit when it holds one of:
 
     console.log    rule no-console
     debugger       rule no-debugger
+
+With `--config <file>` only the rules that file lists, one per line, are switched on, and a
+missing file stops the tool with an error and no JSON, as a real tool without its configuration
+stops. In the eslint shape, a file that holds SYNTAX did not parse: it gets one fatal message
+without a rule and no other.
 
 The hits of a file come last line first, as a real tool promises no order. A file that holds
 CRASH makes it stop with 50 lines of error text and no JSON, and a file that holds GARBAGE
@@ -19,6 +24,7 @@ import sys
 from pathlib import Path
 
 RULES = {"console.log": "no-console", "debugger": "no-debugger"}
+ON = set(RULES.values())
 MESSAGES = {"no-console": "Unexpected console statement.", "no-debugger": "Unexpected debugger."}
 
 
@@ -28,21 +34,32 @@ def _found(name: str) -> list[tuple[int, str]]:
         (number, rule)
         for number, line in enumerate(lines, start=1)
         for mark, rule in RULES.items()
-        if mark in line
+        if mark in line and rule in ON
     ]
     return found[::-1]
+
+
+def _messages(name: str) -> list[dict[str, object]]:
+    lines = Path(name).read_text(encoding="utf-8").splitlines()
+    broken = [number for number, line in enumerate(lines, start=1) if "SYNTAX" in line]
+    if broken:
+        message = "Parsing error: Unexpected token"
+        return [
+            {"ruleId": None, "fatal": True, "severity": 2, "message": message, "line": broken[0]}
+        ]
+    return [
+        {"ruleId": rule, "severity": 2, "message": MESSAGES[rule], "line": line}
+        for line, rule in _found(name)
+    ]
 
 
 def _eslint(names: list[str]) -> object:
     return [
         {
             "filePath": str(Path(name).resolve()),
-            "messages": [
-                {"ruleId": rule, "severity": 2, "message": MESSAGES[rule], "line": line}
-                for line, rule in _found(name)
-            ],
+            "messages": _messages(name),
             "suppressedMessages": [],
-            "errorCount": len(_found(name)),
+            "errorCount": len(_messages(name)),
         }
         for name in names
     ]
@@ -103,8 +120,22 @@ def _record(arguments: list[str]) -> None:
             handle.write(json.dumps({"cwd": str(Path.cwd()), "arguments": arguments}) + "\n")
 
 
+def _configure(arguments: list[str]) -> list[str]:
+    """Switch on the rules of the `--config` file and return the other arguments."""
+    if "--config" not in arguments:
+        return arguments
+    at = arguments.index("--config")
+    config = Path(arguments[at + 1])
+    if not config.is_file():
+        print(f"Error: no configuration file {config} in {Path.cwd()}", file=sys.stderr)
+        sys.exit(2)
+    ON.intersection_update(config.read_text(encoding="utf-8").split())
+    return arguments[:at] + arguments[at + 2 :]
+
+
 def main(arguments: list[str]) -> int:
     _record(arguments)
+    arguments = _configure(arguments)
     names = [name for name in arguments[1:] if Path(name).is_file()]
     text = "".join(Path(name).read_text(encoding="utf-8") for name in names)
     if "CRASH" in text:

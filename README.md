@@ -55,7 +55,7 @@ Throwaway trees live outside the repository, in `<cache>/gauntlet/trees/<repo-ke
 |---|---|
 | `clean-tree` | No tracked file has uncommitted changes and no untracked file exists that git does not ignore |
 | `lint` | `commands.lint` exits with 0 |
-| `rules` | No changed file has more hits of a lint rule than it had on the base commit |
+| `rules` | No changed file has more hits of a lint rule than its content on the base commit has |
 | `types` | `commands.types` exits with 0 |
 | `test` | `commands.test` exits with 0 |
 | `scenarios` | Every scenario of the story plan has a test that fails on the base commit and passes now |
@@ -101,7 +101,7 @@ Changed means different from the base commit, uncommitted and untracked work inc
 
 ### The rules check
 
-A project with a history has lint findings it cannot fix in one story. The `rules` check lets them stay and refuses new ones: a file fails for a rule only when it has more hits of that rule now than it had on the base commit.
+A project with a history has lint findings it cannot fix in one story. The `rules` check lets them stay and refuses new ones: a file fails for a rule only when it has more hits of that rule now than its content on the base commit has, both counted with the rules of today.
 
 Switch the tools on in `.gauntlet.json`. `true` runs the tool's default command, and a string is your own command line:
 
@@ -127,8 +127,8 @@ The gate adds the file names to the end of the command line, shell-quoted. A com
 How the check counts:
 
 1. It runs each tool in the checkout on the changed files that still exist and that the tool handles.
-2. For the files that have a hit, it checks the base commit out as a throwaway tree, runs the same command lines there and removes the tree. The tree holds the base commit's own lint configuration.
-3. A renamed file is measured at the path it had on the base commit, so a rename alone never adds a hit. A new file has a base count of 0.
+2. For the files that have a hit, it measures the content they had on the base commit with the rules of today. It checks `HEAD` out as a throwaway tree, gives those files their base content back, runs the same command lines there and removes the tree. Every other file in the tree stays as it is on `HEAD`: the configuration of each tool, the `rules/` folder, the files without a hit.
+3. A renamed file is measured at the path it had on the base commit, so a rename alone never adds a hit. A file that is new on the branch is not in that tree and has a base count of 0.
 4. Each rule of each tool is counted on its own, per file. Every diagnostic counts, warnings too: to leave them out, write a command line that does, such as `npx eslint --quiet --format json`. A file that does not parse counts as a hit of `parse-error` (`invalid-syntax` for ruff).
 
 ```
@@ -139,9 +139,11 @@ src/new_name.ts:4: no-console (eslint): Unexpected console statement.
 
 A failure lists the hits of the rule in the file, at most 10 per file. The check cannot say which of them is the new one, only that there is one more than before.
 
-A tool that is not installed is left out, and the line says so with its install command: `PASS rules: ...; ran without ruff, which is not installed ('ruff' was not found, install it with ...)`. The default `npx` commands count as not installed when the tool is neither in `node_modules/.bin` nor on the `PATH`, so `npx` never downloads it. A tool that prints no JSON, on either commit, fails the check and shows the last 40 lines it printed. The check is skipped when `linters` is empty, when no changed file belongs to a configured tool, or when none of the tools is installed.
+A tool that is not installed is left out, and the line says so with its install command: `PASS rules: ...; ran without ruff, which is not installed ('ruff' was not found, install it with ...)`. The default `npx` commands count as not installed when the tool is neither in `node_modules/.bin` nor on the `PATH`, so `npx` never downloads it. A tool that prints no JSON, on either side, fails the check and shows the last 40 lines it printed. The check is skipped when `linters` is empty, when no changed file belongs to a configured tool, or when none of the tools is installed.
 
-Because the base commit is measured with its own configuration, a story that adds a rule or makes one stricter fails for the changed files that already break it. Fix those files in the story, or bring the rule in with a story that leaves them alone. A story that brings in a tool's configuration is the same case: the tool cannot run on the base commit, so the check fails as soon as a changed file has a hit.
+Because both sides are measured with the rules of today, a story may add a rule, make one stricter or bring in a tool's configuration, and still touch files that break the rule already: only the hits the story adds count. The tree is made from `HEAD`, so commit a configuration change before you run the gate.
+
+A tool's own configuration file is never measured: `eslint.config.*`, `.eslintrc.*` and `oxlint.config.*` are left out of the files every tool gets. A file whose base content does not parse is counted like any other: the tool reports the parse failure as its hit there.
 
 ### The scenarios check
 
@@ -212,7 +214,7 @@ __tests__/
 - the test folder lies inside a rule folder and the `.ignore` file there does not name it;
 - `ast-grep test` fails for the rule. Snapshots are not compared, only the `valid` and `invalid` cases.
 
-A rule that holds gets scanned over the repository, and the command prints how many hits each file has already, most first and at most 20 files. Those hits never fail the command. With `"ast-grep": true` in `linters`, the gate keeps them and refuses new ones, see [The rules check](#the-rules-check).
+A rule that holds gets scanned over the repository, and the command prints how many hits each file has already, most first and at most 20 files. Those hits never fail the command. With `"ast-grep": true` in `linters`, the gate keeps them and refuses new ones, also in the story that adds the rule, see [The rules check](#the-rules-check).
 
 ```
 PASS no-raw-fetch: rules/no-raw-fetch.yml gives a reason and a replacement, its test cases pass

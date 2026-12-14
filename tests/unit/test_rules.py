@@ -1,5 +1,4 @@
 import json
-import os
 import shlex
 import sys
 from pathlib import Path
@@ -10,7 +9,7 @@ from gauntlet import linters
 from tests.conftest import Repo, RunCli, add_program, add_script
 
 FAKE = Path(__file__).parents[1] / "fake_ast_grep.py"
-INSTALL = "npm install --global @ast-grep/cli, or brew install ast-grep"
+INSTALL = linters.AST_GREP_INSTALL
 
 RULE_FILE = "rules/no-raw-fetch.yml"
 TEST_FILE = "rules/__tests__/no-raw-fetch-test.yml"
@@ -47,11 +46,6 @@ NO_WHY = "rules/no-raw-fetch.yml has no 'metadata.why': say why the pattern is b
 NO_IGNORE = (
     "rules/.ignore must hold the line __tests__/ so that ast-grep does not read the test files "
     "in rules/__tests__ as rules"
-)
-
-real_ast_grep = pytest.mark.skipif(
-    linters.ast_grep_binary() is None,
-    reason=f"the ast-grep binary is not installed ({INSTALL})",
 )
 
 
@@ -660,13 +654,17 @@ def test_retire_of_a_rule_that_does_not_exist_exits_2_and_deletes_nothing(
     assert (js_repo.root / TEST_FILE).exists()
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="the superuser can delete from a read-only folder")
-def test_retire_says_which_file_it_could_not_delete(js_repo: Repo, run_cli: RunCli) -> None:
+def test_retire_says_which_file_it_could_not_delete(
+    js_repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
     write_rule(js_repo)
-    (js_repo.root / "rules").chmod(0o555)
+
+    def fail(_self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError("read-only folder")
+
+    monkeypatch.setattr(Path, "unlink", fail)
 
     result = run_cli("rule", "retire", "no-raw-fetch", cwd=js_repo.root)
-    (js_repo.root / "rules").chmod(0o755)
 
     assert result.code == 2
     assert "gauntlet-next: rules/no-raw-fetch.yml could not be removed: " in result.err
@@ -702,7 +700,6 @@ def test_a_rule_command_outside_a_git_checkout_exits_2(tmp_path: Path, run_cli: 
     assert "is not inside a git checkout" in result.err
 
 
-@real_ast_grep
 def test_real_ast_grep_verifies_a_rule_and_counts_its_hits(js_repo: Repo, run_cli: RunCli) -> None:
     js_repo.write("sgconfig.yml", CONFIG)
     write_rule(js_repo)
@@ -721,7 +718,6 @@ def test_real_ast_grep_verifies_a_rule_and_counts_its_hits(js_repo: Repo, run_cl
     ]
 
 
-@real_ast_grep
 def test_real_ast_grep_fails_a_rule_whose_cases_do_not_hold(js_repo: Repo, run_cli: RunCli) -> None:
     js_repo.write("sgconfig.yml", CONFIG)
     write_rule(js_repo, test=TEST.replace('fetch("/cart")', 'post("/cart")'))
@@ -735,7 +731,6 @@ def test_real_ast_grep_fails_a_rule_whose_cases_do_not_hold(js_repo: Repo, run_c
     assert 'post("/cart")' in result.out
 
 
-@real_ast_grep
 def test_real_ast_grep_fails_a_rule_it_cannot_read(js_repo: Repo, run_cli: RunCli) -> None:
     js_repo.write("sgconfig.yml", CONFIG)
     write_rule(js_repo, without(RULE, "language:"))
@@ -746,7 +741,6 @@ def test_real_ast_grep_fails_a_rule_it_cannot_read(js_repo: Repo, run_cli: RunCl
     assert result.out.startswith("FAIL no-raw-fetch: ast-grep test fails for the rule (exit code ")
 
 
-@real_ast_grep
 def test_real_ast_grep_reads_the_test_files_as_rules_without_the_ignore_file(
     js_repo: Repo, run_cli: RunCli
 ) -> None:

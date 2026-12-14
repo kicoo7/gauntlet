@@ -23,11 +23,6 @@ RUFF_INSTALL = "uv tool install ruff, or pip install ruff"
 ESLINT_INSTALL = "npm install --save-dev eslint"
 AST_GREP_INSTALL = "npm install --global @ast-grep/cli, or brew install ast-grep"
 
-real_ast_grep = pytest.mark.skipif(
-    linters.ast_grep_binary() is None,
-    reason=f"the ast-grep binary is not installed ({AST_GREP_INSTALL})",
-)
-
 
 def fake(tool: str) -> str:
     return f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE))} {tool}"
@@ -54,6 +49,11 @@ def story(
     for name, text in files.items():
         repo.write(name, text)
     repo.commit("Change the shop")
+
+
+def configured(tool: str) -> str:
+    """The stand-in tool with only the rules switched on that the file lint.rules lists."""
+    return f"{fake(tool)} --config lint.rules"
 
 
 def rules(run_cli: RunCli, repo: Repo) -> Result:
@@ -277,6 +277,163 @@ def test_a_renamed_file_passes_with_its_3_hits_and_fails_with_a_4th_as_4_against
         "gauntlet-next gate again"
     ]
     assert trees(js_repo) == []
+
+
+def test_a_rule_that_is_new_on_the_branch_keeps_the_3_hits_a_file_had_and_fails_on_a_4th(
+    js_repo: Repo, run_cli: RunCli, runs: Path
+) -> None:
+    publish(js_repo, {"lint.rules": "no-debugger\n", "src/log.ts": PADDING + LOGS})
+    files = {
+        "lint.rules": "no-debugger\nno-console\n",
+        "src/log.ts": PADDING + LOGS + "export {};\n",
+    }
+    story(js_repo, {"eslint": configured("eslint"), "ast-grep": configured("ast-grep")}, files)
+
+    touched = rules(run_cli, js_repo)
+
+    assert (touched.code, touched.out) == (0, "PASS rules: 1 files, 6 existing hits kept, 0 new\n")
+    assert [arguments for _, arguments in recorded(runs)] == [
+        [tool, "--config", "lint.rules", "src/log.ts"]
+        for tool in ("eslint", "ast-grep", "eslint", "ast-grep")
+    ]
+    assert trees(js_repo) == []
+
+    js_repo.write("src/log.ts", PADDING + LOGS + 'console.log("four");\n')
+    js_repo.commit("Log once more")
+
+    grown = rules(run_cli, js_repo)
+
+    assert grown.code == 1
+    assert grown.out.splitlines()[0] == (
+        "FAIL rules: 1 files, 6 existing hits kept, 2 new: "
+        "src/log.ts: 4 hits of no-console (eslint), 3 on the base commit; "
+        "src/log.ts: 4 hits of no-console (ast-grep), 3 on the base commit"
+    )
+    assert trees(js_repo) == []
+
+
+def test_a_story_that_brings_in_the_configuration_of_a_tool_keeps_the_hits_a_file_had(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {"src/log.ts": PADDING + LOGS})
+    files = {"lint.rules": "no-console\n", "src/log.ts": PADDING + LOGS + "export {};\n"}
+    story(js_repo, {"eslint": configured("eslint")}, files)
+
+    touched = rules(run_cli, js_repo)
+
+    assert (touched.code, touched.out) == (0, "PASS rules: 1 files, 3 existing hits kept, 0 new\n")
+
+    js_repo.write("src/log.ts", PADDING + LOGS + 'console.log("four");\n')
+
+    grown = rules(run_cli, js_repo)
+
+    assert grown.out.splitlines()[0] == (
+        "FAIL rules: 1 files, 3 existing hits kept, 1 new: "
+        "src/log.ts: 4 hits of no-console (eslint), 3 on the base commit"
+    )
+
+
+def test_a_configuration_that_is_not_committed_yet_is_not_the_one_the_base_content_gets(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {"src/log.ts": PADDING + LOGS})
+    story(
+        js_repo, {"eslint": configured("eslint")}, {"src/log.ts": PADDING + LOGS + "export {};\n"}
+    )
+    js_repo.write("lint.rules", "no-console\n")
+
+    result = rules(run_cli, js_repo)
+
+    assert result.code == 1
+    assert result.out.splitlines()[0] == (
+        "FAIL rules: eslint printed no JSON diagnostics on the base content of the files (exit "
+        f"code 2): {configured('eslint')}"
+    )
+    assert result.out.splitlines()[1].startswith("Error: no configuration file lint.rules in ")
+
+
+def test_the_base_side_is_head_with_the_old_content_of_the_files_that_have_a_hit(
+    js_repo: Repo, run_cli: RunCli, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    seen = tmp_path_factory.mktemp("seen") / "folders.txt"
+    look = f"(ls src; cat src/keep.ts src/lost.ts) >> {shlex.quote(str(seen))} 2>&1"
+    publish(
+        js_repo,
+        {
+            "src/old_name.ts": PADDING + LOGS,
+            "src/keep.ts": "export const kept = 0;\n",
+            "src/lost.ts": 'console.log("lost");\n',
+        },
+    )
+    story(
+        js_repo,
+        {"eslint": f"{look}; {fake('eslint')}"},
+        {
+            "src/tax.ts": 'console.log("tax");\n',
+            "src/keep.ts": "export const kept = 1;\n",
+            "src/lost.ts": "debugger;\n",
+        },
+    )
+    js_repo.git("mv", "src/old_name.ts", "src/new_name.ts")
+    js_repo.commit("Rename the module")
+
+    result = rules(run_cli, js_repo)
+
+    assert result.out.splitlines()[0] == (
+        "FAIL rules: 4 files, 3 existing hits kept, 2 new: "
+        "src/lost.ts: 1 hit of no-debugger (eslint), 0 on the base commit; "
+        "src/tax.ts: 1 hit of no-console (eslint), 0 on the base commit"
+    )
+    assert seen.read_text(encoding="utf-8").splitlines() == [
+        *["cart.test.ts", "cart.ts", "keep.ts", "lost.ts", "new_name.ts", "tax.ts"],
+        *["export const kept = 1;", "debugger;"],
+        *["cart.test.ts", "cart.ts", "keep.ts", "lost.ts", "old_name.ts"],
+        *["export const kept = 1;", 'console.log("lost");'],
+    ]
+
+
+def test_a_file_that_did_not_parse_on_the_base_commit_is_counted_and_never_a_crash(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {"src/log.ts": 'SYNTAX (\nconsole.log("one");\n'})
+    story(js_repo, {"eslint": fake("eslint")}, {"src/log.ts": 'SYNTAX ((\nconsole.log("one");\n'})
+
+    still_broken = rules(run_cli, js_repo)
+    js_repo.write("src/log.ts", 'console.log("one");\n')
+    mended = rules(run_cli, js_repo)
+
+    assert (still_broken.code, still_broken.out) == (
+        0,
+        "PASS rules: 1 files, 1 existing hits kept, 0 new\n",
+    )
+    assert mended.code == 1
+    assert mended.out.splitlines() == [
+        "FAIL rules: 1 files, 0 existing hits kept, 1 new: "
+        "src/log.ts: 1 hit of no-console (eslint), 0 on the base commit",
+        f"src/log.ts:1: no-console (eslint): {CONSOLE}",
+    ]
+
+
+def test_the_configuration_file_of_a_tool_is_not_measured_itself(
+    js_repo: Repo, run_cli: RunCli, runs: Path
+) -> None:
+    files = {
+        "eslint.config.mjs": "debugger;\n",
+        "packages/web/eslint.config.ts": "debugger;\n",
+        ".eslintrc.cjs": "debugger;\n",
+        "oxlint.config.ts": "debugger;\n",
+        "src/eslint.config.loader.ts": PADDING,
+        "src/config.ts": PADDING,
+    }
+    story(js_repo, {"eslint": fake("eslint"), "ast-grep": fake("ast-grep")}, files)
+
+    result = rules(run_cli, js_repo)
+
+    assert result.out == "PASS rules: 2 files, 0 existing hits kept, 0 new\n"
+    assert [arguments for _, arguments in recorded(runs)] == [
+        ["eslint", "src/config.ts", "src/eslint.config.loader.ts"],
+        ["ast-grep", "src/config.ts", "src/eslint.config.loader.ts"],
+    ]
 
 
 def test_a_new_file_with_a_hit_fails_against_a_base_count_of_0(
@@ -535,7 +692,7 @@ def test_a_tool_that_prints_no_json_fails_the_check_with_its_last_40_lines(
     ]
 
 
-def test_a_tool_that_crashes_on_the_base_commit_fails_the_check_and_the_tree_is_removed(
+def test_a_tool_that_crashes_on_the_base_content_fails_the_check_and_the_tree_is_removed(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     publish(js_repo, {"src/log.ts": "CRASH\n" + LOGS})
@@ -545,7 +702,8 @@ def test_a_tool_that_crashes_on_the_base_commit_fails_the_check_and_the_tree_is_
 
     assert result.code == 1
     assert result.out.splitlines()[0] == (
-        "FAIL rules: eslint printed no JSON diagnostics on the base commit (exit code 2): "
+        "FAIL rules: eslint printed no JSON diagnostics on the base content of the files (exit "
+        "code 2): "
         f"{fake('eslint')}"
     )
     assert result.out.splitlines()[-1] == "error line 50"
@@ -877,6 +1035,51 @@ def test_real_ruff_counts_a_file_that_stops_parsing_as_a_new_hit(
 
 
 @pytest.mark.usefixtures("ruff_on_path")
+def test_real_ruff_with_a_rule_the_story_switches_on_keeps_3_hits_and_fails_on_a_4th(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    cart = 'print("one")\nprint("two")\nprint("three")\nTOTAL = 0\n'
+    publish(python_repo, {"src/shop/cart.py": cart})
+    files = {"ruff.toml": '[lint]\nselect = ["T20"]\n', "src/shop/cart.py": cart + "COUNT = 0\n"}
+    story(python_repo, {"ruff": True}, files)
+
+    touched = rules(run_cli, python_repo)
+
+    assert (touched.code, touched.out) == (0, "PASS rules: 1 files, 3 existing hits kept, 0 new\n")
+
+    python_repo.write("src/shop/cart.py", cart + 'print("four")\n')
+    python_repo.commit("Print once more")
+
+    grown = rules(run_cli, python_repo)
+
+    assert grown.code == 1
+    assert grown.out.splitlines() == [
+        "FAIL rules: 1 files, 3 existing hits kept, 1 new: "
+        "src/shop/cart.py: 4 hits of T201 (ruff), 3 on the base commit",
+        *[f"src/shop/cart.py:{line}: T201 (ruff): `print` found" for line in (1, 2, 3, 5)],
+    ]
+    assert trees(python_repo) == []
+
+
+@pytest.mark.usefixtures("ruff_on_path")
+def test_real_ruff_gives_a_verdict_for_a_file_that_did_not_parse_on_the_base_commit(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(python_repo, {"src/shop/cart.py": "import os\n\n\ndef total(:\n    return 0\n"})
+    mended = "import os\n\n\ndef total() -> int:\n    return 0\n"
+    story(python_repo, {"ruff": True}, {"src/shop/cart.py": mended})
+
+    result = rules(run_cli, python_repo)
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        "FAIL rules: 1 files, 0 existing hits kept, 1 new: "
+        "src/shop/cart.py: 1 hit of F401 (ruff), 0 on the base commit",
+        "src/shop/cart.py:1: F401 (ruff): `os` imported but unused",
+    ]
+
+
+@pytest.mark.usefixtures("ruff_on_path")
 def test_real_ruff_run_without_json_output_fails_the_check(
     python_repo: Repo, run_cli: RunCli
 ) -> None:
@@ -904,7 +1107,6 @@ rule:
 """
 
 
-@real_ast_grep
 def test_real_ast_grep_keeps_3_hits_through_a_rename_and_fails_on_a_4th(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
@@ -942,7 +1144,34 @@ def test_real_ast_grep_keeps_3_hits_through_a_rename_and_fails_on_a_4th(
     assert trees(js_repo) == []
 
 
-@real_ast_grep
+def test_real_ast_grep_with_a_rule_the_story_adds_keeps_3_hits_and_fails_on_a_4th(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {"src/log.ts": PADDING + LOGS})
+    files = {
+        "sgconfig.yml": "ruleDirs:\n  - rules\n",
+        "rules/no-console.yml": AST_GREP_RULE,
+        "src/log.ts": PADDING + LOGS + "export {};\n",
+    }
+    story(js_repo, {"ast-grep": True}, files)
+
+    touched = rules(run_cli, js_repo)
+
+    assert (touched.code, touched.out) == (0, "PASS rules: 1 files, 3 existing hits kept, 0 new\n")
+
+    js_repo.write("src/log.ts", PADDING + LOGS + 'console.log("four");\n')
+    js_repo.commit("Log once more")
+
+    grown = rules(run_cli, js_repo)
+
+    assert grown.code == 1
+    assert grown.out.splitlines()[0] == (
+        "FAIL rules: 1 files, 3 existing hits kept, 1 new: "
+        "src/log.ts: 4 hits of no-console (ast-grep), 3 on the base commit"
+    )
+    assert trees(js_repo) == []
+
+
 def test_real_ast_grep_without_a_project_config_fails_the_check(
     js_repo: Repo, run_cli: RunCli
 ) -> None:

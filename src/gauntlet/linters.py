@@ -16,11 +16,14 @@ from gauntlet.gate_checks import Context, Result, run_shell, run_shell_apart, ta
 
 NAME = "rules"
 SHOWN_HITS = 10
+BASE_SIDE = "the base content of the files"
 AST_GREP_INSTALL = "npm install --global @ast-grep/cli, or brew install ast-grep"
 
 _JS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
 _JSON_START = re.compile(r"^[\[{]", re.MULTILINE)
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
+_PROGRAM = re.compile(r"[\w./+-]+")
+_OWN_CONFIG = re.compile(r"(eslint\.config|\.eslintrc|oxlint\.config)\.[^.]+")
 
 type _Record = Mapping[str, object]
 
@@ -256,8 +259,9 @@ def _in_node_modules(program: str, root: Path) -> bool:
 
 def _missing(tool: Tool, line: str, root: Path) -> str | None:
     words = _program(line)
-    if not words:
-        # The shell says what is wrong with a line that cannot be split into words.
+    if not words or not _PROGRAM.fullmatch(words[0]):
+        # A line that starts with shell syntax, or that cannot be split into words, is left
+        # to the shell: it runs, or the shell says what is wrong with it.
         return None
     if not _resolves(words[0], root):
         return words[0]
@@ -268,9 +272,16 @@ def _missing(tool: Tool, line: str, root: Path) -> str | None:
     return None if found else tool.name
 
 
+def _measured(name: str, extensions: Sequence[str]) -> bool:
+    # A tool's own configuration file is left out: the base side could not hold both its old
+    # content, to count its hits, and its present content, to configure the tool.
+    path = PurePosixPath(name)
+    return path.suffix in extensions and not _OWN_CONFIG.fullmatch(path.name)
+
+
 def _job(tool: Tool, context: Context) -> _Job:
     extensions = context.settings.source_exts if tool.extensions is None else tool.extensions
-    files = tuple(name for name in context.changed if PurePosixPath(name).suffix in extensions)
+    files = tuple(name for name in context.changed if _measured(name, extensions))
     line = context.settings.linters[tool.name] or _default_line(tool)
     return _Job(tool, line, files, _missing(tool, line, context.root) if files else None)
 
@@ -293,15 +304,23 @@ def _measure(job: _Job, files: Sequence[str], cwd: Path, side: str) -> list[Hit]
 
 
 def _on_base(
-    context: Context, jobs: Sequence[_Job], wanted: Mapping[str, Sequence[str]]
+    context: Context,
+    jobs: Sequence[_Job],
+    head: Mapping[str, Sequence[Hit]],
+    old: Mapping[str, str],
 ) -> dict[str, list[Hit]]:
     name = f"gate-rules-{context.base[:12]}-{secrets.token_hex(3)}"
-    tree = git_ops.create_tree(context.root, context.base, name, context.settings.dep_dirs)
+    commit = git_ops.resolve_commit(context.root, "HEAD")
+    tree = git_ops.create_tree(context.root, commit, name, context.settings.dep_dirs)
     try:
+        now = sorted({hit.file for hits in head.values() for hit in hits})
+        before = sorted({old.get(file, file) for file in now})
+        there = git_ops.rewind_files(tree, context.base, now, before)
         hits: dict[str, list[Hit]] = {}
         for job in jobs:
-            files = [path for path in wanted[job.tool.name] if (tree / path).is_file()]
-            hits[job.tool.name] = _measure(job, files, tree, "the base commit") if files else []
+            mine = {old.get(hit.file, hit.file) for hit in head[job.tool.name]}
+            files = [path for path in there if path in mine]
+            hits[job.tool.name] = _measure(job, files, tree, BASE_SIDE) if files else []
         return hits
     finally:
         git_ops.remove_tree(context.root, name, context.settings.dep_dirs)
@@ -313,14 +332,13 @@ def _base_hits(
     head: Mapping[str, Sequence[Hit]],
     old: Mapping[str, str],
 ) -> dict[str, list[Hit]]:
-    """What each tool finds on the base commit in the files that have a hit now, each read at
-    the path it had there. A file without a hit now cannot have a new one."""
-    wanted = {
-        name: sorted({old.get(hit.file, hit.file) for hit in hits}) for name, hits in head.items()
-    }
-    if not any(wanted.values()):
+    """What each tool finds, with the rules of today, in the base commit's content of the files
+    that have a hit now. A throwaway tree of HEAD gets that content back, each file at the path
+    it had on the base commit, so every configuration file in it stays the present one. A file
+    without a hit now cannot have a new one and is left as it is."""
+    if not any(head.values()):
         return {name: [] for name in head}
-    return _on_base(context, jobs, wanted)
+    return _on_base(context, jobs, head, old)
 
 
 def _new(tool: str, head: Sequence[Hit], base: Sequence[Hit], old: Mapping[str, str]) -> list[_New]:
@@ -394,9 +412,9 @@ def _idle(jobs: Sequence[_Job], without: Sequence[str]) -> str:
 
 
 def check(context: Context) -> Result:
-    """No changed file has more hits of a lint rule than it had on the base commit. Hits that
-    were there before are kept, and a renamed file is compared with itself under its old
-    name."""
+    """No changed file has more hits of a lint rule than its content on the base commit has
+    under the rules of today. Hits that were there before are kept, and a renamed file is
+    compared with itself under its old name."""
     configured = context.settings.linters
     jobs = [_job(tool, context) for tool in TOOLS if tool.name in configured]
     if not jobs:

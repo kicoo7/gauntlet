@@ -598,3 +598,90 @@ def test_link_deps_never_creates_links_outside_the_tree_through_a_parent_symlink
 
     assert not (outside / "node_modules").exists()
     assert not (tree / "shared" / "node_modules").exists()
+
+
+def base_and_tree(repo: Repo) -> tuple[str, Path]:
+    """A base commit, a story on top of it that renames, edits, adds and deletes files, and a
+    throwaway tree of the story's last commit."""
+    files = (
+        "src/old.ts",
+        "src/edited.ts",
+        "src/[id].ts",
+        "src/i.ts",
+        "src/a/b.ts",
+        "src/deleted.ts",
+        "src/swap",
+    )
+    for name in files:
+        repo.write(name, f"base of {name}\n")
+    base = repo.commit("Add the base files")
+    repo.git("mv", "src/old.ts", "src/new.ts")
+    repo.git("rm", "--quiet", "src/deleted.ts", "src/a/b.ts", "src/swap")
+    edited = ("src/edited.ts", "src/[id].ts", "src/i.ts")
+    for name in (*edited, "src/added.ts", "src/a", "src/x.ts", "src/swap/in.ts"):
+        repo.write(name, f"story of {name}\n")
+    head = repo.commit("Tell the story")
+    return base, git_ops.create_tree(repo.root, head, "story", DEP_DIRS)
+
+
+def test_rewind_files_gives_files_of_a_tree_the_content_of_another_commit(repo: Repo) -> None:
+    base, tree = base_and_tree(repo)
+    both = ["src/edited.ts", "src/added.ts", "src/[id].ts", "src/untracked.ts", "src/[a-z].ts"]
+    gone, wanted = ["src/new.ts", *both], ["src/old.ts", *both]
+
+    found = git_ops.rewind_files(tree, base, gone, wanted)
+
+    assert found == ["src/old.ts", "src/edited.ts", "src/[id].ts"]
+    kept = ("old.ts", "edited.ts", "[id].ts", "i.ts", "a", "x.ts")
+    assert {name: (tree / "src" / name).read_text(encoding="utf-8") for name in kept} == {
+        "old.ts": "base of src/old.ts\n",
+        "edited.ts": "base of src/edited.ts\n",
+        "[id].ts": "base of src/[id].ts\n",
+        "i.ts": "story of src/i.ts\n",
+        "a": "story of src/a\n",
+        "x.ts": "story of src/x.ts\n",
+    }
+    assert not any((tree / "src" / name).exists() for name in ("new.ts", "added.ts", "deleted.ts"))
+    assert repo.git("status", "--porcelain") == ""
+    assert (repo.root / "src" / "new.ts").is_file()
+
+
+def test_rewind_files_takes_a_folder_of_the_tree_out_of_the_way_and_skips_a_folder_of_the_commit(
+    repo: Repo,
+) -> None:
+    base, tree = base_and_tree(repo)
+
+    gone = ["src/a", "src/x.ts", "src/swap"]
+    found = git_ops.rewind_files(tree, base, gone, ["src/a/b.ts", "src/a", "src", "src/swap"])
+
+    assert found == ["src/a/b.ts", "src/swap"]
+    assert (tree / "src" / "a" / "b.ts").read_text(encoding="utf-8") == "base of src/a/b.ts\n"
+    assert (tree / "src" / "swap").read_text(encoding="utf-8") == "base of src/swap\n"
+    assert not (tree / "src" / "x.ts").exists()
+    assert not (tree / "src" / "deleted.ts").exists()
+
+
+def test_rewind_files_leaves_the_tree_on_its_commit_when_the_other_commit_has_none_of_the_files(
+    repo: Repo,
+) -> None:
+    base, tree = base_and_tree(repo)
+    head = run_git(tree, "rev-parse", "HEAD")
+
+    assert git_ops.rewind_files(tree, base, ["src/added.ts"], ["src/added.ts"]) == []
+    assert run_git(tree, "rev-parse", "HEAD") == head != base
+    assert (tree / "src" / "edited.ts").read_text(encoding="utf-8") == "story of src/edited.ts\n"
+    assert not (tree / "src" / "added.ts").exists()
+
+
+def test_rewind_files_does_not_run_the_repositorys_checkout_hook(repo: Repo) -> None:
+    base, tree = base_and_tree(repo)
+    marker = repo.root.parent / "hook-ran"
+    hook = repo.root / ".git" / "hooks" / "post-checkout"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f'#!/bin/sh\ntouch "{marker}"\n', encoding="utf-8")
+    hook.chmod(0o755)
+
+    assert git_ops.rewind_files(tree, base, ["src/edited.ts"], ["src/edited.ts"]) == [
+        "src/edited.ts"
+    ]
+    assert not marker.exists()
