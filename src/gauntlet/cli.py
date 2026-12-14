@@ -4,7 +4,7 @@ import sys
 from collections.abc import Callable, Sequence
 from typing import NamedTuple
 
-from gauntlet import __version__, config, gate, git_ops
+from gauntlet import __version__, config, gate, git_ops, rules
 from gauntlet.errors import EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE, UsageError
 
 PROG = "gauntlet-next"
@@ -15,7 +15,6 @@ NOT_BUILT = (
     "attempt",
     "clock",
     "lock",
-    "rule",
     "init-scan",
     "check-freshness",
     "checks",
@@ -74,6 +73,12 @@ def _tree(args: argparse.Namespace) -> Outcome:
     return _tree_create(args) if args.action == "create" else _tree_remove(args)
 
 
+def _rule(args: argparse.Namespace) -> Outcome:
+    act = rules.retire if args.action == "retire" else rules.verify
+    verdict = act(config.repo_root(), args.id)
+    return Outcome(EXIT_OK if verdict.ok else EXIT_CHECK_FAILED, verdict.next_step)
+
+
 def _hook_api(args: argparse.Namespace) -> Outcome:
     print(HOOK_API)
     return Outcome(EXIT_OK, f"install only hooks written for hook API {HOOK_API}")
@@ -87,6 +92,7 @@ def _version(args: argparse.Namespace) -> Outcome:
 _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "gate": _gate,
     "tree": _tree,
+    "rule": _rule,
     "hook-api": _hook_api,
     "version": _version,
 }
@@ -99,6 +105,14 @@ def _add_tree_actions(tree: argparse.ArgumentParser) -> None:
     create.add_argument("--name", help="folder name of the tree (default: made from the commit)")
     remove = actions.add_parser("remove", help="delete a tree and its git worktree record")
     remove.add_argument("name", help="the name the tree was created with")
+
+
+def _add_rule_actions(rule: argparse.ArgumentParser) -> None:
+    actions = rule.add_subparsers(dest="action", required=True, metavar="<action>")
+    verify = actions.add_parser("verify", help="check a rule, its test cases and its hits")
+    verify.add_argument("id", help="the rule's id: its file name without .yml")
+    retire = actions.add_parser("retire", help="delete a rule and its test file")
+    retire.add_argument("id", help="the rule's id: its file name without .yml")
 
 
 def _add_gate_options(parser: argparse.ArgumentParser) -> None:
@@ -122,6 +136,7 @@ def build_parser() -> argparse.ArgumentParser:
         commands.add_parser("gate", help="check the story branch against its base commit")
     )
     _add_tree_actions(commands.add_parser("tree", help="create or remove a throwaway git worktree"))
+    _add_rule_actions(commands.add_parser("rule", help="verify or retire a custom ast-grep rule"))
     commands.add_parser("hook-api", help="print the hook API version")
     commands.add_parser("version", help="print the version")
     for name in NOT_BUILT:

@@ -1,4 +1,6 @@
 import os
+import shlex
+import shutil
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -139,6 +141,31 @@ def isolated_cache(
     cache = tmp_path_factory.mktemp("cache").resolve()
     monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
     return cache
+
+
+def add_script(folder: Path, name: str, body: str) -> None:
+    """Put a program `name` into `folder` that runs the shell script `body`."""
+    path = folder / name
+    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    path.chmod(0o755)
+
+
+def add_program(folder: Path, name: str, line: str) -> None:
+    """Put a program `name` into `folder` that runs the shell command line `line` followed by
+    its own arguments."""
+    add_script(folder, name, f'exec {line} "$@"')
+
+
+@pytest.fixture
+def bin_dir(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A folder that is the whole PATH and holds only git, so that a test decides which other
+    programs this machine has."""
+    folder = tmp_path_factory.mktemp("bin").resolve()
+    git = shutil.which("git")
+    assert git
+    add_program(folder, "git", shlex.quote(git))
+    monkeypatch.setenv("PATH", str(folder))
+    return folder
 
 
 @pytest.fixture

@@ -403,6 +403,32 @@ def create_tree(root: Path, commit: str, name: str, dep_dirs: Sequence[str]) -> 
     return path
 
 
+def rewind_files(tree: Path, commit: str, gone: Sequence[str], wanted: Sequence[str]) -> list[str]:
+    """In the throwaway tree, delete the files `gone` and then give each file of `wanted` the
+    content it has in `commit`. Returns the files of `wanted` the commit has: the others are
+    not there afterwards."""
+    git(
+        "--literal-pathspecs",
+        "rm",
+        "-r",
+        "--force",
+        "--quiet",
+        "--ignore-unmatch",
+        "--",
+        *gone,
+        cwd=tree,
+    )
+    listed = git(
+        "--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", commit, "--", *wanted, cwd=tree
+    ).split("\0")
+    found = [path for path in wanted if path in listed]
+    if found:
+        # No hooks, as in create_tree.
+        hooks_off = f"core.hooksPath={os.devnull}"
+        git("-c", hooks_off, "--literal-pathspecs", "checkout", commit, "--", *found, cwd=tree)
+    return found
+
+
 def remove_tree(root: Path, name: str, dep_dirs: Sequence[str]) -> None:
     """Delete the throwaway worktree `name` and its git worktree record. Dependency links are
     unlinked first, so nothing they lead to is ever deleted."""

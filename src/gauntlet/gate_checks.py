@@ -28,12 +28,14 @@ class Result:
 
 @dataclass(frozen=True)
 class Context:
-    """What every check of one gate run works with. `files` and `tests` are the changed source
-    and test files that still exist, and `scratch` is a folder for the reports of this run."""
+    """What every check of one gate run works with. `changed` holds every changed file that
+    still exists, `files` and `tests` the source and test files among them, and `scratch` is a
+    folder for the reports of this run."""
 
     root: Path
     settings: Config
     base: str
+    changed: tuple[str, ...]
     files: tuple[str, ...]
     tests: tuple[str, ...]
     scratch: Path
@@ -42,6 +44,12 @@ class Context:
 class Ran(NamedTuple):
     code: int
     output: str
+
+
+class RanApart(NamedTuple):
+    code: int
+    stdout: str
+    stderr: str
 
 
 def glob_pattern(glob: str) -> re.Pattern[str]:
@@ -59,6 +67,7 @@ def context(root: Path, settings: Config, base: str, scratch: Path) -> Context:
         root=root,
         settings=settings,
         base=base,
+        changed=tuple(here),
         files=tuple(name for name in here if PurePosixPath(name).suffix in settings.source_exts),
         tests=tuple(name for name in here if any(glob.fullmatch(name) for glob in globs)),
         scratch=scratch,
@@ -88,26 +97,40 @@ def expand(line: str, context: Context, out: Path) -> str:
     return _PLACEHOLDER.sub(lambda found: values[found[1]], line)
 
 
-def run_shell(line: str, cwd: Path) -> Ran:
-    """Run the command line with the shell in `cwd` and return its exit code with everything it
-    wrote to stdout and stderr, in the order it was written."""
+def _shell(line: str, cwd: Path, stderr: int) -> subprocess.CompletedProcess[bytes]:
     clean = {
         name: value for name, value in os.environ.items() if name not in git_ops.SCRUBBED_GIT_ENV
     }
     try:
-        done = subprocess.run(
+        return subprocess.run(
             line,
             shell=True,
             cwd=cwd,
             env=clean,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=stderr,
             check=False,
         )
     except OSError as error:
         raise UsageError(f"the shell could not start in {cwd}: {error}") from error
+
+
+def run_shell(line: str, cwd: Path) -> Ran:
+    """Run the command line with the shell in `cwd` and return its exit code with everything it
+    wrote to stdout and stderr, in the order it was written."""
+    done = _shell(line, cwd, subprocess.STDOUT)
     return Ran(done.returncode, done.stdout.decode("utf-8", errors="replace"))
+
+
+def run_shell_apart(line: str, cwd: Path) -> RanApart:
+    """Like `run_shell`, with what the command wrote to stderr kept apart from its stdout."""
+    done = _shell(line, cwd, subprocess.PIPE)
+    return RanApart(
+        done.returncode,
+        done.stdout.decode("utf-8", errors="replace"),
+        done.stderr.decode("utf-8", errors="replace"),
+    )
 
 
 def tail(output: str) -> str:

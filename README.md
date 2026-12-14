@@ -16,10 +16,12 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next tree create [--ref <ref>] [--name <name>]` | Checks a commit out as a throwaway git worktree, links the checkout's dependency folders into it and prints its path. Without `--ref` it takes the commit where the branch left `origin/<defaultBranch>`. |
 | `gauntlet-next tree remove <name>` | Deletes that tree and its git worktree record. Dependency links are unlinked first, so the folders they lead to are never touched. |
 | `gauntlet-next gate [--base <ref>] [--only <check>] [--json]` | Runs the checks described under [The gate](#the-gate) on a story branch and prints one line per check. |
+| `gauntlet-next rule verify <id>` | Checks a custom lint rule: its reason, its replacement and its test cases. See [Custom rules](#custom-rules). |
+| `gauntlet-next rule retire <id>` | Deletes a custom lint rule and its test file. |
 | `gauntlet-next hook-api` | Prints the hook API version. |
 | `gauntlet-next version` | Prints the version. |
 
-The other commands (`sabotage`, `approve`, `attempt`, `clock`, `lock`, `rule`, `init-scan`, `check-freshness`, `checks`, `guard`, `stats`, `models`) are routed and answer "not built yet".
+The other commands (`sabotage`, `approve`, `attempt`, `clock`, `lock`, `init-scan`, `check-freshness`, `checks`, `guard`, `stats`, `models`) are routed and answer "not built yet".
 
 Every command ends with one line on stderr that starts with `next: ` and tells the agent what to do next. Exit codes: `0` success, `1` a check failed, `2` wrong usage or environment, `3` stop and ask the user.
 
@@ -37,6 +39,7 @@ Gauntlet reads `.gauntlet.json` from the root of the repository it runs in. Ever
 | `commands` | `{}` | The shell command lines the gate runs: `lint`, `types`, `test`, `scenarioTest`. See [The gate](#the-gate) |
 | `sourceExts` | `[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"]` | File extensions of source files, for the `{files}` placeholder |
 | `testGlobs` | `["**/*.spec.*", "**/*.test.*", "**/test_*.py", "**/*_test.py"]` | Path patterns of test files, for the `{tests}` placeholder |
+| `linters` | `{}` | The lint tools whose rules must not get new hits: `eslint`, `oxlint`, `ruff`, `ast-grep`. See [The rules check](#the-rules-check) |
 
 Keys Gauntlet does not know are kept. A value of the wrong type stops the command with a message that names the key. A key named `model` or `models` is refused: a repository never pins a model.
 
@@ -52,11 +55,12 @@ Throwaway trees live outside the repository, in `<cache>/gauntlet/trees/<repo-ke
 |---|---|
 | `clean-tree` | No tracked file has uncommitted changes and no untracked file exists that git does not ignore |
 | `lint` | `commands.lint` exits with 0 |
+| `rules` | No changed file has more hits of a lint rule than its content on the base commit has |
 | `types` | `commands.types` exits with 0 |
 | `test` | `commands.test` exits with 0 |
 | `scenarios` | Every scenario of the story plan has a test that fails on the base commit and passes now |
 
-Each check prints one line on stdout: `PASS <name>: <detail>`, `FAIL <name>: <detail>` or `SKIP <name>: <reason>`. A failed command is followed by the last 40 lines of what it printed. A check without a configured command is skipped. Later checks still run after a failure, except `scenarios`, which is skipped when `lint`, `types` or `test` failed.
+Each check prints one line on stdout: `PASS <name>: <detail>`, `FAIL <name>: <detail>` or `SKIP <name>: <reason>`. A failed command is followed by the last 40 lines of what it printed. A check without a configured command is skipped. Later checks still run after a failure, except `scenarios`, which is skipped when `lint`, `rules`, `types` or `test` failed.
 
 `--only <check>` runs one check. `--json` prints one JSON object instead of the lines:
 
@@ -95,6 +99,52 @@ A command line may hold these placeholders:
 
 Changed means different from the base commit, uncommitted and untracked work included. File names come shell-quoted and separated by spaces, so write `{files}` without quotes of your own. A command that names `{files}` or `{tests}` is skipped when that list is empty. In `testGlobs`, `*` and `?` match inside one folder, `**` matches across folders, and a pattern is matched against the whole path from the root of the repository.
 
+### The rules check
+
+A project with a history has lint findings it cannot fix in one story. The `rules` check lets them stay and refuses new ones: a file fails for a rule only when it has more hits of that rule now than its content on the base commit has, both counted with the rules of today.
+
+Switch the tools on in `.gauntlet.json`. `true` runs the tool's default command, and a string is your own command line:
+
+```json
+{
+  "linters": {
+    "eslint": "pnpm exec eslint --format json",
+    "ruff": true,
+    "ast-grep": true
+  }
+}
+```
+
+| Tool | Default command | Files it gets | Install |
+|---|---|---|---|
+| `eslint` | `npx eslint --format json` | `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.mts`, `.cts` | `npm install --save-dev eslint` |
+| `oxlint` | `npx oxlint --format json` | the same | `npm install --save-dev oxlint` |
+| `ruff` | `ruff check --no-fix --no-fix-only --force-exclude --output-format json --exit-zero` | `.py` | `uv tool install ruff`, or `pip install ruff` |
+| `ast-grep` | `ast-grep scan --json` | every extension in `sourceExts` | `npm install --global @ast-grep/cli`, or `brew install ast-grep` |
+
+The gate adds the file names to the end of the command line, shell-quoted. A command line of your own must print the tool's JSON on stdout, so keep the format option. Its exit code does not count: ESLint exits with 1 when it finds something.
+
+How the check counts:
+
+1. It runs each tool in the checkout on the changed files that still exist and that the tool handles.
+2. For the files that have a hit, it measures the content they had on the base commit with the rules of today. It checks `HEAD` out as a throwaway tree, gives those files their base content back, runs the same command lines there and removes the tree. Every other file in the tree stays as it is on `HEAD`: the configuration of each tool, the `rules/` folder, the files without a hit.
+3. A renamed file is measured at the path it had on the base commit, so a rename alone never adds a hit. A file that is new on the branch is not in that tree and has a base count of 0.
+4. Each rule of each tool is counted on its own, per file. Every diagnostic counts, warnings too: to leave them out, write a command line that does, such as `npx eslint --quiet --format json`. A file that does not parse counts as a hit of `parse-error` (`invalid-syntax` for ruff).
+
+```
+PASS rules: 3 files, 12 existing hits kept, 0 new
+FAIL rules: 1 files, 3 existing hits kept, 1 new: src/new_name.ts: 4 hits of no-console (eslint), 3 on the base commit as src/old_name.ts
+src/new_name.ts:4: no-console (eslint): Unexpected console statement.
+```
+
+A failure lists the hits of the rule in the file, at most 10 per file. The check cannot say which of them is the new one, only that there is one more than before.
+
+A tool that is not installed is left out, and the line says so with its install command: `PASS rules: ...; ran without ruff, which is not installed ('ruff' was not found, install it with ...)`. The default `ruff` and `ast-grep` commands check `PATH` first and fall back to `.venv/bin` and `node_modules/.bin`, and the default `npx` commands count as not installed when the tool is neither in `node_modules/.bin` nor on the `PATH`, so `npx` never downloads it. A tool that prints no JSON, on either side, fails the check and shows the last 40 lines it printed. The check is skipped when `linters` is empty, when no changed file belongs to a configured tool, or when none of the tools is installed.
+
+Because both sides are measured with the rules of today, a story may add a rule, make one stricter or bring in a tool's configuration, and still touch files that break the rule already: only the hits the story adds count. The tree is made from `HEAD`, so commit a configuration change before you run the gate.
+
+Each tool's own root-level configuration file is left out of the files that tool gets: `eslint.config.*` and `.eslintrc.*` for ESLint, and `oxlint.config.*` for oxlint. Nested config-named files are measured, and kept at `HEAD` while ordinary files are rewound on the base side so a nested config change applies to both sides. A file whose base content does not parse is counted like any other: the tool reports the parse failure as its hit there.
+
 ### The scenarios check
 
 The check reads the story plan in `.gauntlet/plan.md`, a local file that is never committed. Scenarios are the `Scenario:` and `Scenario Outline:` lines inside its fenced `gherkin` blocks, and each title starts with an id such as `S1`:
@@ -117,6 +167,66 @@ The gate runs `commands.scenarioTest` twice: in the checkout, and in a throwaway
 - A scenario without a test fails, and so does a story that changed no test file.
 
 The check is skipped when there is no `.gauntlet/plan.md` or no `commands.scenarioTest`.
+
+## Custom rules
+
+A custom rule is an [ast-grep](https://ast-grep.github.io/) rule that bans a pattern in this repository and names what to use instead. It lives in two files:
+
+| File | Holds |
+|---|---|
+| `rules/<id>.yml` | The rule |
+| `rules/__tests__/<id>-test.yml` | Code the rule must leave alone (`valid`) and code it must report (`invalid`) |
+
+```yaml
+# rules/no-raw-fetch.yml
+id: no-raw-fetch
+language: TypeScript
+severity: error
+message: Raw fetch is banned
+note: Call request() from src/http.ts instead.
+metadata:
+  why: Raw fetch skips the retry and the auth header every call needs.
+rule:
+  pattern: fetch($$$ARGS)
+```
+
+```yaml
+# rules/__tests__/no-raw-fetch-test.yml
+id: no-raw-fetch
+valid:
+  - request("/cart")
+invalid:
+  - fetch("/cart")
+```
+
+The folders come from `sgconfig.yml` in the root of the repository: `ruleDirs` for the rules and `testDir` of `testConfigs` for the tests (both must stay inside the repository root). Without them the folders are the two above. ast-grep reads every YAML file below a rule folder as a rule, so a test folder inside one must be hidden from it with a line in `rules/.ignore`:
+
+```
+__tests__/
+```
+
+`gauntlet-next rule verify <id>` exits with 1 and prints one line per problem when:
+
+- the rule file or the test file is missing or is not valid YAML, or its `id` is not `<id>`;
+- the rule has no `message`, or no `metadata.why` that says why the pattern is banned;
+- the rule names no replacement: it needs a `note`, a `fix`, or a line in `message` that starts with `Fix:`;
+- the test file has no `valid` case or no `invalid` case;
+- the test folder lies inside a rule folder and the `.ignore` file there does not name it;
+- `ast-grep test` fails for the rule. Snapshots are not compared, only the `valid` and `invalid` cases.
+
+A rule that holds gets scanned over the repository, and the command prints how many hits each file has already, most first and at most 20 files. Those hits never fail the command. With `"ast-grep": true` in `linters`, the gate keeps them and refuses new ones, also in the story that adds the rule, see [The rules check](#the-rules-check).
+
+```
+PASS no-raw-fetch: rules/no-raw-fetch.yml gives a reason and a replacement, its test cases pass
+5 existing hits in 3 files, the gate fails only on a new one:
+     3 src/api.ts
+     1 src/cart.ts
+     1 src/orders.ts
+```
+
+`gauntlet-next rule retire <id>` deletes the rule file, its test file and the snapshot of its test, and exits with 2 when the rule does not exist. Commit the change afterwards.
+
+`rule verify` needs the `ast-grep` program to run the test cases and to count the hits. An `sg` program is used instead only when `sg --version` says it is ast-grep. Without the program, `rule verify` still names the problems it finds in the two files, then exits with 2 and the install command: `npm install --global @ast-grep/cli`, or `brew install ast-grep`.
 
 ## Development
 

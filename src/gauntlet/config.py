@@ -10,6 +10,8 @@ from gauntlet.errors import UsageError
 CONFIG_FILE = ".gauntlet.json"
 FIX = f"correct {CONFIG_FILE} in the repository root, then run the same command again"
 
+LINTERS = ("eslint", "oxlint", "ruff", "ast-grep")
+
 type Json = dict[str, Json] | list[Json] | str | int | float | bool | None
 
 
@@ -33,6 +35,7 @@ class Config:
     commands: Commands = Commands()
     source_exts: tuple[str, ...] = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py")
     test_globs: tuple[str, ...] = ("**/*.spec.*", "**/*.test.*", "**/test_*.py", "**/*_test.py")
+    linters: Mapping[str, str | None] = field(default_factory=dict[str, str | None])
     extra: Mapping[str, Json] = field(default_factory=dict[str, Json])
 
 
@@ -119,6 +122,28 @@ def _test_globs(key: str, value: Json) -> tuple[str, ...]:
     return tuple(cast(str, item) for item in value)
 
 
+def _linter(key: str, value: Json) -> str | None:
+    if value is True:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise _invalid(key, "true or a shell command line", value)
+    return value
+
+
+def _linters(key: str, value: Json) -> dict[str, str | None]:
+    """{tool: its command line, or None for the tool's default command}."""
+    if not isinstance(value, dict):
+        raise _invalid(key, "an object of lint tools", value)
+    unknown = sorted(set(value) - set(LINTERS))
+    if unknown:
+        raise UsageError(
+            f"{CONFIG_FILE}: '{key}.{unknown[0]}' is not a lint tool the gate runs, it runs "
+            f"{', '.join(LINTERS)}",
+            FIX,
+        )
+    return {name: _linter(f"{key}.{name}", line) for name, line in value.items()}
+
+
 _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "defaultBranch": ("default_branch", _branch),
     "crapMax": ("crap_max", _whole_number),
@@ -128,6 +153,7 @@ _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "commands": ("commands", _commands),
     "sourceExts": ("source_exts", _source_exts),
     "testGlobs": ("test_globs", _test_globs),
+    "linters": ("linters", _linters),
 }
 
 

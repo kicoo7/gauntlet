@@ -1,0 +1,11 @@
+{ "diagnostics": [{"message": "Unexpected token","severity": "error","filename": "src/broken.js","labels": [{"span": {"offset": 6,"length": 1,"line": 1,"column": 7}}]},
+{"message": "Variable 'unused' is declared but never used. Unused variables should start with a '_'.","code": "eslint(no-unused-vars)","severity": "warning","url": "https://oxc.rs/docs/guide/usage/linter/rules/eslint/no-unused-vars.html","help": "Consider removing this declaration.","filename": "src/b.js","labels": [{"label": "'unused' is declared here","span": {"offset": 6,"length": 6,"line": 1,"column": 7}}]},
+{"message": "`debugger` statement is not allowed","code": "eslint(no-debugger)","severity": "warning","url": "https://oxc.rs/docs/guide/usage/linter/rules/eslint/no-debugger.html","help": "Remove the debugger statement","filename": "src/b.js","labels": [{"span": {"offset": 36,"length": 9,"line": 3,"column": 1}}]},
+{"message": "Variable 'a' is declared but never used. Unused variables should start with a '_'.","code": "eslint(no-unused-vars)","severity": "warning","url": "https://oxc.rs/docs/guide/usage/linter/rules/eslint/no-unused-vars.html","help": "Consider removing this declaration.","filename": "src/a.ts","labels": [{"label": "'a' is declared here","span": {"offset": 6,"length": 1,"line": 1,"column": 7}}]},
+{"message": "`debugger` statement is not allowed","code": "eslint(no-debugger)","severity": "warning","url": "https://oxc.rs/docs/guide/usage/linter/rules/eslint/no-debugger.html","help": "Remove the debugger statement","filename": "src/a.ts","labels": [{"span": {"offset": 31,"length": 9,"line": 3,"column": 1}}]}],
+              "number_of_files": 3,
+              "number_of_rules": 96,
+              "threads_count": 8,
+              "start_time": 0.014
+            }
+            

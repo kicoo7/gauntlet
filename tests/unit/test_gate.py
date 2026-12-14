@@ -1,11 +1,15 @@
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from gauntlet import gate_checks
+from gauntlet.errors import UsageError
 from tests.conftest import Repo, Result, RunCli
 
 NO_PLAN = "SKIP scenarios: no .gauntlet/plan.md"
+NO_LINTER = "SKIP rules: no linter configured"
 
 
 def configure(repo: Repo, **commands: str) -> None:
@@ -37,6 +41,7 @@ def test_a_story_branch_with_nothing_configured_passes_with_skips(
     assert result.out.splitlines() == [
         "PASS clean-tree: nothing uncommitted or untracked",
         "SKIP lint: no command configured",
+        NO_LINTER,
         "SKIP types: no command configured",
         "SKIP test: no command configured",
         NO_PLAN,
@@ -53,6 +58,7 @@ def test_every_command_that_exits_with_0_passes(repo: Repo, run_cli: RunCli) -> 
     assert result.out.splitlines() == [
         "PASS clean-tree: nothing uncommitted or untracked",
         "PASS lint: true",
+        NO_LINTER,
         "PASS types: exit 0",
         "PASS test: echo fine",
         NO_PLAN,
@@ -71,6 +77,7 @@ def test_a_failing_command_fails_the_gate_and_later_checks_still_run(
         "PASS clean-tree: nothing uncommitted or untracked",
         "FAIL lint: exit code 3: echo 'cart.ts: unused variable'; exit 3",
         "cart.ts: unused variable",
+        NO_LINTER,
         "PASS types: true",
         "FAIL test: exit code 1: false",
         "SKIP scenarios: earlier checks failed",
@@ -135,6 +142,7 @@ def test_clean_tree_does_not_stop_the_other_checks(js_repo: Repo, run_cli: RunCl
     assert result.code == 1
     assert result.out.splitlines()[1:] == [
         "PASS lint: true",
+        NO_LINTER,
         "SKIP types: no command configured",
         "SKIP test: no command configured",
         NO_PLAN,
@@ -229,6 +237,7 @@ def test_a_command_with_an_empty_list_is_skipped_with_the_reason(
     assert result.out.splitlines() == [
         "PASS clean-tree: nothing uncommitted or untracked",
         "SKIP lint: no changed source file",
+        NO_LINTER,
         "PASS types: true",
         "SKIP test: no changed test file",
         NO_PLAN,
@@ -281,7 +290,7 @@ def test_only_refuses_an_unknown_check(js_repo: Repo, run_cli: RunCli) -> None:
     result = run_cli("gate", "--only", "coverage", cwd=js_repo.root)
 
     assert result.code == 2
-    assert "clean-tree, lint, types, test, scenarios" in result.err.replace("'", "")
+    assert "clean-tree, lint, rules, types, test, scenarios" in result.err.replace("'", "")
     assert result.out == ""
 
 
@@ -304,6 +313,7 @@ def test_json_prints_one_object_and_keeps_the_next_line_on_stderr(
                 "detail": "nothing uncommitted or untracked",
             },
             {"name": "lint", "status": "pass", "detail": "true"},
+            {"name": "rules", "status": "skip", "detail": "no linter configured"},
             {
                 "name": "types",
                 "status": "fail",
@@ -384,3 +394,17 @@ def test_changed_files_starting_with_a_dash_are_prefixed_with_dot_slash(
 
     assert checks(result)["lint"]["output"] == "./-flag.ts\n./-u.test.ts"
     assert checks(result)["test"]["output"] == "./-u.test.ts"
+
+
+@pytest.mark.parametrize("run", [gate_checks.run_shell, gate_checks.run_shell_apart])
+def test_a_shell_that_cannot_start_is_reported(
+    tmp_path: Path, run: Callable[[str, Path], object]
+) -> None:
+    with pytest.raises(UsageError, match="the shell could not start in .*gone"):
+        run("true", tmp_path / "gone")
+
+
+def test_stderr_can_be_kept_apart_from_stdout(tmp_path: Path) -> None:
+    ran = gate_checks.run_shell_apart("echo out; echo err >&2; cat; exit 3", tmp_path)
+
+    assert ran == (3, "out\n", "err\n")
