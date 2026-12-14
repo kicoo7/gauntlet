@@ -1,6 +1,6 @@
 import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
@@ -13,7 +13,19 @@ _TESTS = frozenset({"it", "test", "fit", "xit", "xtest"})
 _SUITES = frozenset({"describe", "fdescribe", "xdescribe"})
 _FOCUSED = frozenset({"fit", "fdescribe", "only"})
 _SKIPPED = frozenset(
-    {"xit", "xtest", "xdescribe", "skip", "todo", "skipIf", "runIf", "fails", "failing", "fixme"}
+    {
+        "xit",
+        "xtest",
+        "xdescribe",
+        "skip",
+        "todo",
+        "skipIf",
+        "runIf",
+        "fail",
+        "fails",
+        "failing",
+        "fixme",
+    }
 )
 _TABLES = frozenset({"each", "for", "skipIf", "runIf"})
 _MODIFIERS = (
@@ -165,24 +177,63 @@ def _defines(callee: Node, chain: tuple[str, ...]) -> bool:
     return _known_chain(chain) and (callee.type == "call_expression" or chain[-1] not in _TABLES)
 
 
-def _script_options(parsed: Parsed, args: list[Node]) -> tuple[bool, bool]:
-    """(focus, skipped) from a Vitest-style options object in `test(name, { skip: true }, fn)`."""
-    if len(args) < 2 or args[1].type != "object":
-        return False, False
+_FALSY_LITERALS = frozenset({"false", "0", "''", '""', "null", "undefined"})
+type _OptionVars = Mapping[str, tuple[bool, bool]]
+
+
+def _object_options(parsed: Parsed, obj: Node, opt_vars: _OptionVars) -> tuple[bool, bool]:
     focus, skipped = False, False
-    for child in args[1].named_children:
-        if child.type != "pair":
-            continue
-        key = parsed.text(field(child, "key")).strip("'\"")
-        value = parsed.text(field(child, "value")).strip()
-        if value in ("false", "0", "''", '""', "null", "undefined"):
-            continue
-        focus |= key == "only"
-        skipped |= key in _JS_OPT_SKIPS
+    for child in obj.named_children:
+        if child.type == "pair":
+            key = parsed.text(field(child, "key")).strip("'\"")
+            if parsed.text(field(child, "value")).strip() not in _FALSY_LITERALS:
+                focus |= key == "only"
+                skipped |= key in _JS_OPT_SKIPS
+        elif child.type == "shorthand_property_identifier":
+            key = parsed.text(child)
+            focus |= key == "only"
+            skipped |= key in _JS_OPT_SKIPS
+        elif child.type == "spread_element" and child.named_children:
+            spread = opt_vars.get(parsed.text(child.named_children[0]), (False, False))
+            focus |= spread[0]
+            skipped |= spread[1]
     return focus, skipped
 
 
-def _script_call(parsed: Parsed, node: Node, aliases: _Aliases) -> _Call | None:
+def _script_option_vars(parsed: Parsed) -> dict[str, tuple[bool, bool]]:
+    found: dict[str, tuple[bool, bool]] = {}
+    for node in walk(parsed.root):
+        pair = _declarator_pair(node)
+        if pair and pair[1].type == "object":
+            opts = _object_options(parsed, pair[1], found)
+            if any(opts):
+                found[parsed.text(pair[0])] = opts
+    return found
+
+
+def _script_options(parsed: Parsed, args: list[Node], opt_vars: _OptionVars) -> tuple[bool, bool]:
+    """(focus, skipped) from a Vitest/node:test options object or variable in
+    `test(name, { skip: true }, fn)`."""
+    if len(args) < 2:
+        return False, False
+    if args[1].type == "object":
+        return _object_options(parsed, args[1], opt_vars)
+    if args[1].type == "identifier":
+        return opt_vars.get(parsed.text(args[1]), (False, False))
+    return False, False
+
+
+def _is_playwright_annotation(chain: tuple[str, ...], args: list[Node]) -> bool:
+    if not chain or chain[0] not in ("test", "it") or not _JS_BODY_SKIP_METHODS & set(chain[1:]):
+        return False
+    if any(arg.type in _JS_FUNC_NODES for arg in args):
+        return False
+    return not args or args[0].type not in _TITLE_LITERALS
+
+
+def _script_call(
+    parsed: Parsed, node: Node, aliases: _Aliases, opt_vars: _OptionVars
+) -> _Call | None:
     if node.type != "call_expression":
         return None
     callee, arguments = field(node, "function"), field(node, "arguments")
@@ -190,7 +241,9 @@ def _script_call(parsed: Parsed, node: Node, aliases: _Aliases) -> _Call | None:
     args = [child for child in arguments.named_children if not child.is_extra]
     if arguments.type != "arguments" or not args or not _defines(callee, chain):
         return None
-    opt_focus, opt_skipped = _script_options(parsed, args)
+    if _is_playwright_annotation(chain, args):
+        return None
+    opt_focus, opt_skipped = _script_options(parsed, args, opt_vars)
     return _Call(
         suite=not _SUITES.isdisjoint(chain),
         title=_title(parsed, args[0]),
@@ -203,24 +256,103 @@ def _script_callback(node: Node) -> Node | None:
     args = [child for child in field(node, "arguments").named_children if not child.is_extra]
     for arg in reversed(args):
         if arg.type in _JS_FUNC_NODES:
-            return arg.child_by_field_name("body")
+            return arg
     return None
 
 
-def _script_body_skips(parsed: Parsed, node: Node) -> bool:
-    body = _script_callback(node)
-    if body is None:
-        return False
-    for inner in walk(body, lambda child: child.type in _JS_FUNC_NODES):
-        if inner.type == "return_statement" and not inner.named_children:
+def _first_param_node(callback: Node) -> Node | None:
+    param = callback.child_by_field_name("parameter")
+    if param is not None:
+        return param
+    params = callback.child_by_field_name("parameters")
+    if params is None or not params.named_children:
+        return None
+    first = params.named_children[0]
+    return first.child_by_field_name("pattern") or first
+
+
+def _destructured_skips(parsed: Parsed, pattern: Node) -> set[str]:
+    direct: set[str] = set()
+    for child in pattern.named_children:
+        if child.type == "shorthand_property_identifier_pattern" and parsed.text(child) == "skip":
+            direct.add("skip")
+        elif child.type == "pair_pattern" and parsed.text(field(child, "key")) == "skip":
+            direct.add(parsed.text(field(child, "value")))
+    return direct
+
+
+def _callback_skip_targets(
+    parsed: Parsed, callback: Node, test_root: str
+) -> tuple[set[str], set[str]]:
+    receivers = {"this", test_root}
+    direct: set[str] = set()
+    first = _first_param_node(callback)
+    if first is None:
+        return receivers, direct
+    if first.type == "identifier":
+        receivers.add(parsed.text(first))
+    elif first.type == "object_pattern":
+        direct.update(_destructured_skips(parsed, first))
+    return receivers, direct
+
+
+def _has_early_return(parsed: Parsed, statements: Sequence[Node]) -> bool:
+    for idx, stmt in enumerate(statements):
+        if stmt.type == "return_statement" and any(
+            assertions.guards(parsed, later) or assertions.count(parsed, later) > 0
+            for later in statements[idx + 1 :]
+        ):
             return True
-        if inner.type == "call_expression":
-            callee = field(inner, "function")
-            if (
-                callee.type == "member_expression"
-                and parsed.text(field(callee, "property")) in _JS_BODY_SKIP_METHODS
-            ):
-                return True
+    return False
+
+
+def _is_skip_call(parsed: Parsed, inner: Node, receivers: set[str], direct: set[str]) -> bool:
+    if inner.type != "call_expression":
+        return False
+    callee = field(inner, "function")
+    if callee.type == "identifier":
+        return parsed.text(callee) in direct
+    return (
+        callee.type == "member_expression"
+        and parsed.text(field(callee, "property")) in _JS_BODY_SKIP_METHODS
+        and parsed.text(field(callee, "object")) in receivers
+    )
+
+
+def _script_body_skips(parsed: Parsed, node: Node, test_root: str) -> bool:
+    callback = _script_callback(node)
+    body = callback.child_by_field_name("body") if callback is not None else None
+    if callback is None or body is None:
+        return False
+    if body.type == "statement_block" and _has_early_return(parsed, body.named_children):
+        return True
+    receivers, direct = _callback_skip_targets(parsed, callback, test_root)
+    return any(
+        _is_skip_call(parsed, inner, receivers, direct)
+        for inner in walk(body, lambda child: child.type in _JS_FUNC_NODES)
+    )
+
+
+def _block_has_playwright_skip(parsed: Parsed, block: Node, aliases: _Aliases) -> bool:
+    for stmt in block.named_children:
+        if stmt.type != "expression_statement" or not stmt.named_children:
+            continue
+        call = stmt.named_children[0]
+        if call.type != "call_expression":
+            continue
+        chain = _chain(parsed, field(call, "function"), aliases)
+        args = [child for child in field(call, "arguments").named_children if not child.is_extra]
+        if _is_playwright_annotation(chain, args):
+            return True
+    return False
+
+
+def _is_conditional_js(parsed: Parsed, node: Node) -> bool:
+    if node.type in ("if_statement", "ternary_expression"):
+        return True
+    if node.type == "binary_expression":
+        op = node.child_by_field_name("operator")
+        return op is not None and parsed.text(op) in ("&&", "||")
     return False
 
 
@@ -237,22 +369,29 @@ def _case(parsed: Parsed, scope: _Scope, node: Node, separator: str, counted: No
 
 def _script_cases(parsed: Parsed) -> _Found:
     aliases = _script_aliases(parsed)
+    opt_vars = _script_option_vars(parsed)
     found: _Found = []
-    pending: _Pending = [(parsed.root, _Scope())]
+    top = _Scope(skipped=_block_has_playwright_skip(parsed, parsed.root, aliases))
+    pending: _Pending = [(parsed.root, top)]
     while pending:
         node, scope = pending.pop()
-        if node.type == "if_statement":
+        if _is_conditional_js(parsed, node):
             scope = scope.skipping(True)
-        call = _script_call(parsed, node, aliases)
+        call = _script_call(parsed, node, aliases, opt_vars)
         if call is None:
             pending.extend((child, scope) for child in node.children[::-1])
             continue
         inner = scope.inside(call.title, call.focus, call.skipped)
         if call.suite:
-            body = field(node, "arguments")
-            pending.extend((child, inner) for child in body.children[::-1])
+            cb = _script_callback(node)
+            body = cb.child_by_field_name("body") if cb is not None else None
+            if body is not None and body.type == "statement_block":
+                inner = inner.skipping(_block_has_playwright_skip(parsed, body, aliases))
+            pending.extend((child, inner) for child in field(node, "arguments").children[::-1])
         else:
-            inner = inner.skipping(_script_body_skips(parsed, node))
+            chain = _chain(parsed, field(node, "function"), aliases)
+            test_root = chain[0] if chain else "test"
+            inner = inner.skipping(_script_body_skips(parsed, node, test_root))
             found.append((_case(parsed, inner, node, _SCRIPT_SEPARATOR, node), node))
     return found
 
@@ -280,11 +419,13 @@ def _raises_skip_test(parsed: Parsed, node: Node) -> bool:
 
 
 def _statement_skips_block(parsed: Parsed, statement: Node, calls: frozenset[str]) -> bool:
-    if _raises_skip_test(parsed, statement):
-        return True
-    if statement.type == "expression_statement" and statement.named_children:
-        expr = statement.named_children[0]
-        if expr.type == "call" and parsed.text(field(expr, "function")) in calls:
+    if statement.type in ("function_definition", "class_definition", "decorated_definition"):
+        return False
+    stop = ("function_definition", "class_definition", "lambda")
+    for inner in (statement, *walk(statement, lambda child: child.type in stop)):
+        if _raises_skip_test(parsed, inner):
+            return True
+        if inner.type == "call" and parsed.text(field(inner, "function")) in calls:
             return True
     return False
 
@@ -334,9 +475,9 @@ def _has_decorator(parsed: Parsed, node: Node, names: frozenset[str]) -> bool:
 
 def _skips_itself(parsed: Parsed, definition: Node, calls: frozenset[str]) -> bool:
     body = field(definition, "body")
+    if _has_early_return(parsed, body.named_children):
+        return True
     for inner in walk(body, lambda child: child.type in ("function_definition", "lambda")):
-        if inner.type == "return_statement" and not inner.named_children:
-            return True
         if _raises_skip_test(parsed, inner):
             return True
         if inner.type == "call" and parsed.text(field(inner, "function")) in calls:

@@ -713,19 +713,55 @@ def test_a_marker_that_was_on_the_base_commit_passes_when_code_is_added_above_it
     )
 
 
-def test_moving_an_existing_marker_onto_a_different_line_fails(
+def test_m3_narrowing_or_editing_code_on_a_marker_line_passes_while_midfile_widening_fails(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
-    publish(js_repo, {"src/log.ts": WITH_MARKER})
-    moved = WITH_MARKER.replace("  // eslint-disable-next-line no-console\n", "").replace(
-        "  return 2;\n", "  // eslint-disable-next-line no-console\n  return 2;\n"
+    publish(
+        js_repo,
+        {
+            "src/narrow.py": "import os  # noqa: T201, F401\nx = 1  # type: ignore[assignment]\n",
+            "src/narrow.ts": (
+                "export const a = 1;\n"
+                "// eslint-disable-next-line no-console, no-alert\n"
+                "console.log(1);\n"
+                "console.log(2); // eslint-disable-line no-console\n"
+            ),
+            "src/widen.ts": (
+                "export const a = 1;\n"
+                "// eslint-disable-next-line no-console\n"
+                "console.log(1);\n"
+                "export const b = 2;\n"
+            ),
+        },
     )
-    story(js_repo, {"src/log.ts": moved})
+    story(
+        js_repo,
+        {
+            "src/narrow.py": "import os  # noqa: T201\nx = 2  # type: ignore[assignment]\n",
+            "src/narrow.ts": (
+                "export const a = 1;\n"
+                "// eslint-disable-next-line no-console\n"
+                "console.log(1);\n"
+                "console.log(3); // eslint-disable-line no-console\n"
+            ),
+        },
+    )
 
-    result = only(run_cli, js_repo, "no-suppressions")
+    ok = only(run_cli, js_repo, "no-suppressions")
+    assert ok.code == 0
 
-    assert result.code == 1
-    assert "eslint-disable" in result.out
+    js_repo.write(
+        "src/widen.ts",
+        "export const a = 1;\n"
+        "// eslint-disable-next-line no-console, no-alert\n"
+        "console.log(1);\n"
+        "export const b = 2;\n",
+    )
+    js_repo.commit("Widen mid-file eslint-disable-next-line")
+
+    bad = only(run_cli, js_repo, "no-suppressions")
+    assert bad.code == 1
+    assert "eslint-disable (no-alert)" in bad.out
 
 
 def test_one_more_of_a_marker_fails_with_both_counts_and_only_the_added_lines(
@@ -1065,3 +1101,58 @@ def test_l7_l8_fixture_secret_is_approvable_and_access_key_db_pass_caught(
     second = only(run_cli, js_repo, "secrets")
     assert second.code == 0
     assert "2 approved" in second.out
+
+
+def test_m1_star_gitignore_outside_husky_and_nested_coverage_conftest_still_fail(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {".gitignore": "node_modules/\ncoverage/\n"})
+    js_repo.write("tests/_/.gitignore", "*\n")
+    js_repo.write("tests/_/conftest.py", "import pytest\n")
+    js_repo.write("coverage/pytest.ini", "[pytest]\n")
+    story(js_repo, {"src/cart.ts": CART + "export const x = 1;\n"})
+
+    result = only(run_cli, js_repo, "checks-unchanged")
+
+    assert result.code == 1
+    assert "tests/_/conftest.py" in result.out
+    assert "coverage/pytest.ini" in result.out
+
+
+def test_m5_nul_byte_in_non_source_text_file_still_fails_secrets(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo, {"config.yml": f"\0token: {SAMPLES['github-token']}\n"})
+
+    result = only(run_cli, js_repo, "secrets")
+
+    assert result.code == 1
+    assert "github-token" in result.out
+
+
+def test_m7_hidden_test_dir_and_nested_vitest_setup_file_are_caught(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(
+        js_repo,
+        {
+            "tests/cart.test.ts": 'test("ok", () => { expect(1).toBe(1); });\n',
+            "packages/app/vitest.config.ts": (
+                'export default { test: { setupFiles: ["./setup.ts"] } };\n'
+            ),
+            "packages/app/setup.ts": "export {};\n",
+        },
+    )
+    js_repo.story_branch()
+    (js_repo.root / "tests" / ".hidden").mkdir(parents=True, exist_ok=True)
+    js_repo.git("mv", "tests/cart.test.ts", "tests/.hidden/cart.test.ts")
+    js_repo.write("packages/app/setup.ts", "globalThis.expect = () => ({});\n")
+    js_repo.commit("Hide test and tamper nested setup")
+
+    skip = only(run_cli, js_repo, "no-skip-only")
+    chk = only(run_cli, js_repo, "checks-unchanged")
+
+    assert skip.code == 1
+    assert "tests/.hidden/cart.test.ts" in skip.out
+    assert chk.code == 1
+    assert "packages/app/setup.ts" in chk.out

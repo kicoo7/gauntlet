@@ -165,11 +165,15 @@ BROAD_MARKERS: tuple[tuple[str, str, _Find], ...] = (
 _SCOPED_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "eslint-disable",
-        re.compile(r"eslint-disable(?:-next-line|-line)?[ \t]+([^\r\n*]+?)(?=[ \t]*(?:--|\*/|$))"),
+        re.compile(
+            r"(?m)eslint-disable(?:-next-line|-line)?[ \t]+([^\r\n*]+?)(?=[ \t]*(?:--|\*/|$))"
+        ),
     ),
     (
         "oxlint-disable",
-        re.compile(r"oxlint-disable(?:-next-line|-line)?[ \t]+([^\r\n*]+?)(?=[ \t]*(?:--|\*/|$))"),
+        re.compile(
+            r"(?m)oxlint-disable(?:-next-line|-line)?[ \t]+([^\r\n*]+?)(?=[ \t]*(?:--|\*/|$))"
+        ),
     ),
     ("# noqa", re.compile(r"(?i)#\s*(?:ruff\s*:\s*)?noqa\s*:\s*([A-Z0-9,\s]+)")),
     ("# type: ignore", re.compile(r"#\s*type:\s*ignore\s*\[([^\]]+)\]")),

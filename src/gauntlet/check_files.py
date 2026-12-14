@@ -118,9 +118,11 @@ _NAMED_ENTRIES = 2
 _SETUP_CONFIGS = (
     "jest.config.*",
     "vitest.config.*",
+    "vitest.workspace.*",
     "vite.config.*",
     "package.json",
 )
+_SETUP_SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "venv", ".tox", "dist", "build"})
 _SETUP_KEY = re.compile(
     r"""(?:"|')?(?:setupFilesAfterEnv|setupFiles|globalSetup|globalTeardown)(?:"|')?\s*:\s*(\[[^\]]*\]|["'][^"']+["'])""",
     re.S,
@@ -153,10 +155,13 @@ def _targets_in_config(root: Path, path: Path) -> set[str]:
 
 def setup_targets(root: Path) -> frozenset[str]:
     """Paths referenced by `setupFiles`, `setupFilesAfterEnv`, `globalSetup` or `globalTeardown`
-    in root Jest/Vitest/Vite config files or `package.json`."""
+    in Jest/Vitest/Vite config files or `package.json` anywhere in the repo."""
     found: set[str] = set()
     for pattern in _SETUP_CONFIGS:
-        for path in root.glob(pattern):
+        for path in root.rglob(pattern):
+            rel_parts = path.relative_to(root).parts[:-1]
+            if _SETUP_SKIP_DIRS & set(rel_parts):
+                continue
             if path.is_file() and not path.is_symlink():
                 found.update(_targets_in_config(root, path))
     return frozenset(found)

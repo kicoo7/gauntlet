@@ -1111,3 +1111,86 @@ def test_a_test_from_another_source_is_refused() -> None:
         ast_engine.body_hash("a.test.ts", SPEC_A, moved)
     with pytest.raises(ValueError, match="on lines 2 to 5"):
         ast_engine.body_hash("a.test.ts", "const nothing = 1;\n", case)
+
+
+def test_m2_non_test_skip_and_fixme_calls_in_body_do_not_flag_test() -> None:
+    source = (
+        'test("pagination", () => {\n'
+        "  const rows = db.select().from(users).skip(10);\n"
+        '  linter.fixme("x");\n'
+        "  expect(rows).toBeDefined();\n"
+        "});\n"
+    )
+    assert flags("query.test.ts", source) == {"pagination": (False, False)}
+
+
+def test_m4_only_top_level_return_before_assertion_marks_skipped() -> None:
+    js = (
+        'test("trailing", () => { expect(1).toBe(1); return; });\n'
+        'test("guard", () => { if (!ready) return; expect(1).toBe(1); });\n'
+        'test("early-undef", () => { return undefined; expect(1).toBe(1); });\n'
+        'test("early-zero", () => { return 0; expect(1).toBe(1); });\n'
+    )
+    assert flags("ret.test.ts", js) == {
+        "trailing": (False, False),
+        "guard": (False, False),
+        "early-undef": (False, True),
+        "early-zero": (False, True),
+    }
+
+    py = (
+        "def test_trailing():\n    assert True\n    return\n"
+        "def test_guard():\n    if not ready:\n        return\n    assert True\n"
+        "def test_early_none():\n    return None\n    assert True\n"
+    )
+    assert flags("test_ret.py", py) == {
+        "test_trailing": (False, False),
+        "test_guard": (False, False),
+        "test_early_none": (False, True),
+    }
+
+
+def test_m6_python_alias_importorskip_skiptest_dunder_test_and_module_if() -> None:
+    assert flags(
+        "test_alias.py",
+        "import pytest as pt\nif True:\n    pt.skip('nope')\ndef test_a():\n    assert True\n",
+    ) == {"test_a": (False, True)}
+    assert flags(
+        "test_imp.py",
+        "import pytest\nmod = pytest.importorskip('missing')\ndef test_b():\n    assert True\n",
+    ) == {"test_b": (False, True)}
+    assert flags(
+        "test_ut.py",
+        "import unittest\nraise unittest.SkipTest('no')\ndef test_c():\n    assert True\n",
+    ) == {"test_c": (False, True)}
+    assert flags(
+        "test_off.py",
+        "__test__ = False\ndef test_d():\n    assert True\n",
+    ) == {"test_d": (False, True)}
+
+
+def test_m6_js_options_destructured_playwright_annotations_fail_and_conditionals() -> None:
+    source = (
+        "const opts = { skip: true };\n"
+        'test("opt-var", opts, () => { expect(1).toBe(1); });\n'
+        'test("opt-spread", { ...opts }, () => { expect(1).toBe(1); });\n'
+        'test("opt-short", { skip }, () => { expect(1).toBe(1); });\n'
+        'test("destr", ({ skip }) => { skip(); expect(1).toBe(1); });\n'
+        'test.fail("pw-fail", () => { expect(1).toBe(1); });\n'
+        'cond && test("and-cond", () => { expect(1).toBe(1); });\n'
+        'cond ? test("tern", () => { expect(1).toBe(1); }) : null;\n'
+        'test.describe("pw-suite", () => {\n'
+        "  test.fixme(isMobile);\n"
+        '  test("inside-pw", () => { expect(1).toBe(1); });\n'
+        "});\n"
+    )
+    assert flags("m6.test.ts", source) == {
+        "opt-var": (False, True),
+        "opt-spread": (False, True),
+        "opt-short": (False, True),
+        "destr": (False, True),
+        "pw-fail": (False, True),
+        "and-cond": (False, True),
+        "tern": (False, True),
+        "pw-suite > inside-pw": (False, True),
+    }

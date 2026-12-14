@@ -33,16 +33,28 @@ def _assigned_alias(parsed: Parsed, node: Node, known: set[str]) -> str | None:
     return parsed.text(left) if parsed.text(right) in known else None
 
 
+def _module_aliases(parsed: Parsed, node: Node, module: str) -> list[str]:
+    if node.type != "import_statement":
+        return []
+    return [
+        parsed.text(field(item, "alias"))
+        for item in node.children_by_field_name("name")
+        if item.type == "aliased_import" and parsed.text(field(item, "name")) == module
+    ]
+
+
 def python_callables(
     parsed: Parsed, module: str, names: frozenset[str], base: frozenset[str]
 ) -> frozenset[str]:
-    """`base` plus any local names bound in `parsed` by `from <module> import <name>` or by
-    assigning one of the known callables to a variable."""
+    """`base` plus any local names bound in `parsed` by `import <module> as <alias>`,
+    `from <module> import <name>` or by assigning one of the known callables to a variable."""
     known = set(base)
     for node in walk(parsed.root):
         if _from_module(parsed, node, module):
             pairs = (_bound_pair(parsed, item) for item in node.children_by_field_name("name"))
             known.update(local for original, local in pairs if original in names)
+        elif aliases := _module_aliases(parsed, node, module):
+            known.update(f"{alias}.{name}" for alias in aliases for name in names)
         elif alias := _assigned_alias(parsed, node, known):
             known.add(alias)
     return frozenset(known)
