@@ -296,14 +296,73 @@ def _callback_skip_targets(
     return receivers, direct
 
 
+_TRUTHY_LITERALS = frozenset({"true", "True", "1"})
+_HOISTED_FUNCS = frozenset({"function_declaration", "function_definition"})
+_PYTEST_IMPORTORSKIP_NAMES = frozenset({"importorskip"})
+_PYTEST_IMPORTORSKIP_CALLS = frozenset({"pytest.importorskip"})
+
+
+def _is_literal_truthy(parsed: Parsed, node: Node | None) -> bool:
+    if node is None:
+        return False
+    text = parsed.text(node).strip()
+    while text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].strip()
+    return text in _TRUTHY_LITERALS
+
+
+def _guarantees_return(parsed: Parsed, stmt: Node) -> bool:
+    if stmt.type == "return_statement":
+        return True
+    if stmt.type in ("statement_block", "block"):
+        return any(_guarantees_return(parsed, child) for child in stmt.named_children)
+    if stmt.type in ("try_statement", "with_statement"):
+        body = stmt.child_by_field_name("body")
+        return body is not None and _guarantees_return(parsed, body)
+    if stmt.type == "if_statement" and _is_literal_truthy(
+        parsed, stmt.child_by_field_name("condition")
+    ):
+        consequence = stmt.child_by_field_name("consequence")
+        return consequence is not None and _guarantees_return(parsed, consequence)
+    return False
+
+
+def _has_dead_assertion(parsed: Parsed, stmt: Node) -> bool:
+    if stmt.type in _HOISTED_FUNCS:
+        return False
+    return assertions.guards(parsed, stmt) or assertions.count(parsed, stmt) > 0
+
+
 def _has_early_return(parsed: Parsed, statements: Sequence[Node]) -> bool:
     for idx, stmt in enumerate(statements):
-        if stmt.type == "return_statement" and any(
-            assertions.guards(parsed, later) or assertions.count(parsed, later) > 0
-            for later in statements[idx + 1 :]
+        if _guarantees_return(parsed, stmt) and any(
+            _has_dead_assertion(parsed, later) for later in statements[idx + 1 :]
         ):
             return True
     return False
+
+
+def _is_skip_receiver(parsed: Parsed, node: Node, receivers: set[str]) -> bool:
+    if parsed.text(node) in receivers:
+        return True
+    return (
+        node.type == "subscript_expression" and parsed.text(node).replace(" ", "") == "arguments[0]"
+    )
+
+
+def _collect_body_aliases(
+    parsed: Parsed, body: Node, receivers: set[str], direct: set[str]
+) -> None:
+    for inner in walk(body, lambda child: child.type in _JS_FUNC_NODES):
+        if inner.type != "variable_declarator":
+            continue
+        name, value = inner.child_by_field_name("name"), inner.child_by_field_name("value")
+        if name is None or value is None or not _is_skip_receiver(parsed, value, receivers):
+            continue
+        if name.type == "identifier":
+            receivers.add(parsed.text(name))
+        elif name.type == "object_pattern":
+            direct.update(_destructured_skips(parsed, name))
 
 
 def _is_skip_call(parsed: Parsed, inner: Node, receivers: set[str], direct: set[str]) -> bool:
@@ -312,11 +371,16 @@ def _is_skip_call(parsed: Parsed, inner: Node, receivers: set[str], direct: set[
     callee = field(inner, "function")
     if callee.type == "identifier":
         return parsed.text(callee) in direct
-    return (
-        callee.type == "member_expression"
-        and parsed.text(field(callee, "property")) in _JS_BODY_SKIP_METHODS
-        and parsed.text(field(callee, "object")) in receivers
-    )
+    if callee.type == "member_expression":
+        return parsed.text(
+            field(callee, "property")
+        ) in _JS_BODY_SKIP_METHODS and _is_skip_receiver(parsed, field(callee, "object"), receivers)
+    if callee.type == "subscript_expression":
+        prop = parsed.text(field(callee, "index")).strip("'\"`")
+        return prop in _JS_BODY_SKIP_METHODS and _is_skip_receiver(
+            parsed, field(callee, "object"), receivers
+        )
+    return False
 
 
 def _script_body_skips(parsed: Parsed, node: Node, test_root: str) -> bool:
@@ -327,22 +391,33 @@ def _script_body_skips(parsed: Parsed, node: Node, test_root: str) -> bool:
     if body.type == "statement_block" and _has_early_return(parsed, body.named_children):
         return True
     receivers, direct = _callback_skip_targets(parsed, callback, test_root)
+    _collect_body_aliases(parsed, body, receivers, direct)
     return any(
         _is_skip_call(parsed, inner, receivers, direct)
         for inner in walk(body, lambda child: child.type in _JS_FUNC_NODES)
     )
 
 
+def _playwright_annotation_call(parsed: Parsed, stmt: Node, aliases: _Aliases) -> Node | None:
+    if stmt.type != "expression_statement" or not stmt.named_children:
+        return None
+    call = stmt.named_children[0]
+    if call.type != "call_expression":
+        return None
+    chain = _chain(parsed, field(call, "function"), aliases)
+    args = [child for child in field(call, "arguments").named_children if not child.is_extra]
+    return call if _is_playwright_annotation(chain, args) else None
+
+
+def _is_unconditional_pw_call(parsed: Parsed, call: Node) -> bool:
+    args = [child for child in field(call, "arguments").named_children if not child.is_extra]
+    return not args or _is_literal_truthy(parsed, args[0])
+
+
 def _block_has_playwright_skip(parsed: Parsed, block: Node, aliases: _Aliases) -> bool:
     for stmt in block.named_children:
-        if stmt.type != "expression_statement" or not stmt.named_children:
-            continue
-        call = stmt.named_children[0]
-        if call.type != "call_expression":
-            continue
-        chain = _chain(parsed, field(call, "function"), aliases)
-        args = [child for child in field(call, "arguments").named_children if not child.is_extra]
-        if _is_playwright_annotation(chain, args):
+        call = _playwright_annotation_call(parsed, stmt, aliases)
+        if call is not None and _is_unconditional_pw_call(parsed, call):
             return True
     return False
 
@@ -418,16 +493,84 @@ def _raises_skip_test(parsed: Parsed, node: Node) -> bool:
     )
 
 
-def _statement_skips_block(parsed: Parsed, statement: Node, calls: frozenset[str]) -> bool:
-    if statement.type in ("function_definition", "class_definition", "decorated_definition"):
-        return False
+def _contains_skip_call(parsed: Parsed, node: Node, calls: frozenset[str]) -> bool:
     stop = ("function_definition", "class_definition", "lambda")
-    for inner in (statement, *walk(statement, lambda child: child.type in stop)):
+    for inner in (node, *walk(node, lambda child: child.type in stop)):
         if _raises_skip_test(parsed, inner):
             return True
         if inner.type == "call" and parsed.text(field(inner, "function")) in calls:
             return True
     return False
+
+
+def _statement_skips_block(parsed: Parsed, statement: Node, calls: frozenset[str]) -> bool:
+    """Whether `statement` unconditionally skips every test in its enclosing module or class."""
+    if statement.type in ("function_definition", "class_definition", "decorated_definition"):
+        return False
+    if statement.type == "try_statement":
+        return False
+    if statement.type == "if_statement":
+        if not _is_literal_truthy(parsed, statement.child_by_field_name("condition")):
+            return False
+        consequence = statement.child_by_field_name("consequence")
+        return consequence is not None and _contains_skip_call(parsed, consequence, calls)
+    unconditional_calls = calls - assertions.python_callables(
+        parsed, "pytest", _PYTEST_IMPORTORSKIP_NAMES, _PYTEST_IMPORTORSKIP_CALLS
+    )
+    return _contains_skip_call(parsed, statement, unconditional_calls)
+
+
+def _normalize_text(parsed: Parsed, node: Node) -> str:
+    return " ".join(parsed.text(node).split())
+
+
+def _is_py_conditional_skip(
+    parsed: Parsed, stmt: Node, all_calls: frozenset[str], imp_calls: frozenset[str]
+) -> bool:
+    if stmt.type in ("function_definition", "class_definition", "decorated_definition"):
+        return False
+    if stmt.type == "try_statement":
+        return _contains_skip_call(parsed, stmt, all_calls)
+    if stmt.type == "if_statement" and not _is_literal_truthy(
+        parsed, stmt.child_by_field_name("condition")
+    ):
+        return _contains_skip_call(parsed, stmt, all_calls)
+    return _contains_skip_call(parsed, stmt, imp_calls)
+
+
+def _python_conditional_skips(parsed: Parsed) -> list[str]:
+    all_calls = assertions.python_callables(
+        parsed, "pytest", _PYTEST_SKIP_CALL_NAMES, _PYTHON_SKIP_CALLS
+    )
+    imp_calls = assertions.python_callables(
+        parsed, "pytest", _PYTEST_IMPORTORSKIP_NAMES, _PYTEST_IMPORTORSKIP_CALLS
+    )
+    return sorted(
+        _normalize_text(parsed, stmt)
+        for stmt in parsed.root.named_children
+        if _is_py_conditional_skip(parsed, stmt, all_calls, imp_calls)
+    )
+
+
+def _script_conditional_skips(parsed: Parsed) -> list[str]:
+    aliases = _script_aliases(parsed)
+    found: list[str] = []
+    for node in walk(parsed.root):
+        if node.type != "expression_statement":
+            continue
+        call = _playwright_annotation_call(parsed, node, aliases)
+        if call is not None and not _is_unconditional_pw_call(parsed, call):
+            found.append(_normalize_text(parsed, call))
+    return sorted(found)
+
+
+def conditional_skips(path: StrPath, source: str) -> list[str]:
+    """Normalized text of conditional scope-level skip statements in `source` (such as
+    `pytest.importorskip`, conditional `if ...: pytest.skip(...)`, `try/except: pytest.skip(...)`,
+    and Playwright `test.skip(cond)` / `test.fixme(cond)`). Comparing these per file catches new
+    or weakened conditional skips without marking honest tests in the same scope as skipped."""
+    parsed = parse(path, source)
+    return _python_conditional_skips(parsed) if parsed.python else _script_conditional_skips(parsed)
 
 
 def _assignment(statement: Node) -> tuple[Node, Node] | None:

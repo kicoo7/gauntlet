@@ -264,10 +264,19 @@ def _in_ignored_test_dir(path: str) -> bool:
     return any(part.lower() in _RUNNER_IGNORED_DIRS or part.startswith(".") for part in dirs)
 
 
+def _base_cond_skips(path: str, texts: Mapping[str, str]) -> Counter[str]:
+    try:
+        return (
+            Counter(ast_engine.conditional_skips(path, texts[path])) if path in texts else Counter()
+        )
+    except ast_engine.SyntaxEngineError:
+        return Counter()
+
+
 def _no_skip_only(scope: Scope) -> Result:
     """No changed test file has a focused or skipped test that its content on the base commit
-    did not have under the same full name, and no test file was moved into a runner-ignored
-    directory."""
+    did not have under the same full name, adds or alters a conditional scope skip, or moves a
+    test file into a runner-ignored directory."""
     context = scope.context
     files = _test_files(context)
     if not files:
@@ -279,11 +288,15 @@ def _no_skip_only(scope: Scope) -> Result:
         if _in_ignored_test_dir(name) and not _in_ignored_test_dir(base_name):
             found.append(f"{name}: moved into a runner-ignored folder")
         try:
-            now = _flagged(_head_tests(context, name))
+            source = (context.root / name).read_text(encoding="utf-8", errors="replace")
+            now = _flagged(ast_engine.tests(name, source))
+            cond_now = Counter(ast_engine.conditional_skips(name, source))
         except ast_engine.SyntaxEngineError as error:
             return ast_engine.failed_check(NO_SKIP_ONLY, error)
         before = _flagged(_base_cases(base_name, texts))
         found += [f'{name}: "{test}" is {state}' for test, state in sorted(now - before)]
+        cond_before = _base_cond_skips(base_name, texts)
+        found += [f'{name}: conditional skip "{stmt}"' for stmt in sorted(cond_now - cond_before)]
     if found:
         count = _many(len(found), "test")
         return Result(NO_SKIP_ONLY, "fail", f"{count} newly focused or skipped: {'; '.join(found)}")
@@ -435,20 +448,39 @@ def _is_husky_internal(root: Path, rel: str) -> bool:
     )
 
 
-def _skip_ignored_protected(root: Path, path: str, dep_dirs: frozenset[str]) -> bool:
+def _is_real_dep_folder(root: Path, parts: tuple[str, ...], idx: int) -> bool:
+    part, name = parts[idx], parts[-1]
+    folder = root.joinpath(*parts[: idx + 1])
+    if part in ("venv", ".venv"):
+        return (folder / "pyvenv.cfg").is_file()
+    if part == "node_modules":
+        return name != "conftest.py" and (idx == 0 or (folder.parent / "package.json").is_file())
+    return name != "conftest.py"
+
+
+def _in_real_env_dir(root: Path, parts: tuple[str, ...], dep_dirs: frozenset[str]) -> bool:
+    """Whether `parts` lies inside a real dependency or virtual-env folder (never a fake
+    `tests/venv/` without `pyvenv.cfg` or `tests/node_modules/conftest.py`)."""
+    return any(
+        part in dep_dirs and _is_real_dep_folder(root, parts, idx)
+        for idx, part in enumerate(parts[:-1])
+    )
+
+
+def _skip_ignored_protected(root: Path, path: str, kind: str, dep_dirs: frozenset[str]) -> bool:
     pure = PurePosixPath(path)
     parts = pure.parts
-    if dep_dirs & set(parts[:-1]):
+    if _in_real_env_dir(root, parts, dep_dirs):
         return True
-    if _is_husky_internal(root, path):
+    if kind == "git hook" and _is_husky_internal(root, path):
         return True
     return len(parts) > 1 and parts[0] in _ROOT_BUILD_DIRS and pure.name != "conftest.py"
 
 
 def _ignored_protected(scope: Scope, rule_dirs: Sequence[str], seen: set[str]) -> list[_Item]:
-    """Protected config files hidden from git via ignore rules (outside dependency folders,
-    `.husky/_/`, and root build outputs). Unchanged pre-existing files recorded at plan approval
-    are not flagged."""
+    """Protected config files hidden from git via ignore rules (outside real dependency folders,
+    `.husky/_/` hook shims, and root build outputs). Unchanged pre-existing files recorded at plan
+    approval are not flagged."""
     context = scope.context
     out = git_ops.try_git(
         "ls-files", "-z", "--others", "--ignored", "--exclude-standard", cwd=context.root
@@ -457,7 +489,8 @@ def _ignored_protected(scope: Scope, rule_dirs: Sequence[str], seen: set[str]) -
     recorded = scope.local_files
     items: list[_Item] = []
     for path in sorted(name for name in (out or "").split("\0") if name and name not in seen):
-        if _skip_ignored_protected(context.root, path, dep_dirs):
+        kind = check_files.kind(path, rule_dirs)
+        if not kind or _skip_ignored_protected(context.root, path, kind, dep_dirs):
             continue
         if (
             recorded is not None
@@ -465,8 +498,7 @@ def _ignored_protected(scope: Scope, rule_dirs: Sequence[str], seen: set[str]) -
             and _digest(context.root / path) == recorded[path]
         ):
             continue
-        if kind := check_files.kind(path, rule_dirs):
-            items.append(_Item(f"protected-path:{path}", f"{path}: {kind}, ignored"))
+        items.append(_Item(f"protected-path:{path}", f"{path}: {kind}, ignored"))
     return items
 
 

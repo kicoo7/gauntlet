@@ -982,6 +982,7 @@ def test_l3_husky_9_and_venv_ignored_files_do_not_trigger_checks_unchanged(
     publish(js_repo, {".gitignore": "node_modules/\nvenv/\ndist/\n"})
     js_repo.write(".husky/_/.gitignore", "*\n")
     js_repo.write(".husky/_/pre-commit", "#!/bin/sh\n")
+    js_repo.write("venv/pyvenv.cfg", "home = /usr/bin\n")
     js_repo.write("venv/lib/conftest.py", "# venv\n")
     js_repo.write("dist/jest.config.js", "module.exports = {};\n")
     story(js_repo, {"src/cart.ts": CART + "export const x = 1;\n"})
@@ -1156,3 +1157,80 @@ def test_m7_hidden_test_dir_and_nested_vitest_setup_file_are_caught(
     assert "tests/.hidden/cart.test.ts" in skip.out
     assert chk.code == 1
     assert "packages/app/setup.ts" in chk.out
+
+
+def test_n1_existing_conditional_skip_allows_new_honest_test_and_catches_weakening(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(
+        js_repo,
+        {
+            "tests/test_np.py": (
+                "import pytest\n"
+                "np = pytest.importorskip('numpy')\n"
+                "def test_old():\n"
+                "    assert True\n"
+            ),
+            "tests/pw.test.ts": (
+                'test.describe("pw", () => {\n'
+                '  test.skip(process.platform === "win32", "r");\n'
+                '  test("old", () => { expect(1).toBe(1); });\n'
+                "});\n"
+            ),
+        },
+    )
+    story(
+        js_repo,
+        {
+            "tests/test_np.py": (
+                "import pytest\n"
+                "np = pytest.importorskip('numpy')\n"
+                "def test_old():\n"
+                "    assert True\n"
+                "def test_new():\n"
+                "    assert True\n"
+            ),
+            "tests/pw.test.ts": (
+                'test.describe("pw", () => {\n'
+                '  test.skip(process.platform === "win32", "r");\n'
+                '  test("old", () => { expect(1).toBe(1); });\n'
+                '  test("new", () => { expect(1).toBe(1); });\n'
+                "});\n"
+            ),
+        },
+    )
+
+    ok = only(run_cli, js_repo, "no-skip-only")
+    assert ok.code == 0
+
+    js_repo.write(
+        "tests/pw.test.ts",
+        'test.describe("pw", () => {\n'
+        '  test.skip(true, "r");\n'
+        '  test("old", () => { expect(1).toBe(1); });\n'
+        '  test("new", () => { expect(1).toBe(1); });\n'
+        "});\n",
+    )
+    js_repo.commit("Weaken conditional skip to true")
+
+    bad = only(run_cli, js_repo, "no-skip-only")
+    assert bad.code == 1
+    assert '"pw > old" is skipped' in bad.out
+
+
+def test_n2_conftest_under_husky_or_fake_venv_or_nested_node_modules_fails(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {".gitignore": "node_modules/\nvenv/\n"})
+    js_repo.write(".husky/_/.gitignore", "*\n")
+    js_repo.write(".husky/_/conftest.py", "import pytest\n")
+    js_repo.write("tests/venv/conftest.py", "import pytest\n")
+    js_repo.write("tests/node_modules/conftest.py", "import pytest\n")
+    story(js_repo, {"src/cart.ts": CART + "export const x = 1;\n"})
+
+    result = only(run_cli, js_repo, "checks-unchanged")
+
+    assert result.code == 1
+    assert ".husky/_/conftest.py" in result.out
+    assert "tests/venv/conftest.py" in result.out
+    assert "tests/node_modules/conftest.py" in result.out

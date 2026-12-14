@@ -1,7 +1,9 @@
 """The files that decide how the checks of a repository run, and what counts as a change to the
 three kinds that are protected only in part: `package.json`, `pyproject.toml` and snapshots."""
 
+import fnmatch
 import json
+import os
 import posixpath
 import re
 import tomllib
@@ -157,13 +159,14 @@ def setup_targets(root: Path) -> frozenset[str]:
     """Paths referenced by `setupFiles`, `setupFilesAfterEnv`, `globalSetup` or `globalTeardown`
     in Jest/Vitest/Vite config files or `package.json` anywhere in the repo."""
     found: set[str] = set()
-    for pattern in _SETUP_CONFIGS:
-        for path in root.rglob(pattern):
-            rel_parts = path.relative_to(root).parts[:-1]
-            if _SETUP_SKIP_DIRS & set(rel_parts):
-                continue
-            if path.is_file() and not path.is_symlink():
-                found.update(_targets_in_config(root, path))
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [name for name in dirs if name not in _SETUP_SKIP_DIRS]
+        here = Path(folder)
+        for name in files:
+            if any(fnmatch.fnmatch(name, pat) for pat in _SETUP_CONFIGS):
+                path = here / name
+                if not path.is_symlink():
+                    found.update(_targets_in_config(root, path))
     return frozenset(found)
 
 
