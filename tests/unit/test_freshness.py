@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import time
 from datetime import UTC, datetime
@@ -848,7 +849,9 @@ def test_a_last_scan_without_a_time_whose_file_was_written_in_the_future_is_not_
 
     reason = found["lastScan"]["reason"]
     assert found["lastScan"]["used"] is False
-    assert reason.startswith("its time, 20") and reason.endswith("+00:00, lies in the future")
+    assert re.fullmatch(
+        r"its time, 20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00, lies in the future", reason
+    )
     assert (found["setupSource"], found["ageDays"], found["state"]) == (SETUP, 9.0, "stale")
 
 

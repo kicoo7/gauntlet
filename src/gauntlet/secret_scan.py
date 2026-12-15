@@ -78,20 +78,12 @@ IN_LOGS = (
 # `--password-stdin` does not.
 _SECRET_WORD = r"passw(?:or)?d|pwd|secret|token|credential|(?:api|private|access)[_-]?key"
 _PASS = r"(?<![a-z])pass"
-_SET = r"(?:\s*=\s*|:\s+)"
+_NAME_SET = r"[\w.-]*(?:(?:" + _SECRET_WORD + r")[\w.-]*(?:\s*=\s*|:\s+)|" + _PASS + r"\s*=\s*)"
+_OPTION = r"--[\w-]*(?:" + _SECRET_WORD + "|" + _PASS + r")\s+"
 _IN_TEXT = (
     re.compile(r"\b[a-z][a-z0-9+.-]*://[^/\s:@]*:([^/\s]+)@"),
-    re.compile(
-        r"(?i)([\w.-]*(?:(?:"
-        + _SECRET_WORD
-        + r")[\w.-]*"
-        + _SET
-        + "|"
-        + _PASS
-        + r"\s*=\s*))"
-        + _VALUE
-    ),
-    re.compile(r"(?i)(--[\w-]*(?:" + _SECRET_WORD + "|" + _PASS + r")\s+)(?!-)" + _VALUE),
+    re.compile(r"(?i)(" + _NAME_SET + ")" + _VALUE),
+    re.compile(r"(?i)(" + _OPTION + r")(?!-)" + _VALUE),
     _BEARER_VALUE,
     re.compile(r"(?i)(\bauthorization:\s*basic\s+)([A-Za-z0-9+/=]{8,})"),
     re.compile(r"(\bcurl\b[^|;&\n]*?\s(?:-u|--user)[\s=]+[\"']?[^\s:\"']+:)([^\s\"']+)"),
