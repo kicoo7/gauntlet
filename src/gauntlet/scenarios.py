@@ -326,7 +326,12 @@ def _base_report(context: Context, line: str, promoted: frozenset[str]) -> tuple
         _copy_tests(context, tree, promoted)
         return (
             _run(
-                context, line, tree, "the base commit", "base", git_ops.tree_env(context.root, tree)
+                context,
+                line,
+                tree,
+                "the base commit",
+                "base",
+                git_ops.tree_env(context.root, tree, settings.dep_dirs),
             ),
             tree,
         )
@@ -363,7 +368,17 @@ def _run_locked_tree(
     try:
         present = _test_and_support_at(context.root, settings, base_commit, promoted)
         git_ops.rewind_files(tree, lock_sha, sorted(present - lock_files), sorted(lock_files))
-        return _run(context, line, tree, side, tag, git_ops.tree_env(context.root, tree)), tree
+        return (
+            _run(
+                context,
+                line,
+                tree,
+                side,
+                tag,
+                git_ops.tree_env(context.root, tree, settings.dep_dirs),
+            ),
+            tree,
+        )
     finally:
         git_ops.remove_tree(context.root, name, settings.dep_dirs)
 

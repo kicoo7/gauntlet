@@ -13,7 +13,7 @@ This repository is under construction. Until the first release the command is in
 
 | Command | What it does |
 |---|---|
-| `gauntlet-next tree create [--ref <ref>] [--name <name>]` | Checks a commit out as a throwaway git worktree, links the checkout's dependency folders into it, copies the checkout's `linkPaths` into it and prints its path. Without `--ref` it takes the commit where the branch left `origin/<defaultBranch>`. The `gate-` and `baseline-` prefixes are reserved for the gate's own managed trees (swept automatically on startup when their owning process has died). |
+| `gauntlet-next tree create [--ref <ref>] [--name <name>]` | Checks a commit out as a throwaway git worktree, links the checkout's dependency folders into it, copies the checkout's `linkPaths` into it and prints its path (plus an `export` line on stderr when a Python virtual environment is linked, to isolate `uv` and editable imports). Without `--ref` it takes the commit where the branch left `origin/<defaultBranch>`. The `gate-` and `baseline-` prefixes are reserved for the gate's own managed trees (swept automatically on startup when their owning process has died). |
 | `gauntlet-next tree remove <name>` | Deletes that tree and its git worktree record. Dependency links are unlinked first, so the folders they lead to are never touched. |
 | `gauntlet-next gate [--base <ref>] [--only <check>] [--part <n>] [--json] [--no-baseline-cache]` | Runs the checks described under [The gate](#the-gate) on a story branch and prints one line per check. |
 | `gauntlet-next lock tests [--base <ref>]` | Records the scenario tests as they are now, before any product code is written. See [Locked scenario tests](#locked-scenario-tests). |
@@ -405,7 +405,7 @@ Every other variable is passed on, `PATH` and `HOME` among them. A command that 
 
 `envKeep` holds whole names, no patterns. The gate prints nothing about the variables it left out. With `--json`, `envScrubbed` is their number.
 
-When a command runs in a throwaway tree that has a linked Python virtual environment (any linked dependency folder holding `pyvenv.cfg`), the gate also sets `UV_NO_SYNC=1` (so `uv` does not sync through the link and repoint editable installs at the temporary tree) and puts a tree-isolation shim and the tree's copies of editable install paths first on `PYTHONPATH` so Python imports load the tree's code instead of the checkout's.
+When a command runs in a throwaway tree that has a linked Python virtual environment (any configured `depDirs` folder holding `pyvenv.cfg`), the gate also sets `UV_NO_SYNC=1` (so `uv` does not sync through the link and repoint editable installs at the temporary tree) and puts a tree-isolation shim and the tree's copies of editable install paths first on `PYTHONPATH` so Python imports load the tree's code instead of the checkout's. Commands that pass `python -E` or `python -I` ignore `PYTHONPATH` and bypass that shim.
 
 ### The rules check
 

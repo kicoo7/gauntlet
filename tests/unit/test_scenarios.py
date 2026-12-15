@@ -1069,7 +1069,7 @@ def test_base_run_imports_base_tree_code_even_when_linked_venv_pth_points_at_che
     assert "fails on the base" in false_tag.out
 
 
-def test_sitecustomize_shim_chains_project_sitecustomize_and_drops_checkout_paths(
+def test_sitecustomize_shim_rewrites_sys_path_and_finder_maps_and_chains_project_sc(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import os
@@ -1079,41 +1079,76 @@ def test_sitecustomize_shim_chains_project_sitecustomize_and_drops_checkout_path
     root = tmp_path / "root"
     tree = tmp_path / "tree"
     project_extra = tmp_path / "project_extra"
-    for folder in (root / "src", tree / "src", project_extra):
+    for folder in (root / "src", root / "only_on_head", root / "ns", tree / "src", project_extra):
         folder.mkdir(parents=True)
-    (root / "src" / "new_only_on_head.py").write_text("X = 1\n", encoding="utf-8")
+    (root / "src" / "mod.py").write_text("X = 'head'\n", encoding="utf-8")
+    (tree / "src" / "mod.py").write_text("X = 'base'\n", encoding="utf-8")
+    (root / "only_on_head" / "ghost.py").write_text("Y = 1\n", encoding="utf-8")
     (project_extra / "sitecustomize.py").write_text(
         "import os; os.environ['PROJECT_SC_RAN'] = 'yes'\n", encoding="utf-8"
     )
     (root / ".venv").mkdir()
     (root / ".venv" / "pyvenv.cfg").write_text("version = 3.12.0\n", encoding="utf-8")
     (tree / ".venv").symlink_to((root / ".venv").resolve())
-    monkeypatch.setenv("PYTHONPATH", f"{root / 'src'}{os.pathsep}{project_extra}")
 
+    monkeypatch.setenv(
+        "PYTHONPATH",
+        f"{root / 'only_on_head'}{os.pathsep}{root / 'src'}{os.pathsep}{project_extra}",
+    )
     env = {**os.environ, **git_ops.tree_env(root, tree)}
+    shim_file = Path(env["PYTHONPATH"].split(os.pathsep)[0]) / "sitecustomize.py"
+    # Pin all three shim mechanisms: dropping absent sys.path, rewriting MAPPING/NAMESPACES,
+    # and rewriting editables' class-attribute _redirections.
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        "import json, os, runpy, sys, types\n"
+        f"root = {str(root.resolve())!r}\n"
+        "fmod = types.ModuleType('_fake_setuptools_finder')\n"
+        "fmod.MAPPING = {'mod': f'{root}/src/mod.py', 'ghost': f'{root}/only_on_head/ghost.py'}\n"
+        "fmod.NAMESPACES = {\n"
+        "    'ns': [f'{root}/src', f'{root}/ns'], 'dead': [f'{root}/only_on_head'],\n"
+        "}\n"
+        "sys.modules['_fake_setuptools_finder'] = fmod\n"
+        "class FakeSetuptoolsFinder:\n"
+        "    __module__ = '_fake_setuptools_finder'\n"
+        "class FakeRedirectingFinder:\n"
+        "    _redirections = {\n"
+        "        'mod': f'{root}/src/mod.py', 'ghost': f'{root}/only_on_head/ghost.py',\n"
+        "    }\n"
+        "sys.meta_path.extend([FakeSetuptoolsFinder, FakeRedirectingFinder])\n"
+        f"runpy.run_path({str(shim_file)!r})\n"
+        "print(json.dumps({\n"
+        "    'sc_ran': os.environ.get('PROJECT_SC_RAN', 'no'),\n"
+        "    'dropped_head_path': all('only_on_head' not in p for p in sys.path),\n"
+        "    'mapping': fmod.MAPPING,\n"
+        "    'namespaces': fmod.NAMESPACES,\n"
+        "    'redirections': FakeRedirectingFinder._redirections,\n"
+        "}))\n",
+        encoding="utf-8",
+    )
     ran = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import importlib.util, os, sys; "
-            "print(os.environ.get('PROJECT_SC_RAN', 'no'), "
-            "importlib.util.find_spec('new_only_on_head') is None)",
-        ],
+        [sys.executable, str(probe)],
         cwd=tree,
         env=env,
         capture_output=True,
         text=True,
         check=True,
     )
-
-    assert ran.stdout.strip() == "yes True"
+    data = json.loads(ran.stdout)
+    tree_str = str(tree.resolve())
+    assert data["sc_ran"] == "yes"
+    assert data["dropped_head_path"] is True
+    assert data["mapping"] == {"mod": f"{tree_str}/src/mod.py"}
+    assert data["namespaces"] == {"ns": [f"{tree_str}/src"]}
+    assert data["redirections"] == {"mod": f"{tree_str}/src/mod.py"}
 
 
 @pytest.mark.parametrize(
-    ("backend", "pyproject"),
+    ("backend", "pkg_dir", "pyproject"),
     [
         (
             "setuptools-flat",
+            "shop",
             "[build-system]\n"
             'requires = ["setuptools"]\n'
             'build-backend = "setuptools.build_meta"\n'
@@ -1127,18 +1162,19 @@ def test_sitecustomize_shim_chains_project_sitecustomize_and_drops_checkout_path
         ),
         (
             "hatchling-exact",
+            "src/shop",
             "[build-system]\n"
-            'requires = ["hatchling"]\n'
+            'requires = ["hatchling", "editables"]\n'
             'build-backend = "hatchling.build"\n'
             "[project]\n"
             'name = "demo-exact"\n'
             'version = "0.1.0"\n'
             'requires-python = ">=3.12"\n'
-            'dependencies = ["pytest"]\n'
+            'dependencies = ["pytest", "editables"]\n'
             "[tool.hatch.build]\n"
             "dev-mode-exact = true\n"
             "[tool.hatch.build.targets.wheel]\n"
-            'packages = ["shop"]\n',
+            'packages = ["src/shop"]\n',
         ),
     ],
     ids=["setuptools-flat", "hatchling-dev-mode-exact"],
@@ -1148,6 +1184,7 @@ def test_real_uv_finder_editable_installs_isolate_base_and_new_top_level_modules
     run_cli: RunCli,
     monkeypatch: pytest.MonkeyPatch,
     backend: str,
+    pkg_dir: str,
     pyproject: str,
 ) -> None:
     import shutil
@@ -1159,12 +1196,11 @@ def test_real_uv_finder_editable_installs_isolate_base_and_new_top_level_modules
     monkeypatch.delenv("PYTHONPATH", raising=False)
     monkeypatch.delenv("UV_NO_SYNC", raising=False)
 
-    # Set up real flat-layout package on main and install with real `uv sync`.
     shutil.rmtree(python_repo.root / ".venv", ignore_errors=True)
     python_repo.write("pyproject.toml", pyproject)
-    python_repo.write("shop/__init__.py", "")
+    python_repo.write(f"{pkg_dir}/__init__.py", "")
     python_repo.write(
-        "shop/cart.py", "def total(prices: list[float]) -> float:\n    return sum(prices)\n"
+        f"{pkg_dir}/cart.py", "def total(prices: list[float]) -> float:\n    return sum(prices)\n"
     )
     python_repo.write(
         ".gauntlet.json",
@@ -1181,15 +1217,23 @@ def test_real_uv_finder_editable_installs_isolate_base_and_new_top_level_modules
     )
     python_repo.commit(f"Add real {backend} package")
     python_repo.git("push", "origin", "main")
-    subprocess.run([uv_bin, "sync"], cwd=python_repo.root, check=True, capture_output=True)
+    try:
+        subprocess.run([uv_bin, "sync"], cwd=python_repo.root, check=True, capture_output=True)
+    except subprocess.CalledProcessError:
+        pytest.skip("uv sync failed (offline or missing cache)")
     pths = sorted((python_repo.root / ".venv").glob("lib/python*/site-packages/*editable*.pth"))
     assert pths, f"expected editable .pth for {backend}"
+    if backend == "hatchling-exact":
+        finders = list(
+            (python_repo.root / ".venv").glob("lib/python*/site-packages/_editable_impl_*.py")
+        )
+        assert finders, "expected hatchling editables RedirectingFinder module"
     before_pth = {p: p.read_text(encoding="utf-8") for p in pths}
 
-    # Story modifies shop/cart.py AND adds a brand-new top-level module discounts.py.
+    # Story modifies cart.py AND adds a brand-new top-level module discounts.py.
     python_repo.story_branch()
     python_repo.write(
-        "shop/cart.py",
+        f"{pkg_dir}/cart.py",
         "def total(prices: list[float]) -> float:\n    return sum(prices) * 0.9\n",
     )
     python_repo.write("discounts.py", "def half(x: float) -> float:\n    return x * 0.5\n")

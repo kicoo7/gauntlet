@@ -880,6 +880,13 @@ def _prune_marker(folder: Path, entry: Path) -> None:
     ):
         with suppress(OSError):
             entry.unlink()
+    elif (
+        entry.name.startswith(".")
+        and entry.name.endswith(".py")
+        and entry.is_dir()
+        and not os.path.lexists(folder / entry.name[1:-3])
+    ):
+        shutil.rmtree(entry, ignore_errors=True)
 
 
 def _prune_orphan_markers(folder: Path) -> None:
@@ -926,19 +933,12 @@ def _py_shim_dir(tree: Path) -> Path:
     return tree.parent / f".{tree.name}.py"
 
 
-def _linked_venvs(tree: Path) -> list[Path]:
+def _linked_venvs(tree: Path, dep_dirs: Sequence[str]) -> list[Path]:
     venvs: list[Path] = []
-    for current, dirnames, _ in os.walk(tree, followlinks=False):
-        base = Path(current)
-        keep: list[str] = []
-        for name in sorted(dirnames):
-            candidate = base / name
-            if candidate.is_symlink():
-                if (candidate / "pyvenv.cfg").is_file():
-                    venvs.append(candidate)
-            elif name not in (".git", "node_modules", "__pycache__"):
-                keep.append(name)
-        dirnames[:] = keep
+    for rel in dep_dirs:
+        candidate = tree / rel
+        if candidate.is_symlink() and (candidate / "pyvenv.cfg").is_file():
+            venvs.append(candidate)
     return venvs
 
 
@@ -958,7 +958,15 @@ def _mapped_pth_entry(
     target = (raw if raw.is_absolute() else site_dir / raw).resolve()
     if _is_under_any(target, venv_reals) or not target.is_relative_to(root_real):
         return None
-    return str(tree_real / target.relative_to(root_real))
+    rel = target.relative_to(root_real)
+    if any("__editable__." in part for part in rel.parts):
+        raise UsageError(
+            f"editable install path '{rel}' uses setuptools strict mode, which links into a "
+            "checkout-only build folder and cannot be isolated in a throwaway tree",
+            "reinstall the project with a standard editable install (not editable_mode=strict), "
+            "then run again",
+        )
+    return str(tree_real / rel)
 
 
 def _import_modules(line: str) -> list[str]:
@@ -976,17 +984,30 @@ def _import_modules(line: str) -> list[str]:
 
 
 def _mapping_value(node: ast.stmt) -> ast.expr | None:
+    names = ("MAPPING", "NAMESPACES")
     if isinstance(node, ast.Assign) and any(
-        isinstance(t, ast.Name) and t.id == "MAPPING" for t in node.targets
+        isinstance(t, ast.Name) and t.id in names for t in node.targets
     ):
         return node.value
     if (
         isinstance(node, ast.AnnAssign)
         and isinstance(node.target, ast.Name)
-        and node.target.id == "MAPPING"
+        and node.target.id in names
     ):
         return node.value
     return None
+
+
+def _extract_dict_paths(value: object) -> list[str]:
+    if not isinstance(value, dict):
+        return []
+    found: list[str] = []
+    for item in cast(dict[object, object], value).values():
+        if isinstance(item, str):
+            found.append(item)
+        elif isinstance(item, list):
+            found.extend(p for p in cast(list[object], item) if isinstance(p, str))
+    return found
 
 
 def _mapping_dict_paths(parsed: ast.Module) -> list[str]:
@@ -999,9 +1020,7 @@ def _mapping_dict_paths(parsed: ast.Module) -> list[str]:
             value = ast.literal_eval(expr)
         except (ValueError, SyntaxError):
             continue
-        if isinstance(value, dict):
-            mapping = cast(dict[object, object], value)
-            found.extend(v for v in mapping.values() if isinstance(v, str))
+        found.extend(_extract_dict_paths(value))
     return found
 
 
@@ -1019,7 +1038,7 @@ def _editables_call_paths(parsed: ast.Module) -> list[str]:
 
 
 def _map_finder_path(
-    raw: str, root_real: Path, tree_real: Path, venv_reals: Sequence[Path], mod_name: str
+    raw: str, root_real: Path, tree_real: Path, venv_reals: Sequence[Path]
 ) -> str | None:
     target = Path(raw).resolve()
     if _is_under_any(target, venv_reals) or not target.is_relative_to(root_real):
@@ -1027,16 +1046,8 @@ def _map_finder_path(
     pkg_parent = target.parent.parent if target.name == "__init__.py" else target.parent
     if not pkg_parent.is_relative_to(root_real):
         pkg_parent = root_real
-    rel_parent = pkg_parent.relative_to(root_real)
-    mapped_parent = tree_real / rel_parent
-    if pkg_parent.exists() and not mapped_parent.exists():
-        raise UsageError(
-            f"editable finder '{mod_name}' points at checkout-only folder '{rel_parent}' "
-            "which is absent in the throwaway tree",
-            "reinstall the project with a standard editable install (not editable_mode=strict) "
-            "so the throwaway tree can isolate imports",
-        )
-    return str(mapped_parent)
+    mapped_parent = tree_real / pkg_parent.relative_to(root_real)
+    return str(mapped_parent) if mapped_parent.exists() else None
 
 
 def _finder_module_entries(
@@ -1048,20 +1059,18 @@ def _finder_module_entries(
     except (OSError, SyntaxError):
         return []
     raw_paths = [*_mapping_dict_paths(parsed), *_editables_call_paths(parsed)]
-    mapped = [
-        entry
-        for raw in raw_paths
-        if (entry := _map_finder_path(raw, root_real, tree_real, venv_reals, mod_file.name))
-        is not None
-    ]
-    if not mapped and str(root_real) in source:
+    if not raw_paths and str(root_real) in source:
         raise UsageError(
             f"editable finder '{mod_file.name}' references the checkout and cannot be "
             "redirected to the throwaway tree",
             "reinstall the project with a standard editable install so the throwaway tree "
             "can isolate imports",
         )
-    return mapped
+    return [
+        entry
+        for raw in raw_paths
+        if (entry := _map_finder_path(raw, root_real, tree_real, venv_reals)) is not None
+    ]
 
 
 def _pth_line_entries(
@@ -1145,6 +1154,14 @@ def _rewrite_mapping(mapping):
                 mapping.pop(key, None)
             elif new_val != val:
                 mapping[key] = new_val
+        elif isinstance(val, list):
+            rewritten = [
+                m for item in val if isinstance(item, str) and (m := _rewrite(item)) is not None
+            ]
+            if rewritten:
+                mapping[key] = rewritten
+            else:
+                mapping.pop(key, None)
 
 
 _new_path = []
@@ -1163,6 +1180,8 @@ for _finder in list(_sys.meta_path):
     _mod = _sys.modules.get(_mod_name)
     if _mod is not None:
         _rewrite_mapping(getattr(_mod, "MAPPING", None))
+        _rewrite_mapping(getattr(_mod, "NAMESPACES", None))
+    _rewrite_mapping(getattr(_finder, "_redirections", None))
     _rewrite_mapping(getattr(_finder, "redirections", None))
 
 _spec = _im.PathFinder.find_spec("sitecustomize", _sys.path)
@@ -1189,15 +1208,15 @@ def _write_sitecustomize(
     return shim_dir.resolve()
 
 
-def tree_env(root: Path, tree: Path) -> dict[str, str]:
+def tree_env(root: Path, tree: Path, dep_dirs: Sequence[str] = (".venv",)) -> dict[str, str]:
     """Extra environment variables for running commands inside a throwaway `tree`.
 
-    When any linked dependency folder inside `tree` is a Python virtual environment (contains
-    `pyvenv.cfg`), sets `UV_NO_SYNC=1` and prepends a generated `sitecustomize.py` shim plus
-    `tree`'s copies of any editable install paths onto `PYTHONPATH` so imports resolve from `tree`
-    rather than the checkout.
+    Checks each configured `dep_dirs` entry linked into `tree` for a Python virtual environment
+    (`pyvenv.cfg`). When found, sets `UV_NO_SYNC=1` and prepends a generated `sitecustomize.py`
+    shim plus `tree`'s copies of any editable install paths onto `PYTHONPATH` so imports resolve
+    from `tree` rather than the checkout.
     """
-    venvs = _linked_venvs(tree)
+    venvs = _linked_venvs(tree, dep_dirs)
     if not venvs:
         return {}
     root_real = root.resolve()

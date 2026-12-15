@@ -1134,10 +1134,11 @@ def test_tree_env_detects_nested_linked_venv(tmp_path: Path) -> None:
     (tree / "backend").mkdir(parents=True)
     (tree / "backend" / ".venv").symlink_to((root / "backend" / ".venv").resolve())
 
-    env = git_ops.tree_env(root, tree)
+    env = git_ops.tree_env(root, tree, dep_dirs=("backend/.venv",))
 
     assert env["UV_NO_SYNC"] == "1"
     assert "PYTHONPATH" in env
+    assert git_ops.tree_env(root, tree) == {}
 
 
 def test_tree_env_maps_setuptools_and_editables_finders_and_fails_on_strict_or_unknown(
@@ -1147,8 +1148,9 @@ def test_tree_env_maps_setuptools_and_editables_finders_and_fails_on_strict_or_u
     real_root = tmp_path / "real_root"
     link_root = tmp_path / "link_root"
     tree = tmp_path / "tree"
-    for folder in (real_root / "src" / "pkg", tree / "src" / "pkg"):
+    for folder in (real_root / "src" / "pkg", real_root / "ns" / "sub", tree / "src" / "pkg"):
         folder.mkdir(parents=True)
+    (real_root / "lib" / "newpkg").mkdir(parents=True)
     link_root.symlink_to(real_root)
     (real_root / ".venv").mkdir()
     (real_root / ".venv" / "pyvenv.cfg").write_text("version = 3.12.0\n", encoding="utf-8")
@@ -1156,12 +1158,18 @@ def test_tree_env_maps_setuptools_and_editables_finders_and_fails_on_strict_or_u
     site_dir.mkdir(parents=True)
     (tree / ".venv").symlink_to((real_root / ".venv").resolve())
 
-    # 1. Setuptools MAPPING finder + symlinked checkout root
+    # 1. Setuptools MAPPING + NAMESPACES finder + new HEAD-only folder (must NOT raise)
     (site_dir / "__editable__.pkg.pth").write_text(
         "import __editable___pkg_finder; __editable___pkg_finder.install()\n", encoding="utf-8"
     )
     (site_dir / "__editable___pkg_finder.py").write_text(
-        f"MAPPING = {{'pkg': {str((real_root / 'src' / 'pkg' / '__init__.py').resolve())!r}}}\n",
+        f"MAPPING: dict[str, str] = {{\n"
+        f"    'pkg': {str((real_root / 'src' / 'pkg' / '__init__.py').resolve())!r},\n"
+        f"    'newpkg': {str((real_root / 'lib' / 'newpkg' / '__init__.py').resolve())!r},\n"
+        f"}}\n"
+        f"NAMESPACES: dict[str, list[str]] = {{\n"
+        f"    'ns': [{str((real_root / 'ns').resolve())!r}],\n"
+        f"}}\n",
         encoding="utf-8",
     )
     env = git_ops.tree_env(link_root, tree)
@@ -1180,22 +1188,39 @@ def test_tree_env_maps_setuptools_and_editables_finders_and_fails_on_strict_or_u
     env2 = git_ops.tree_env(link_root, tree)
     assert str((tree / "src").resolve()) in env2["PYTHONPATH"].split(os.pathsep)
 
-    # 3. Strict mode pointing at checkout-only build folder -> UsageError
-    strict_dir = real_root / "build" / "__editable__.pkg-0.1" / "pkg"
-    strict_dir.mkdir(parents=True)
-    (site_dir / "_editable_impl_pkg.py").write_text(
-        f"MAPPING = {{'pkg': {str((strict_dir / '__init__.py').resolve())!r}}}\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(UsageError, match="checkout-only folder"):
-        git_ops.tree_env(link_root, tree)
-
-    # 4. Unknown custom finder mentioning checkout path -> UsageError
+    # 3. Unknown custom finder mentioning checkout path -> UsageError
     (site_dir / "_editable_impl_pkg.py").write_text(
         f"CUSTOM = {str(real_root.resolve())!r}\n", encoding="utf-8"
     )
     with pytest.raises(UsageError, match="cannot be redirected"):
         git_ops.tree_env(link_root, tree)
+
+    # 4. Real setuptools strict mode writes a plain-path .pth line under build/__editable__.*
+    (site_dir / "_editable_impl_pkg.pth").unlink()
+    (site_dir / "_editable_impl_pkg.py").unlink()
+    strict_dir = real_root / "build" / "__editable__.pkg-0.1.0-py3-none-any"
+    strict_dir.mkdir(parents=True)
+    (site_dir / "__editable__.pkg-0.1.0.pth").write_text(
+        f"{strict_dir.resolve()}\n", encoding="utf-8"
+    )
+    with pytest.raises(UsageError, match="setuptools strict mode"):
+        git_ops.tree_env(link_root, tree)
+
+
+def test_tree_create_removes_tree_when_tree_env_fails(python_repo: Repo, run_cli: RunCli) -> None:
+    site_dir = python_repo.root / ".venv" / "lib" / "python3.12" / "site-packages"
+    site_dir.mkdir(parents=True, exist_ok=True)
+    strict_dir = python_repo.root / "build" / "__editable__.shop-0.1.0-py3-none-any"
+    strict_dir.mkdir(parents=True, exist_ok=True)
+    (site_dir / "__editable__.shop-0.1.0.pth").write_text(
+        f"{strict_dir.resolve()}\n", encoding="utf-8"
+    )
+
+    failed = run_cli("tree", "create", "--ref", "HEAD", "--name", "badtree", cwd=python_repo.root)
+
+    assert failed.code == 2
+    assert "setuptools strict mode" in failed.err
+    assert trees(python_repo) == []
 
 
 def test_tree_create_prints_export_env_on_stderr_when_venv_is_linked(

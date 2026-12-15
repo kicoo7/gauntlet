@@ -66,8 +66,12 @@ def _tree_create(args: argparse.Namespace) -> Outcome:
         )
     name = args.name or f"{commit[:12]}-{secrets.token_hex(3)}"
     tree = git_ops.create_tree(root, commit, name, settings.dep_dirs, settings.link_paths)
+    try:
+        env = git_ops.tree_env(root, tree, settings.dep_dirs)
+    except BaseException:
+        git_ops.remove_tree(root, name, settings.dep_dirs)
+        raise
     print(tree)
-    env = git_ops.tree_env(root, tree)
     if env:
         exports = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
         print(f"export {exports}", file=sys.stderr)
