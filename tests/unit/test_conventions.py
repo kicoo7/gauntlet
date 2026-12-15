@@ -414,3 +414,82 @@ def test_a_broken_convention_skips_no_later_check(js_repo: Repo, run_cli: RunCli
 
 def test_headings_skip_code_blocks_and_comments() -> None:
     assert conventions.headings(TEMPLATE) == ["## Summary", "### How to test", "## Screenshots"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "```\n## In code\n~~~\n## Still in code\n```\n## Shown\n",
+        "````\n## In code\n```\n## Still in code\n````\n## Shown\n",
+        "```\n## In code\n``` not a close\n## Still in code\n```\n## Shown\n",
+    ],
+)
+def test_a_fence_closes_only_with_its_own_marker_at_least_as_long(text: str) -> None:
+    assert conventions.headings(text) == ["## Shown"]
+
+
+def test_bot_branches_are_no_part_of_the_convention(js_repo: Repo, run_cli: RunCli) -> None:
+    bots = [f"dependabot/npm_and_yarn/lib-{n}" for n in range(5)] + [
+        "renovate/react",
+        "release-please--branches--main",
+        "snyk-fix-1234",
+        "imgbot/optimise",
+    ]
+    remote_branches(js_repo, *bots, "cart-total", "tax-rounding")
+    branch_commits(js_repo, "Change the cart", branch="discount-codes")
+
+    result = only(run_cli, js_repo, "branch-name")
+
+    assert (result.code, result.out) == (
+        0,
+        "SKIP branch-name: 2 other branch names known, 10 needed\n",
+    )
+
+
+def test_a_bot_branch_is_not_checked(js_repo: Repo, run_cli: RunCli) -> None:
+    remote_branches(js_repo, *PREFIXED, "experiment")
+    branch_commits(js_repo, "Bump lodash", branch="dependabot/npm_and_yarn/lodash")
+
+    result = only(run_cli, js_repo, "branch-name")
+
+    assert result.out == (
+        "SKIP branch-name: 'dependabot/npm_and_yarn/lodash' is the branch of a bot\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "// see @commitlint/config-conventional\nmodule.exports = {extends: ['@company/jira']}",
+        "module.exports = {rules: {'subject-case': [2, 'never', 'config-conventional']}}",
+    ],
+)
+def test_a_preset_named_outside_extends_does_not_count(
+    js_repo: Repo, run_cli: RunCli, text: str
+) -> None:
+    js_repo.write("commitlint.config.js", text)
+    js_repo.commit("Add commitlint")
+    js_repo.git("push", "origin", "main")
+    branch_commits(js_repo, "Fix the total")
+
+    result = only(run_cli, js_repo, "commit-format")
+
+    assert result.out == "SKIP commit-format: 2 commits on the base branch, 10 needed\n"
+
+
+@pytest.mark.parametrize("key", ["parserPreset", "type-case", "headerPattern"])
+def test_a_commitlint_config_that_changes_the_format_is_left_to_commitlint(
+    js_repo: Repo, run_cli: RunCli, key: str
+) -> None:
+    text = f"module.exports = {{extends: ['@commitlint/config-conventional'], {key}: 'x'}}"
+    js_repo.write("commitlint.config.js", text)
+    js_repo.commit("Add commitlint")
+    js_repo.git("push", "origin", "main")
+    branch_commits(js_repo, "Fix the total")
+
+    result = only(run_cli, js_repo, "commit-format")
+
+    assert result.out == (
+        f"SKIP commit-format: the commitlint config commitlint.config.js sets {key}, so "
+        "commitlint checks the commit subjects\n"
+    )

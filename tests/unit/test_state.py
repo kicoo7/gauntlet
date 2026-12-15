@@ -198,11 +198,19 @@ def test_returns_recorded_at_the_same_time_are_all_counted(js_repo: Repo) -> Non
         ),
         (
             '{"feat/cart": {"parts": {"1": {"seconds": "5"}}}}',
-            "must hold a number of 0 or more as seconds",
+            "must hold a finite number of 0 or more as seconds",
         ),
         (
             '{"feat/cart": {"parts": {"1": {"since": -3}}}}',
-            "must hold a number of 0 or more as since",
+            "must hold a finite number of 0 or more as since",
+        ),
+        (
+            '{"feat/cart": {"parts": {"1": {"seconds": NaN}}}}',
+            "must hold a finite number of 0 or more as seconds",
+        ),
+        (
+            '{"feat/cart": {"parts": {"1": {"since": Infinity}}}}',
+            "must hold a finite number of 0 or more as since",
         ),
         (
             '{"feat/cart": {"parts": {"1": {"tokens": 2.5}}}}',

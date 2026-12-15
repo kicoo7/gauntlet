@@ -15,6 +15,7 @@ Every change reads the file, changes it and writes it back while it holds a lock
 it, so two commands at once never lose an update."""
 
 import json
+import math
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -100,8 +101,8 @@ def _count(path: Path, value: object, what: str) -> int:
 
 
 def _seconds(path: Path, value: object, what: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
-        raise _malformed(path, f"must hold a number of 0 or more as {what}")
+    if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value < math.inf:
+        raise _malformed(path, f"must hold a finite number of 0 or more as {what}")
     return float(value)
 
 

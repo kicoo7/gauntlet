@@ -107,9 +107,9 @@ def _approve_plan(root: Path, settings: Config, branch: str, head: str) -> Outco
 
 
 def _extend_caps(root: Path, settings: Config, branch: str, head: str, part: int | None) -> Outcome:
-    number = caps.part_of(root, branch, part)
+    branch, number = caps.kept_for(root, settings, branch, part)
     times = approvals.extend_caps(root, branch, number, head)
-    limit = caps.limits(settings, approvals.load(root, branch), number)
+    limit = caps.limits(caps.committed(root, settings), approvals.load(root, branch), number)
     print(
         f"extended the caps of part {number} of '{branch}' at {head[:12]}, "
         f"{many(times, 'time')} in all: "
@@ -292,7 +292,7 @@ def _add_part(parser: argparse.ArgumentParser, what: str) -> None:
 
 
 def _tokens(value: str) -> int:
-    if not value.isdecimal():
+    if not (value.isascii() and value.isdecimal()):
         raise argparse.ArgumentTypeError(f"'{value}' is not a whole number of tokens")
     return int(value)
 

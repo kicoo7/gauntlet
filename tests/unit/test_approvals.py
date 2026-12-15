@@ -113,6 +113,11 @@ def test_a_record_without_items_approves_nothing_and_keeps_its_local_files(
 
 
 ITEMS = "must hold a list of approvals like"
+EARLIER = (
+    "lists the approvals of the branch 'feat/cart' as plain ids, as an earlier development "
+    "version of gauntlet-next wrote them, without the commit each was given at: the user must "
+    "approve each of them again with gauntlet-next approve"
+)
 
 
 @pytest.mark.parametrize(
@@ -124,7 +129,7 @@ ITEMS = "must hold a list of approvals like"
         ({"feat/cart": ["assertions:a"]}, "must hold an object for the branch 'feat/cart'"),
         ({"feat/cart": None}, "must hold an object for the branch 'feat/cart'"),
         ({"feat/cart": {"items": "assertions:a"}}, ITEMS),
-        ({"feat/cart": {"items": ["assertions:a"]}}, ITEMS),
+        ({"feat/cart": {"items": ["assertions:a"]}}, EARLIER),
         ({"feat/cart": {"items": [{"id": "assertions:a"}]}}, ITEMS),
         ({"feat/cart": {"items": [{"id": "assertions:a", "commit": "HEAD"}]}}, ITEMS),
         ({"feat/cart": {"items": [{"id": "assertions:a", "commit": "abc"}]}}, ITEMS),
@@ -292,8 +297,10 @@ def test_approving_the_plan_records_its_hash_local_files_and_commit_and_keeps_th
 def test_an_approval_is_not_written_over_a_record_that_cannot_be_read(js_repo: Repo) -> None:
     record(js_repo.root, {"feat/cart": {"items": ["part-size"]}})
 
-    with pytest.raises(UsageError, match="must hold a list of approvals"):
+    with pytest.raises(UsageError, match="as plain ids") as stop:
         approvals.approve_item(js_repo.root, "feat/cart", "new-dep:left-pad", SHA)
+
+    assert stop.value.next_step.startswith("stop and ask the user")
 
     assert saved(js_repo.root) == {"feat/cart": {"items": ["part-size"]}}
 

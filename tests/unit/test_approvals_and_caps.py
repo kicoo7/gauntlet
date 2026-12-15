@@ -135,13 +135,60 @@ def test_returns_from_several_steps_stop_at_the_total_cap(js_repo: Repo, run_cli
 
 
 def test_the_caps_come_from_the_settings(js_repo: Repo, run_cli: RunCli) -> None:
+    publish(js_repo, {".gauntlet.json": '{"maxStepReturns": 1, "maxTotalReturns": 9}'})
     story(js_repo)
-    js_repo.write(".gauntlet.json", '{"maxStepReturns": 1, "maxTotalReturns": 9}')
 
     result = run(run_cli, js_repo, "attempt", "review")
 
     assert result.code == 3
     assert "STOP: review reached 1 (maxStepReturns) returns" in result.out
+
+
+def test_the_caps_come_from_the_base_commit_not_the_branch(js_repo: Repo, run_cli: RunCli) -> None:
+    story(js_repo)
+    for _ in range(3):
+        run(run_cli, js_repo, "attempt", "gate")
+    lifted = '{"maxStepReturns": 100, "maxTotalReturns": 100}'
+    js_repo.write(".gauntlet.json", lifted)
+    uncommitted = run(run_cli, js_repo, "attempt", "gate")
+    js_repo.commit("Lift the caps")
+    committed = run(run_cli, js_repo, "attempt", "gate")
+
+    assert uncommitted.code == committed.code == 3
+    assert uncommitted.out.startswith("return 4 of 3 from gate")
+    assert committed.out.startswith("return 5 of 3 from gate")
+
+
+def test_counts_follow_the_branch_the_plan_names_when_it_is_renamed(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo)
+    run(run_cli, js_repo, "approve", "plan")
+    js_repo.write(TEST, 'test("S1 — applies discount", () => {});\n')
+    js_repo.commit("Add the scenario test")
+    for _ in range(2):
+        run(run_cli, js_repo, "attempt", "gate")
+    js_repo.git("branch", "--move", BRANCH, "feat/cart-v2")
+
+    third = run(run_cli, js_repo, "attempt", "gate")
+
+    assert third.code == 3
+    assert third.out.startswith(f"return 3 of 3 from gate on part 1 of '{BRANCH}'")
+
+
+def test_a_plan_left_from_another_story_does_not_take_its_counts(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo)
+    for _ in range(3):
+        run(run_cli, js_repo, "attempt", "gate")
+    js_repo.git("switch", "--quiet", "main")
+    js_repo.story_branch("feat/other")
+
+    result = run(run_cli, js_repo, "attempt", "gate")
+
+    assert result.code == 0
+    assert result.out.startswith("return 1 of 3 from gate on part 1 of 'feat/other'")
 
 
 def test_a_return_counts_for_the_part_it_names(js_repo: Repo, run_cli: RunCli) -> None:
@@ -157,15 +204,27 @@ def test_a_return_counts_for_the_part_it_names(js_repo: Repo, run_cli: RunCli) -
     assert "has no part 3" in unknown.err
 
 
-def test_a_story_without_a_plan_counts_for_part_1(js_repo: Repo, run_cli: RunCli) -> None:
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("attempt", "qa", "--part", "2"),
+        ("clock", "resume", "--part", "2"),
+        ("approve", "extend-caps", "--part", "2"),
+    ],
+)
+def test_a_story_without_a_plan_has_only_part_1(
+    js_repo: Repo, run_cli: RunCli, args: tuple[str, ...]
+) -> None:
     story(js_repo, plan=None)
 
-    result = run(run_cli, js_repo, "attempt", "qa", "--part", "4")
+    refused = run(run_cli, js_repo, *args)
+    named = run(run_cli, js_repo, "attempt", "qa", "--part", "1")
     default = run(run_cli, js_repo, "attempt", "qa")
 
-    assert result.code == 0
-    assert "on part 4 of" in result.out
-    assert "on part 1 of" in default.out
+    assert refused.code == 2
+    assert "there is no .gauntlet/plan.md, so the story has only part 1" in refused.err
+    assert "on part 1 of" in named.out
+    assert "return 2 of 3 from qa on part 1 of" in default.out
 
 
 @pytest.mark.parametrize("args", [("attempt", "deploy"), ("attempt",), ("clock", "stop")])
@@ -215,8 +274,8 @@ def test_a_resume_beyond_the_time_cap_stops_and_leaves_the_clock_paused(
 def test_a_running_clock_past_the_cap_stops_a_status(
     js_repo: Repo, run_cli: RunCli, fake_time: FakeTime
 ) -> None:
+    publish(js_repo, {".gauntlet.json": '{"coderTimeboxMin": 5}'})
     story(js_repo)
-    js_repo.write(".gauntlet.json", '{"coderTimeboxMin": 5}')
     run(run_cli, js_repo, "clock", "resume")
     fake_time.wait(6)
 
@@ -255,6 +314,7 @@ def test_tokens_must_be_a_whole_number_and_go_with_a_pause_only(
 
     assert run(run_cli, js_repo, "clock", "pause", "--tokens", "-5").code == 2
     assert run(run_cli, js_repo, "clock", "pause", "--tokens", "1.5").code == 2
+    assert run(run_cli, js_repo, "clock", "pause", "--tokens", "\u0663").code == 2
     assert run(run_cli, js_repo, "clock", "resume", "--tokens", "5").code == 2
     assert run(run_cli, js_repo, "clock", "pause", "--tokens", "0").code == 0
 
@@ -305,8 +365,8 @@ def test_extend_caps_adds_one_more_of_every_cap_and_is_listed_where_it_counts(
 
 
 def test_each_extension_counts_and_belongs_to_its_part(js_repo: Repo, run_cli: RunCli) -> None:
+    publish(js_repo, {".gauntlet.json": '{"maxStepReturns": 1}'})
     story(js_repo, TWO_PARTS)
-    js_repo.write(".gauntlet.json", '{"maxStepReturns": 1}')
     run(run_cli, js_repo, "approve", "extend-caps")
     run(run_cli, js_repo, "approve", "extend-caps", "--part", "1")
 
@@ -362,6 +422,22 @@ def test_a_failing_gate_beyond_the_time_cap_stops(
     assert json.loads(as_json.out)["stop"] == [
         "the Coder worked 75.0 minutes, more than 60 (coderTimeboxMin)"
     ]
+
+
+def test_the_gate_takes_the_caps_from_the_base_commit(
+    js_repo: Repo, run_cli: RunCli, fake_time: FakeTime
+) -> None:
+    failing_story(js_repo)
+    run(run_cli, js_repo, "clock", "resume")
+    fake_time.wait(75)
+    settings = json.loads((js_repo.root / ".gauntlet.json").read_text(encoding="utf-8"))
+    js_repo.write(".gauntlet.json", json.dumps({**settings, "coderTimeboxMin": 1000}))
+    js_repo.commit("Lift the time cap")
+
+    result = run(run_cli, js_repo, "gate", "--fast")
+
+    assert result.code == 3
+    assert "more than 60 (coderTimeboxMin)" in result.out
 
 
 def test_a_failing_gate_within_the_caps_fails_as_usual(
@@ -460,7 +536,7 @@ def test_the_token_notice_is_in_the_json_once(
 def test_no_token_notice_once_a_pause_passed_a_token_count_or_without_a_clock(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
-    story(js_repo, plan=None)
+    story(js_repo, TWO_PARTS)
     js_repo.write(js_repo.source, "export const total = 1;\n")
     js_repo.commit("Change the cart")
     without = run(run_cli, js_repo, "gate", "--fast")

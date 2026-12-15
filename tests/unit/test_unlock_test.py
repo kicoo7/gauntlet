@@ -173,3 +173,104 @@ def test_a_hand_written_approval_counts_from_the_commit_it_names(
 
     assert result.code == 0
     assert approvals.load(js_repo.root, BRANCH).items == {"unlock-test:S1"}
+
+
+def corrected(repo: Repo, run_cli: RunCli) -> tuple[str, str]:
+    """A story whose locked test was corrected once after an approval, as a gate run saw it.
+    Returns (the approval's commit, the correction)."""
+    setup(repo)
+    commit(repo, "Add the scenario test", **{TEST: BROKEN})
+    commit(repo, "Apply the discount", **{MODULE: RIGHT})
+    given = unlock(run_cli, repo)
+    fixed = commit(repo, "Import the module the plan creates", **{TEST: S1})
+    assert scenarios(run_cli, repo).code == 0
+    return given, fixed
+
+
+HOLLOW = 'test("S1 — applies discount", () => {});\n'
+
+
+def moved(fixed: str) -> str:
+    return (
+        f"scenario test S1 was locked again at {fixed[:12]} by unlock-test:S1, which is not in "
+        "the history of HEAD [unlock-test:S1]"
+    )
+
+
+def test_amending_the_correction_does_not_move_the_lock(js_repo: Repo, run_cli: RunCli) -> None:
+    _, fixed = corrected(js_repo, run_cli)
+    js_repo.write(TEST, HOLLOW)
+    js_repo.write(MODULE, WRONG)
+    js_repo.git("add", "--all")
+    js_repo.git("commit", "--amend", "--no-edit", "--quiet")
+
+    result = run_cli("gate", "--fast", "--json", cwd=js_repo.root)
+
+    assert result.code == 1
+    assert checks(result)[LOCKED]["detail"] == moved(fixed)
+    assert checks(result)[LOCKED]["status"] == "fail"
+
+
+def test_a_new_correction_on_the_approval_commit_does_not_move_the_lock(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    given, fixed = corrected(js_repo, run_cli)
+    js_repo.git("reset", "--soft", given)
+    js_repo.write(TEST, HOLLOW)
+    js_repo.git("add", "--all")
+    js_repo.git("commit", "--quiet", "--message", "Import the module again")
+
+    result = only(run_cli, js_repo, LOCKED, "--json")
+
+    assert result.code == 1
+    assert checks(result)[LOCKED]["detail"] == moved(fixed)
+
+
+def test_a_later_commit_keeps_the_saved_correction(js_repo: Repo, run_cli: RunCli) -> None:
+    _, fixed = corrected(js_repo, run_cli)
+    commit(js_repo, "Hollow the test", **{TEST: HOLLOW})
+
+    result = only(run_cli, js_repo, LOCKED, "--json")
+    proof = scenarios(run_cli, js_repo)
+
+    assert result.code == 0
+    assert checks(result)[LOCKED]["detail"].endswith(
+        f"S1 locked again at {fixed[:12]} by unlock-test:S1"
+    )
+    assert proof.code == 0
+
+
+def test_a_correction_with_product_code_fails(js_repo: Repo, run_cli: RunCli) -> None:
+    setup(js_repo)
+    commit(js_repo, "Add the scenario test", **{TEST: BROKEN})
+    commit(js_repo, "Apply the discount", **{MODULE: WRONG.replace("n;", "n * 0.5;")})
+    unlock(run_cli, js_repo)
+    mixed = commit(js_repo, "Fix the import and the discount", **{TEST: S1, MODULE: RIGHT})
+
+    result = only(run_cli, js_repo, LOCKED, "--json")
+
+    assert result.code == 1
+    assert checks(result)[LOCKED]["detail"] == (
+        f"the correction of scenario test S1 in {mixed[:12]} also changes product code "
+        f"({MODULE}): commit the corrected test alone [unlock-test:S1]"
+    )
+
+
+def test_an_approval_given_before_the_base_commit_does_not_count(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    setup(js_repo)
+    commit(js_repo, "Add the scenario test", **{TEST: BROKEN})
+    commit(js_repo, "Apply the discount", **{MODULE: RIGHT})
+    before_base = js_repo.git("rev-parse", "main~1").strip()
+    js_repo.write(
+        ".gauntlet/approvals.json",
+        json.dumps({BRANCH: {"items": [{"id": "unlock-test:S1", "commit": before_base}]}}),
+    )
+
+    result = only(run_cli, js_repo, LOCKED, "--json")
+
+    assert checks(result)[LOCKED]["detail"].endswith(
+        f"unlock-test:S1 was given at {before_base[:12]}, which is not a commit from the base "
+        "commit to HEAD, so it does not count"
+    )

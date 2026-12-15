@@ -226,6 +226,14 @@ def continues_record(root: Path, base: str, other: str, recorded_sha: str | None
     return sha.strip() != base and _is_ancestor(root, sha.strip(), "HEAD")
 
 
+def is_renamed_from(root: Path, base: str, branch: str) -> bool:
+    """Whether HEAD continues the story of `branch`, as the plan approval or the lock record of
+    `branch` tells, so HEAD's branch is `branch` renamed."""
+    found = approvals.plan_records(root, base).get(branch)
+    sha = (found[1] if found else None) or _lock_branch_commits(root).get(branch)
+    return continues_record(root, base, branch, sha)
+
+
 def _entry_commit(entries: object) -> str | None:
     if not isinstance(entries, list) or not entries:
         return None

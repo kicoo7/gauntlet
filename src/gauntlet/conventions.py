@@ -33,6 +33,7 @@ CONVENTIONAL = (
 )
 _CONVENTIONAL = re.compile(r"[a-z]+(?:\([^()]+\))?!?: \S")
 _NEUTRAL = re.compile(r'Revert "|fixup! |squash! |amend! |Merge |Initial commit$')
+_BOTS = ("dependabot/", "renovate/", "release-please--", "snyk-", "greenkeeper/", "imgbot/")
 _SQUASHED = re.compile(r".*\(#\d+\)$")
 _PREFIX = re.compile(r"([A-Za-z0-9._-]+)/.")
 _MERGED = (
@@ -57,10 +58,12 @@ _COMMITLINT = (
     ".commitlintrc.cts",
 )
 _CONVENTIONAL_PRESETS = ("config-conventional", "config-angular")
+_EXTENDS = re.compile(r"""["']?extends["']?\s*[:=]\s*(\[[^\]]*\]|(?:\s*\n\s*-[^\n]*)+|[^\n,}]+)""")
+_CUSTOM = ("parserPreset", "type-case", "headerPattern")
 _TEMPLATE = "pull_request_template.md"
 _TEMPLATE_FOLDERS = (".github", "", "docs")
 _HEADING = re.compile(r" {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$")
-_FENCE = re.compile(r"\s*(```|~~~)")
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})\s*(.*?)\s*$")
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 
 
@@ -77,10 +80,15 @@ def _merged_names(root: Path, base: str) -> list[str]:
 
 def branch_names(root: Path, base: str, skip: Sequence[str]) -> list[str]:
     """The names of the branches the repository has had: those on `origin`, and those that
-    merge commits of the base branch name. `skip` lists names to leave out."""
+    merge commits of the base branch name, without the branches of bots. `skip` lists names to
+    leave out."""
     remote = _lines(root, "for-each-ref", "--format=%(refname:strip=3)", "refs/remotes/origin")
     names = [*remote, *_merged_names(root, base)]
-    return [name for name in dict.fromkeys(names) if name not in ("HEAD", *skip)]
+    return [
+        name
+        for name in dict.fromkeys(names)
+        if name not in ("HEAD", *skip) and not name.startswith(_BOTS)
+    ]
 
 
 def _prefix(name: str) -> str | None:
@@ -88,11 +96,20 @@ def _prefix(name: str) -> str | None:
     return found[1] if found else None
 
 
+def _unchecked(branch: str | None) -> Result | None:
+    if branch is None:
+        return Result(BRANCH_NAME, "skip", "HEAD is on no branch")
+    if branch.startswith(_BOTS):
+        return Result(BRANCH_NAME, "skip", f"'{branch}' is the branch of a bot")
+    return None
+
+
 def _branch_name(scope: Scope) -> Result:
     context = scope.context
     branch = git_ops.current_branch(context.root)
-    if branch is None:
-        return Result(BRANCH_NAME, "skip", "HEAD is on no branch")
+    if (unchecked := _unchecked(branch)) is not None:
+        return unchecked
+    assert branch is not None
     skip = (branch, context.settings.default_branch)
     names = branch_names(context.root, context.base, skip)
     if len(names) < MIN_SAMPLES:
@@ -129,12 +146,18 @@ def _commitlint_text(root: Path) -> tuple[str, str] | None:
     return None
 
 
-def commitlint_preset(root: Path) -> str | None:
-    """The commitlint config of the checkout when it extends a preset whose subjects follow
+def commitlint_preset(root: Path) -> tuple[str, str | None] | None:
+    """(the commitlint config of the checkout, the setting of it that changes the commit
+    format) when it sets one of `_CUSTOM` or extends a preset whose subjects follow
     Conventional Commits, else None."""
     found = _commitlint_text(root)
-    if found and any(preset in found[1] for preset in _CONVENTIONAL_PRESETS):
-        return found[0]
+    if found is None:
+        return None
+    name, text = found
+    custom = next((key for key in _CUSTOM if key in text), None)
+    extended = " ".join(match[1] for match in _EXTENDS.finditer(text))
+    if custom or any(preset in extended for preset in _CONVENTIONAL_PRESETS):
+        return name, custom
     return None
 
 
@@ -154,8 +177,14 @@ def subject_convention(root: Path, base: str) -> _Convention:
     config says so, or when at least 80% of the last 50 commits of the base branch do and the
     base branch does not squash-merge pull requests, whose branch subjects it would not keep."""
     config = commitlint_preset(root)
+    if config and config[1]:
+        reason = (
+            f"the commitlint config {config[0]} sets {config[1]}, so commitlint checks the "
+            "commit subjects"
+        )
+        return _Convention(None, reason)
     if config:
-        return _Convention(f"the commitlint config {config} requires", "")
+        return _Convention(f"the commitlint config {config[0]} requires", "")
     subjects = _counted(_lines(root, "log", "--no-merges", f"-n{SAMPLE}", "--format=%s", base))
     if len(subjects) < MIN_SAMPLES:
         return _Convention(
@@ -229,14 +258,24 @@ def pr_template(root: Path) -> tuple[str | None, str]:
     return None, "no pull request template"
 
 
+def _next_fence(line: str, fence: str) -> str:
+    """The fence open after `line`, when `fence` was open before it ("" for none). A fence
+    closes only with a bare run of its own character at least as long as the one that opened
+    it."""
+    found = _FENCE.match(line)
+    if not fence:
+        return found[1] if found else ""
+    closes = found and found[1][0] == fence[0] and len(found[1]) >= len(fence) and not found[2]
+    return "" if closes else fence
+
+
 def headings(text: str) -> list[str]:
     """The Markdown headings of the text, as written, outside code blocks and comments."""
     found: list[str] = []
-    fenced = False
+    fence = ""
     for line in _COMMENT.sub("", text).splitlines():
-        if _FENCE.match(line):
-            fenced = not fenced
-        elif not fenced and (heading := _HEADING.fullmatch(line)) and heading[2]:
+        before, fence = fence, _next_fence(line, fence)
+        if not (before or fence) and (heading := _HEADING.fullmatch(line)) and heading[2]:
             found.append(f"{heading[1]} {heading[2]}")
     return found
 

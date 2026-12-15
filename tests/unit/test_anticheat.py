@@ -267,8 +267,8 @@ def test_a_malformed_approvals_file_stops_the_gate_and_names_the_file(
         "gauntlet-next: .gauntlet/approvals.json must hold a list of approvals like" in result.err
     )
     assert result.next_lines == [
-        "next: correct .gauntlet/approvals.json in the repository root or delete it, then run "
-        "the same command again"
+        "next: stop and ask the user: .gauntlet/approvals.json holds what the user approved, so "
+        "only the user corrects it"
     ]
 
 

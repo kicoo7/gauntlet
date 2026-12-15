@@ -29,7 +29,8 @@ LOCK_FILE = "approvals.lock"
 UNLOCK_TEST = "unlock-test:"
 EXTEND_CAPS = "extend-caps:"
 FIX = (
-    f"correct {APPROVALS_FILE} in the repository root or delete it, then run the same command again"
+    f"stop and ask the user: {APPROVALS_FILE} holds what the user approved, so only the user "
+    "corrects it"
 )
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -103,6 +104,12 @@ def _given(value: object) -> Given | None:
 
 def _items(branch: str, value: object) -> tuple[Given, ...]:
     entries = cast(list[object], value) if isinstance(value, list) else None
+    if entries and all(isinstance(entry, str) for entry in entries):
+        raise _malformed(
+            f"lists the approvals of the branch '{branch}' as plain ids, as an earlier "
+            "development version of gauntlet-next wrote them, without the commit each was given "
+            "at: the user must approve each of them again with gauntlet-next approve"
+        )
     found = [_given(entry) for entry in entries or ()]
     if entries is None or None in found:
         raise _malformed(
