@@ -239,12 +239,15 @@ def scrubbed(environ: Mapping[str, str], keep: Sequence[str]) -> list[str]:
     )
 
 
-def child_env(keep: Sequence[str]) -> dict[str, str]:
+def child_env(keep: Sequence[str], extra: Mapping[str, str] | None = None) -> dict[str, str]:
     """The environment a child command runs in: this process's own without the variables that
     hold cloud, deploy and token credentials, or inherited git hook variables. `keep` names the
     credential ones to pass on all the same."""
     gone = set(scrubbed(os.environ, keep)) | set(git_ops.SCRUBBED_GIT_ENV)
-    return {name: value for name, value in os.environ.items() if name not in gone}
+    clean = {name: value for name, value in os.environ.items() if name not in gone}
+    if extra:
+        clean.update(extra)
+    return clean
 
 
 def _signal_group(proc: subprocess.Popen[bytes], sig: int) -> None:
@@ -314,14 +317,18 @@ def _drain_pipes(proc: subprocess.Popen[bytes]) -> tuple[bytes, bytes]:
 
 
 def _shell(
-    line: str, cwd: Path, keep: Sequence[str], stderr: int
+    line: str,
+    cwd: Path,
+    keep: Sequence[str],
+    stderr: int,
+    env: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     try:
         proc = subprocess.Popen(
             line,
             shell=True,
             cwd=cwd,
-            env=child_env(keep),
+            env=child_env(keep, env),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=stderr,
@@ -338,17 +345,21 @@ def _shell(
     return subprocess.CompletedProcess(line, proc.returncode, stdout, err)
 
 
-def run_shell(line: str, cwd: Path, keep: Sequence[str]) -> Ran:
+def run_shell(
+    line: str, cwd: Path, keep: Sequence[str], env: Mapping[str, str] | None = None
+) -> Ran:
     """Run the command line with the shell in `cwd` and return its exit code with everything it
     wrote to stdout and stderr, in the order it was written. The command gets the environment
     of `child_env`, where `keep` is the `envKeep` setting."""
-    done = _shell(line, cwd, keep, subprocess.STDOUT)
+    done = _shell(line, cwd, keep, subprocess.STDOUT, env)
     return Ran(done.returncode, done.stdout.decode("utf-8", errors="replace"))
 
 
-def run_shell_apart(line: str, cwd: Path, keep: Sequence[str]) -> RanApart:
+def run_shell_apart(
+    line: str, cwd: Path, keep: Sequence[str], env: Mapping[str, str] | None = None
+) -> RanApart:
     """Like `run_shell`, with what the command wrote to stderr kept apart from its stdout."""
-    done = _shell(line, cwd, keep, subprocess.PIPE)
+    done = _shell(line, cwd, keep, subprocess.PIPE, env)
     return RanApart(
         done.returncode,
         done.stdout.decode("utf-8", errors="replace"),

@@ -1,3 +1,4 @@
+import ast
 import errno
 import hashlib
 import os
@@ -9,7 +10,7 @@ import time
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path, PurePosixPath
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 try:
     import fcntl
@@ -819,6 +820,7 @@ def remove_tree(root: Path, name: str, dep_dirs: Sequence[str]) -> None:
     _release_lock(path)
     with suppress(OSError):
         _pid_file(path).unlink(missing_ok=True)
+    shutil.rmtree(_py_shim_dir(path), ignore_errors=True)
     with suppress(OSError):
         path.parent.rmdir()
 
@@ -918,3 +920,291 @@ def sweep_stale_trees(
             removed.append(name)
     _prune_orphan_markers(folder)
     return removed
+
+
+def _py_shim_dir(tree: Path) -> Path:
+    return tree.parent / f".{tree.name}.py"
+
+
+def _linked_venvs(tree: Path) -> list[Path]:
+    venvs: list[Path] = []
+    for current, dirnames, _ in os.walk(tree, followlinks=False):
+        base = Path(current)
+        keep: list[str] = []
+        for name in sorted(dirnames):
+            candidate = base / name
+            if candidate.is_symlink():
+                if (candidate / "pyvenv.cfg").is_file():
+                    venvs.append(candidate)
+            elif name not in (".git", "node_modules", "__pycache__"):
+                keep.append(name)
+        dirnames[:] = keep
+    return venvs
+
+
+def _site_packages(venv: Path) -> list[Path]:
+    found = [*venv.glob("lib/python*/site-packages"), *venv.glob("Lib/site-packages")]
+    return [path for path in found if path.is_dir()]
+
+
+def _is_under_any(path: Path, roots: Sequence[Path]) -> bool:
+    return any(path.is_relative_to(base) for base in roots)
+
+
+def _mapped_pth_entry(
+    line: str, site_dir: Path, root_real: Path, tree_real: Path, venv_reals: Sequence[Path]
+) -> str | None:
+    raw = Path(line)
+    target = (raw if raw.is_absolute() else site_dir / raw).resolve()
+    if _is_under_any(target, venv_reals) or not target.is_relative_to(root_real):
+        return None
+    return str(tree_real / target.relative_to(root_real))
+
+
+def _import_modules(line: str) -> list[str]:
+    try:
+        parsed = ast.parse(line)
+    except SyntaxError:
+        return []
+    names = [
+        alias.name.split(".")[0]
+        for node in parsed.body
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    ]
+    return list(dict.fromkeys(names))
+
+
+def _mapping_value(node: ast.stmt) -> ast.expr | None:
+    if isinstance(node, ast.Assign) and any(
+        isinstance(t, ast.Name) and t.id == "MAPPING" for t in node.targets
+    ):
+        return node.value
+    if (
+        isinstance(node, ast.AnnAssign)
+        and isinstance(node.target, ast.Name)
+        and node.target.id == "MAPPING"
+    ):
+        return node.value
+    return None
+
+
+def _mapping_dict_paths(parsed: ast.Module) -> list[str]:
+    found: list[str] = []
+    for node in parsed.body:
+        expr = _mapping_value(node)
+        if expr is None:
+            continue
+        try:
+            value = ast.literal_eval(expr)
+        except (ValueError, SyntaxError):
+            continue
+        if isinstance(value, dict):
+            mapping = cast(dict[object, object], value)
+            found.extend(v for v in mapping.values() if isinstance(v, str))
+    return found
+
+
+def _editables_call_paths(parsed: ast.Module) -> list[str]:
+    found: list[str] = []
+    for node in ast.walk(parsed):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        if node.func.attr not in ("map_module", "map_package") or len(node.args) < 2:
+            continue
+        arg = node.args[1]
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            found.append(arg.value)
+    return found
+
+
+def _map_finder_path(
+    raw: str, root_real: Path, tree_real: Path, venv_reals: Sequence[Path], mod_name: str
+) -> str | None:
+    target = Path(raw).resolve()
+    if _is_under_any(target, venv_reals) or not target.is_relative_to(root_real):
+        return None
+    pkg_parent = target.parent.parent if target.name == "__init__.py" else target.parent
+    if not pkg_parent.is_relative_to(root_real):
+        pkg_parent = root_real
+    rel_parent = pkg_parent.relative_to(root_real)
+    mapped_parent = tree_real / rel_parent
+    if pkg_parent.exists() and not mapped_parent.exists():
+        raise UsageError(
+            f"editable finder '{mod_name}' points at checkout-only folder '{rel_parent}' "
+            "which is absent in the throwaway tree",
+            "reinstall the project with a standard editable install (not editable_mode=strict) "
+            "so the throwaway tree can isolate imports",
+        )
+    return str(mapped_parent)
+
+
+def _finder_module_entries(
+    mod_file: Path, root_real: Path, tree_real: Path, venv_reals: Sequence[Path]
+) -> list[str]:
+    try:
+        source = mod_file.read_text(encoding="utf-8", errors="ignore")
+        parsed = ast.parse(source)
+    except (OSError, SyntaxError):
+        return []
+    raw_paths = [*_mapping_dict_paths(parsed), *_editables_call_paths(parsed)]
+    mapped = [
+        entry
+        for raw in raw_paths
+        if (entry := _map_finder_path(raw, root_real, tree_real, venv_reals, mod_file.name))
+        is not None
+    ]
+    if not mapped and str(root_real) in source:
+        raise UsageError(
+            f"editable finder '{mod_file.name}' references the checkout and cannot be "
+            "redirected to the throwaway tree",
+            "reinstall the project with a standard editable install so the throwaway tree "
+            "can isolate imports",
+        )
+    return mapped
+
+
+def _pth_line_entries(
+    line: str, site_dir: Path, root_real: Path, tree_real: Path, venv_reals: Sequence[Path]
+) -> list[str]:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return []
+    if stripped.startswith(("import ", "import\t")):
+        return [
+            entry
+            for mod_name in _import_modules(stripped)
+            if (mod_file := site_dir / f"{mod_name}.py").is_file()
+            for entry in _finder_module_entries(mod_file, root_real, tree_real, venv_reals)
+        ]
+    entry = _mapped_pth_entry(stripped, site_dir, root_real, tree_real, venv_reals)
+    return [entry] if entry is not None else []
+
+
+def _pth_entries(
+    pth: Path, site_dir: Path, root_real: Path, tree_real: Path, venv_reals: Sequence[Path]
+) -> list[str]:
+    try:
+        lines = pth.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return []
+    return [
+        entry
+        for line in lines
+        for entry in _pth_line_entries(line, site_dir, root_real, tree_real, venv_reals)
+    ]
+
+
+def _editable_tree_paths(
+    venvs: Sequence[Path], root_real: Path, tree_real: Path, venv_reals: Sequence[Path]
+) -> list[str]:
+    mapped = [
+        entry
+        for venv in venvs
+        for site_dir in _site_packages(venv)
+        for pth in sorted(site_dir.glob("*.pth"))
+        for entry in _pth_entries(pth, site_dir, root_real, tree_real, venv_reals)
+    ]
+    return list(dict.fromkeys(mapped))
+
+
+_SITECUSTOMIZE_TEMPLATE = """\
+import importlib.machinery as _im
+import importlib.util as _iu
+import os as _os
+import sys as _sys
+
+_ROOT = {root!r}
+_TREE = {tree!r}
+_VENVS = {venvs!r}
+_SHIM = {shim!r}
+
+
+def _in_dir(path, base):
+    return path == base or path.startswith(base + _os.sep)
+
+
+def _rewrite(raw):
+    if not raw:
+        return raw
+    real = _os.path.realpath(raw)
+    if any(_in_dir(real, v) for v in _VENVS) or not _in_dir(real, _ROOT):
+        return raw
+    rel = _os.path.relpath(real, _ROOT)
+    mapped = _TREE if rel == "." else _os.path.join(_TREE, rel)
+    return mapped if _os.path.exists(mapped) else None
+
+
+def _rewrite_mapping(mapping):
+    if not isinstance(mapping, dict):
+        return
+    for key, val in list(mapping.items()):
+        if isinstance(val, str):
+            new_val = _rewrite(val)
+            if new_val is None:
+                mapping.pop(key, None)
+            elif new_val != val:
+                mapping[key] = new_val
+
+
+_new_path = []
+_seen = set()
+for _entry in _sys.path:
+    if _entry and _os.path.realpath(_entry) == _SHIM:
+        continue
+    _mapped = _rewrite(_entry)
+    if _mapped is not None and _mapped not in _seen:
+        _new_path.append(_mapped)
+        _seen.add(_mapped)
+_sys.path[:] = _new_path
+
+for _finder in list(_sys.meta_path):
+    _mod_name = _finder.__module__ if isinstance(_finder, type) else type(_finder).__module__
+    _mod = _sys.modules.get(_mod_name)
+    if _mod is not None:
+        _rewrite_mapping(getattr(_mod, "MAPPING", None))
+    _rewrite_mapping(getattr(_finder, "redirections", None))
+
+_spec = _im.PathFinder.find_spec("sitecustomize", _sys.path)
+if _spec is not None and _spec.loader is not None and _spec.origin != __file__:
+    _chained = _iu.module_from_spec(_spec)
+    _sys.modules["sitecustomize"] = _chained
+    _spec.loader.exec_module(_chained)
+"""
+
+
+def _write_sitecustomize(
+    tree: Path, root_real: Path, tree_real: Path, venv_reals: Sequence[Path]
+) -> Path:
+    shim_dir = _py_shim_dir(tree)
+    shim_dir.mkdir(parents=True, exist_ok=True)
+    shim_real = str(shim_dir.resolve())
+    code = _SITECUSTOMIZE_TEMPLATE.format(
+        root=str(root_real),
+        tree=str(tree_real),
+        venvs=tuple(str(v) for v in venv_reals),
+        shim=shim_real,
+    )
+    (shim_dir / "sitecustomize.py").write_text(code, encoding="utf-8")
+    return shim_dir.resolve()
+
+
+def tree_env(root: Path, tree: Path) -> dict[str, str]:
+    """Extra environment variables for running commands inside a throwaway `tree`.
+
+    When any linked dependency folder inside `tree` is a Python virtual environment (contains
+    `pyvenv.cfg`), sets `UV_NO_SYNC=1` and prepends a generated `sitecustomize.py` shim plus
+    `tree`'s copies of any editable install paths onto `PYTHONPATH` so imports resolve from `tree`
+    rather than the checkout.
+    """
+    venvs = _linked_venvs(tree)
+    if not venvs:
+        return {}
+    root_real = root.resolve()
+    tree_real = tree.resolve()
+    venv_reals = [v.resolve() for v in venvs]
+    mapped = _editable_tree_paths(venvs, root_real, tree_real, venv_reals)
+    shim = _write_sitecustomize(tree, root_real, tree_real, venv_reals)
+    existing = os.environ.get("PYTHONPATH", "")
+    parts = [str(shim), *mapped, *([existing] if existing else [])]
+    return {"UV_NO_SYNC": "1", "PYTHONPATH": os.pathsep.join(dict.fromkeys(parts))}

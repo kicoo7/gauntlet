@@ -371,7 +371,7 @@ For a project tested with pytest:
 | `types` | [The types check](#the-types-check) reads the errors it prints, in the checkout and once on the base commit for [the baseline](#the-baseline) |
 | `test` | Runs the tests. [The test check](#the-test-check-and-flaky-tests) runs it when there is no `coverage` command |
 | `coverage` | Runs the tests with coverage on and writes its report to the path in `coverageReport`. The `test` check runs it in place of `test`, so the tests run once, and [the coverage check](#the-coverage-check) and [the crap check](#the-crap-check) read the report |
-| `scenarioTest` | Runs the test files in `{tests}` and writes a test report to `{out}`. [The scenarios check](#the-scenarios-check) runs it, and the `test` check runs it for each failed test file. The scenarios check reads the report shape of Jest and Vitest only, so the pytest line above serves the `test` check |
+| `scenarioTest` | Runs the test files in `{tests}` and writes a test report to `{out}`. [The scenarios check](#the-scenarios-check) runs it, and the `test` check runs it for each failed test file. Both read Jest/Vitest JSON and pytest JUnit XML reports |
 | `audit` | Prints the security advisories of the installed packages as JSON. [The deps-audit check](#the-deps-audit-check) runs it |
 
 Every command is optional, and a check without its command is skipped. Add the path in `coverageReport` to `.gitignore`: the report is still there after the gate has run, and an untracked file fails `clean-tree`.
@@ -404,6 +404,8 @@ Every other variable is passed on, `PATH` and `HOME` among them. A command that 
 ```
 
 `envKeep` holds whole names, no patterns. The gate prints nothing about the variables it left out. With `--json`, `envScrubbed` is their number.
+
+When a command runs in a throwaway tree that has a linked Python virtual environment (any linked dependency folder holding `pyvenv.cfg`), the gate also sets `UV_NO_SYNC=1` (so `uv` does not sync through the link and repoint editable installs at the temporary tree) and puts a tree-isolation shim and the tree's copies of editable install paths first on `PYTHONPATH` so Python imports load the tree's code instead of the checkout's.
 
 ### The rules check
 
@@ -645,7 +647,7 @@ Scenario: S2 — a cart without a code keeps its total
 
 A test belongs to scenario `S1` when its full name holds `S1` as a whole word: `S1 applies the code` and `cart [S1]` do, `S10` and `XS1` do not.
 
-The gate runs `commands.scenarioTest` twice: in the checkout, and in a throwaway tree of the base commit that got the present version of every changed test file. Both runs write a report to `{out}` in the JSON shape that Jest (`--json`) and Vitest (`--reporter=json`) share. Only the reports count, the command's exit code does not.
+The gate runs `commands.scenarioTest` twice: in the checkout, and in a throwaway tree of the base commit that got the present version of every changed test file. Both runs write a report to `{out}` as Jest/Vitest JSON (`--json` / `--reporter=json`) or pytest JUnit XML (`--junitxml={out}`). Only the reports count, the command's exit code does not.
 
 - Every test of a scenario must pass now and fail on the base commit. A test file that does not load on the base commit counts as failing there only when the load error is a missing or newly exported product module added by the branch (and the error is printed); an unrelated base load error fails the check and suggests adding gitignored generated files to `linkPaths`.
 - Every test of a scenario tagged `@passes-on-base` on the line above it must pass now and on the base commit. Use the tag for behaviour that exists already and must stay.

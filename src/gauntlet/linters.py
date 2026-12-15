@@ -242,6 +242,7 @@ class _Job:
     files: tuple[str, ...]
     missing: str | None
     keep: tuple[str, ...]
+    root: Path
 
 
 class _New(NamedTuple):
@@ -323,7 +324,7 @@ def _job(tool: Tool, context: Context) -> _Job:
     files = tuple(name for name in context.changed if _measured(tool.name, name, extensions))
     line = context.settings.linters[tool.name] or _default_line(tool, context.root)
     missing = _missing(tool, line, context.root) if files else None
-    return _Job(tool, line, files, missing, context.settings.env_keep)
+    return _Job(tool, line, files, missing, context.settings.env_keep, context.root)
 
 
 def _argument(name: str) -> str:
@@ -332,7 +333,8 @@ def _argument(name: str) -> str:
 
 def _measure(job: _Job, files: Sequence[str], cwd: Path, side: str) -> list[Hit]:
     line = f"{job.line} {shlex.join(_argument(name) for name in files)}"
-    ran = run_shell_apart(line, cwd, job.keep)
+    env = git_ops.tree_env(job.root, cwd) if side == BASE_SIDE else None
+    ran = run_shell_apart(line, cwd, job.keep, env)
     try:
         hits = parse(job.tool.name, ran.stdout, cwd)
     except ValueError as error:

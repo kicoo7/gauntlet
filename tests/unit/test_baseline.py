@@ -503,7 +503,7 @@ def test_a_types_command_gets_a_path_for_out(repo: Repo) -> None:
 def test_a_shell_that_cannot_start_is_recorded_for_the_types(
     repo: Repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def no_shell(line: str, cwd: Path, keep: Sequence[str]) -> object:
+    def no_shell(line: str, cwd: Path, keep: Sequence[str], env: object = None) -> object:
         raise UsageError(f"the shell could not start in {cwd}: no shell")
 
     monkeypatch.setattr(baseline.gate_checks, "run_shell", no_shell)
@@ -1224,3 +1224,37 @@ def test_a_type_error_in_a_linked_dependency_folder_keeps_its_checkout_fingerpri
     found = baseline.load(js_repo.root, settings(js_repo, commands={"types": cmd}), js_repo.head())
 
     assert found.types == BaseTypes(("node_modules/badlib/index.d.ts: TS2304",))
+
+
+def test_baseline_types_run_sets_uv_no_sync_when_venv_is_linked(
+    python_repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("UV_NO_SYNC", raising=False)
+    (python_repo.root / ".venv").mkdir(exist_ok=True)
+    log = tmp_path / "uv_env.txt"
+    cmd = f'printf "%s\\n" "${{UV_NO_SYNC:-unset}}" > {shlex.quote(str(log))}'
+
+    found = baseline.load(
+        python_repo.root, settings(python_repo, commands={"types": cmd}), python_repo.head()
+    )
+
+    assert found.types == BaseTypes(())
+    assert log.read_text(encoding="utf-8").splitlines() == ["1"]
+
+
+def test_baseline_types_run_omits_uv_no_sync_when_venv_is_not_linked(
+    python_repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("UV_NO_SYNC", raising=False)
+    (python_repo.root / ".venv").mkdir(exist_ok=True)
+    log = tmp_path / "uv_env.txt"
+    cmd = f'printf "%s\\n" "${{UV_NO_SYNC:-unset}}" > {shlex.quote(str(log))}'
+
+    found = baseline.load(
+        python_repo.root,
+        settings(python_repo, commands={"types": cmd}, depDirs=["node_modules"]),
+        python_repo.head(),
+    )
+
+    assert found.types == BaseTypes(())
+    assert log.read_text(encoding="utf-8").splitlines() == ["unset"]
