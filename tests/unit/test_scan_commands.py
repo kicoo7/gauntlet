@@ -4,7 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet.scan_commands import Candidate, loaded, package_commands, script_kind
+from gauntlet.scan_commands import (
+    Candidate,
+    loaded,
+    package_commands,
+    pyproject_commands,
+    script_kind,
+)
 
 
 def _write(root: Path, files: Mapping[str, str]) -> set[str]:
@@ -139,3 +145,61 @@ def test_loaded_gives_an_empty_object_for_a_file_that_is_not_one(tmp_path: Path)
 
     assert loaded(path, json.loads) == {}
     assert loaded(tmp_path / "missing.json", json.loads) == {}
+
+
+PYPROJECT = (
+    '[project]\nname = "shop"\n\n'
+    "[tool.ruff]\nline-length = 100\n\n"
+    "[tool.black]\nline-length = 100\n\n"
+    "[tool.pyright]\nstrict = true\n\n"
+    "[tool.pytest.ini_options]\naddopts = '-q'\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("lock", "prefix"),
+    [("uv.lock", "uv run "), ("poetry.lock", "poetry run "), ("requirements.txt", "")],
+)
+def test_pyproject_commands_follow_the_tables_with_the_lock_files_runner(
+    tmp_path: Path, lock: str, prefix: str
+) -> None:
+    tracked = _write(tmp_path, {"pyproject.toml": PYPROJECT, lock: ""})
+
+    assert pyproject_commands(tmp_path, tracked) == (
+        Candidate("lint", f"{prefix}ruff check", "pyproject.toml [tool.ruff]"),
+        Candidate("types", f"{prefix}pyright", "pyproject.toml [tool.pyright]"),
+        Candidate("test", f"{prefix}pytest", "pyproject.toml [tool.pytest]"),
+    )
+
+
+def test_uv_lock_wins_over_poetry_lock(tmp_path: Path) -> None:
+    tracked = _write(
+        tmp_path, {"pyproject.toml": "[tool.mypy]\n", "poetry.lock": "", "uv.lock": ""}
+    )
+
+    assert pyproject_commands(tmp_path, tracked) == (
+        Candidate("types", "uv run mypy", "pyproject.toml [tool.mypy]"),
+    )
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"pyproject.toml": "[tool.ruff\n"},
+        {"pyproject.toml": "tool = 1\n"},
+        {"pyproject.toml": '[project]\nname = "shop"\n'},
+        {"web/pyproject.toml": "[tool.ruff]\n"},
+    ],
+)
+def test_a_pyproject_without_readable_tool_tables_gives_none(
+    tmp_path: Path, files: Mapping[str, str]
+) -> None:
+    tracked = _write(tmp_path, files)
+
+    assert pyproject_commands(tmp_path, tracked) == ()
+
+
+def test_an_untracked_pyproject_gives_none(tmp_path: Path) -> None:
+    _write(tmp_path, {"pyproject.toml": "[tool.ruff]\n"})
+
+    assert pyproject_commands(tmp_path, {"uv.lock"}) == ()

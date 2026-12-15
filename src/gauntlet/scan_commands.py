@@ -1,8 +1,9 @@
 """The commands a repository likely runs its checks with, found in the scripts of its
-`package.json` files. Nothing here runs them."""
+`package.json` files and the tool tables of its root `pyproject.toml`. Nothing here runs them."""
 
 import json
 import shlex
+import tomllib
 from collections.abc import Callable, Collection, Iterator, Mapping
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, cast
@@ -24,6 +25,16 @@ _SCRIPT_KINDS = (
 )
 _RUNNERS = (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lock", "bun"))
 _PACKAGE = "package.json"
+_PYPROJECT = "pyproject.toml"
+# [tool.<name>] of pyproject.toml: (kind, command).
+_TOOL_COMMANDS = {
+    "pytest": ("test", "pytest"),
+    "ruff": ("lint", "ruff check"),
+    "coverage": ("coverage", "coverage run -m pytest"),
+    "mypy": ("types", "mypy"),
+    "pyright": ("types", "pyright"),
+}
+_PYTHON_RUNNERS = (("uv.lock", "uv run "), ("poetry.lock", "poetry run "))
 
 
 class Candidate(NamedTuple):
@@ -83,3 +94,23 @@ def package_commands(root: Path, tracked: Collection[str]) -> tuple[Candidate, .
     return tuple(
         found for path in _package_paths(tracked) for found in _scripts(root, path, runner)
     )
+
+
+def _python_runner(tracked: Collection[str]) -> str:
+    """The prefix that runs a tool in the environment the root lock file names, none without."""
+    return next((prefix for lock, prefix in _PYTHON_RUNNERS if lock in tracked), "")
+
+
+def _tool_command(name: str, prefix: str) -> Candidate:
+    kind, command = _TOOL_COMMANDS[name]
+    return Candidate(kind, f"{prefix}{command}", f"{_PYPROJECT} [tool.{name}]")
+
+
+def pyproject_commands(root: Path, tracked: Collection[str]) -> tuple[Candidate, ...]:
+    """A command for each [tool.<name>] table of the tracked root pyproject.toml that configures
+    pytest, ruff, coverage, mypy or pyright, in the order of the tables."""
+    if _PYPROJECT not in tracked:
+        return ()
+    prefix = _python_runner(tracked)
+    tools = table(loaded(root / _PYPROJECT, tomllib.loads).get("tool"))
+    return tuple(_tool_command(name, prefix) for name in tools if name in _TOOL_COMMANDS)
