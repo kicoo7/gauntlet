@@ -57,8 +57,8 @@ Fixed in this change:
 - **The verifier rates each confirmed bug** as common, rare or contrived, so the user can decide at the cap.
 - **At the cap the user gets three choices:** fix, ship without, or restart with a fresh Coder.
 
-Still to build, each now a requirement on a later change:
+Still to build (updated as later changes land):
 
-- **Re-run failed test files once, alone.** A file that passes alone is reported as flaky and does not fail the gate.
-- **Generated, ignored files in throwaway trees.** The type check needed a generated file (`next-env.d.ts`) that a fresh tree does not have.
-- **A way to end review sooner.** Candidates: return to the Coder only for bugs rated common, and list rare ones on the pull request for the human reviewer.
+- **Re-run failed test files once, alone.** *(Implemented in PR `#8` / T-08.)* A file that passes alone is reported as flaky and does not fail the gate.
+- **Generated, ignored files in throwaway trees.** *(Implemented via `linkPaths` in PR `#7` / `#8`.)* The type check needed a generated file (`next-env.d.ts`) that a fresh tree does not have.
+- **A way to end review sooner.** *(Open.)* Candidates: return to the Coder only for bugs rated common, and list rare ones on the pull request for the human reviewer.
