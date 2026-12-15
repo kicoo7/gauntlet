@@ -29,10 +29,6 @@ def write(tree: Path, file: str, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _homes(root: Path, dep_dirs: Sequence[str]) -> tuple[Path, ...]:
-    return tuple((root / name).resolve() for name in dep_dirs if (root / name).exists())
-
-
 def _lead(root: Path, tree: Path, entry: Path) -> Path:
     """Where the tree's entry for `entry` of a checkout's node_modules leads: to the tree's
     copy of what a link into the checkout leads to, such as a workspace package, and to the
@@ -102,23 +98,28 @@ def _package_of(path: Path, root: Path) -> Path:
     return path
 
 
-def _leads(folder: Path, root: Path) -> list[tuple[Path, Path]]:
-    """Each link of a node_modules folder with what it leads to: the packages, those pnpm
-    hoists into `.pnpm/node_modules`, and the package of each command in `.bin`."""
-    packages = [*_packages(folder), *_packages(folder / ".pnpm" / NODE_MODULES)]
-    found = [(entry, entry.resolve()) for entry in packages if entry.is_symlink()]
-    commands = [entry for entry in _listed(folder / BIN) if entry.is_symlink()]
-    return found + [(entry, _package_of(entry.resolve(), root)) for entry in commands]
+def _commands(folder: Path, tree: Path, root: Path) -> list[tuple[Path, Path]]:
+    """Each command in `.bin` of a file git tracks, with the package of that file. A command of
+    a file git does not track, such as a build output, is left out, as no mutant changes it."""
+    targets = {entry: entry.resolve() for entry in _listed(folder / BIN) if entry.is_symlink()}
+    paths = {
+        entry: target.relative_to(root).as_posix()
+        for entry, target in targets.items()
+        if target.is_relative_to(root)
+    }
+    kept = git_ops.tracked(tree, sorted(set(paths.values())))
+    return [
+        (entry, _package_of(targets[entry], root)) for entry, path in paths.items() if path in kept
+    ]
 
 
-def _node_link(
-    tree: Path, name: str, wanted: Path, root: Path, homes: Sequence[Path]
-) -> str | None:
+def _node_link(tree: Path, name: str, wanted: Path, root: Path) -> str | None:
     if PurePosixPath(name).name != NODE_MODULES:
         return None
-    for entry, found in _leads(tree / name, root):
-        inside = found.is_relative_to(root) and not any(found.is_relative_to(h) for h in homes)
-        if inside and wanted.is_relative_to(found):
+    folder = tree / name
+    packages = [(entry, entry.resolve()) for entry in _packages(folder) if entry.is_symlink()]
+    for entry, found in [*packages, *_commands(folder, tree, root)]:
+        if wanted.is_relative_to(found):
             return entry.relative_to(tree).as_posix()
     return None
 
@@ -126,14 +127,13 @@ def _node_link(
 def stale_link(root: Path, tree: Path, file: str, dep_dirs: Sequence[str]) -> str | None:
     """The path in the tree through which the tests of `file` would import the checkout's copy
     of it instead of the tree's: a `node_modules` entry that leads into the checkout's folder of
-    the file, or a command in `.bin` of the checkout's package of the file. None when there is
-    none. A Python import needs no such check: the environment of `git_ops.tree_env` makes it
-    find the tree's copy."""
+    the file, or a command in `.bin` that leads to a tracked file of the checkout's package of
+    the file. None when there is none. A Python import needs no such check: the environment of
+    `git_ops.tree_env` makes it find the tree's copy."""
     real = root.resolve()
     wanted = real / file
-    homes = _homes(real, dep_dirs)
     for name in dep_dirs:
-        found = _node_link(tree, name, wanted, real, homes)
+        found = _node_link(tree, name, wanted, real)
         if found:
             return found
     return None

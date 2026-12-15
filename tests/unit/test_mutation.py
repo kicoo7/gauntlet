@@ -1129,6 +1129,31 @@ def test_a_command_of_a_workspace_package_runs_the_trees_copy(
     assert os.readlink(js_repo.root / "node_modules/.bin/shop") == "../@shop/cli/bin/shop.ts"
 
 
+def test_a_command_of_a_build_output_does_not_keep_its_package_from_being_mutated(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    product = "packages/cli/src/run.ts"
+    linked = js_repo.root / "node_modules/@shop/cli"
+    linked.parent.mkdir(parents=True)
+    linked.symlink_to("../../packages/cli")
+    (js_repo.root / "node_modules/.bin").mkdir()
+    (js_repo.root / "node_modules/.bin/shop").symlink_to("../@shop/cli/dist/shop.js")
+    configured(js_repo)
+    package = {
+        ".gitignore": "node_modules/\ndist/\n",
+        "packages/cli/package.json": '{"name": "@shop/cli", "bin": {"shop": "dist/shop.js"}}\n',
+    }
+    spec = STRONG.replace(DISCOUNT, product)
+    story(js_repo, {**package, product: BIG, "packages/cli/src/run.spec.ts": spec})
+    built = js_repo.write("packages/cli/dist/shop.js", "run()\n")
+
+    result = only(run_cli, js_repo, "mutation")
+
+    assert result.out == "PASS mutation: 1 mutant in 1 file: 1 killed\n"
+    assert js_repo.git("status", "--porcelain") == ""
+    assert built.read_text(encoding="utf-8") == "run()\n"
+
+
 SECRETS = (
     'export const known = (key: string): boolean => key === "sk_live_abcdefghijklmnopqrstuvwx" '
     '|| key === "sk_live_bcdefghijklmnopqrstuvwxy";\n'
@@ -1253,3 +1278,77 @@ def test_real_uv_editable_installs_are_mutated_in_the_tree(
     assert trees(python_repo) == []
     assert not list(git_ops.trees_dir(python_repo.root).parent.glob("*/.*.py"))
     assert installed(python_repo) == before
+
+
+NODE_TEST = "node --test --test-reporter=junit --test-reporter-destination={out} {tests}"
+PNPM_WORKSPACE = {
+    "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n',
+    "packages/a/package.json": (
+        '{"name": "@shop/a", "version": "1.0.0", "type": "module", "main": "src/discount.js"}\n'
+    ),
+    "packages/b/package.json": (
+        '{"name": "@shop/b", "version": "1.0.0", "type": "module", '
+        '"dependencies": {"@shop/a": "workspace:*"}}\n'
+    ),
+}
+NODE_SPEC = (
+    'import {{ describe, test }} from "node:test";\n'
+    'import assert from "node:assert";\n'
+    'import {{ big }} from "@shop/a";\n'
+    'describe("big", () => {{\n'
+    '  test("a large order is big", () => assert.ok(big(150)));\n'
+    "{more}"
+    "}});\n"
+)
+NODE_BOUNDARY = '  test("an order of exactly 100 is big", () => assert.ok(big(100)));\n'
+
+
+def pnpm_installed(repo: Repo) -> None:
+    """Make the checkout a pnpm workspace whose package `@shop/b` depends on `@shop/a`, as
+    pnpm installs it, or skip the test where pnpm cannot install it."""
+    pnpm, node = shutil.which("pnpm"), shutil.which("node")
+    if pnpm is None or node is None:
+        pytest.skip("pnpm or node is not installed")
+    junit = subprocess.run([node, "--test-reporter=junit", "-e", ""], check=False).returncode == 0
+    if not junit:
+        pytest.skip("node has no JUnit test reporter")
+    shutil.rmtree(repo.root / "node_modules")
+    deps = ["node_modules", "packages/b/node_modules"]
+    publish(
+        repo, {**PNPM_WORKSPACE, **settings(depDirs=deps, commands={"scenarioTest": NODE_TEST})}
+    )
+    try:
+        subprocess.run(
+            [pnpm, "install", "--offline", "--config.confirmModulesPurge=false"],
+            cwd=repo.root,
+            check=True,
+            capture_output=True,
+        )
+    except subprocess.CalledProcessError:
+        pytest.skip("pnpm install failed")
+
+
+def test_real_pnpm_workspace_packages_are_mutated_in_the_tree(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    pnpm_installed(js_repo)
+    product = "packages/a/src/discount.js"
+    spec = "packages/b/test/discount.test.js"
+    hoisted = js_repo.root / "node_modules/.pnpm/node_modules/@shop/a"
+    story(
+        js_repo,
+        {product: "export const big = (total) => total >= 100;\n", spec: NODE_SPEC.format(more="")},
+    )
+
+    weak = only(run_cli, js_repo, "mutation")
+    js_repo.write(spec, NODE_SPEC.format(more=NODE_BOUNDARY))
+    js_repo.commit("Test the boundary")
+    strong = only(run_cli, js_repo, "mutation")
+
+    assert hoisted.is_symlink()
+    assert weak.out == (
+        f"FAIL mutation: 1 of 1 mutant not killed: {product}:1: >= -> > "
+        f"[mutant:{product}:1:total >= 100#1:>=->>]\n"
+    )
+    assert strong.out == "PASS mutation: 1 mutant in 1 file: 1 killed\n"
+    assert trees(js_repo) == []

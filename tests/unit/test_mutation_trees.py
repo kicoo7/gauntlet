@@ -111,11 +111,22 @@ def test_the_tree_gets_a_bin_folder_whose_workspace_commands_lead_to_the_trees_c
     assert (commands / "tsc").readlink() == root.resolve() / "node_modules/.bin/tsc"
 
 
+def tree_tracking(folder: Path, *files: str) -> Path:
+    """A git tree that tracks `files`."""
+    tree = folder / "tree"
+    for file in files:
+        (tree / file).parent.mkdir(parents=True, exist_ok=True)
+        (tree / file).write_text("run()\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(tree)], check=True)
+    subprocess.run(["git", "add", "--", *files], cwd=tree, check=True)
+    return tree
+
+
 def test_a_command_in_bin_of_the_checkouts_package_of_the_file_is_found(tmp_path: Path) -> None:
     root = checkout_with_workspace(tmp_path)
     with_command(root)
     (root / "node_modules/@shop/cli").unlink()
-    tree = tmp_path / "tree"
+    tree = tree_tracking(tmp_path, "packages/cli/bin/shop.js")
     (tree / "node_modules/.bin").mkdir(parents=True)
     (tree / "node_modules/.bin/shop").symlink_to(root / "packages/cli/bin/shop.js")
 
@@ -125,7 +136,23 @@ def test_a_command_in_bin_of_the_checkouts_package_of_the_file_is_found(tmp_path
     assert mutation_trees.stale_link(root, tree, CORE, DEPS) is None
 
 
-def test_a_link_pnpm_hoists_into_the_checkouts_copy_of_the_file_is_found(tmp_path: Path) -> None:
+def test_a_command_of_a_file_git_does_not_track_is_no_stale_link_even_with_a_copy_in_the_tree(
+    tmp_path: Path,
+) -> None:
+    root = checkout_with_workspace(tmp_path)
+    (root / "packages/cli/dist").mkdir(parents=True)
+    (root / "packages/cli/package.json").write_text('{"name": "@shop/cli"}\n', encoding="utf-8")
+    (root / "packages/cli/dist/shop.js").write_text("run()\n", encoding="utf-8")
+    tree = tree_tracking(tmp_path, "packages/cli/src/run.ts")
+    (tree / "packages/cli/dist").mkdir()
+    (tree / "packages/cli/dist/shop.js").write_text("run()\n", encoding="utf-8")
+    (tree / "node_modules/.bin").mkdir(parents=True)
+    (tree / "node_modules/.bin/shop").symlink_to(root / "packages/cli/dist/shop.js")
+
+    assert mutation_trees.stale_link(root, tree, "packages/cli/src/run.ts", DEPS) is None
+
+
+def test_a_link_pnpm_hoists_into_its_store_is_no_stale_link(tmp_path: Path) -> None:
     root = tmp_path / "checkout"
     (root / "packages/core/src").mkdir(parents=True)
     hoisted = root / "node_modules/.pnpm/node_modules/@shop"
@@ -135,9 +162,7 @@ def test_a_link_pnpm_hoists_into_the_checkouts_copy_of_the_file_is_found(tmp_pat
     tree.mkdir()
     (tree / "node_modules").symlink_to(root / "node_modules")
 
-    found = mutation_trees.stale_link(root, tree, CORE, DEPS)
-
-    assert found == "node_modules/.pnpm/node_modules/@shop/core"
+    assert mutation_trees.stale_link(root, tree, CORE, DEPS) is None
 
 
 def test_a_dependency_folder_beside_the_files_that_dep_dirs_lacks_is_missing(
