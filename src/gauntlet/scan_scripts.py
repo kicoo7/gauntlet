@@ -4,7 +4,7 @@ tables of every `pyproject.toml`, the targets of a `Makefile` or `justfile`, and
 the CI files. Each is a candidate: the scan names them and chooses none."""
 
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
@@ -59,7 +59,17 @@ _WORDS: Mapping[str, frozenset[str]] = {
         {"start", "dev", "serve", "preview", "runserver", "uvicorn", "gunicorn", "nodemon"}
     ),
 }
-_WATCH = frozenset({"watch", "watchall"})
+_WATCH_OPTIONS = frozenset({"--watch", "--watchall"})
+_W_WATCHES = frozenset({"tsc", "vue-tsc", "vitest", "mocha", "ava", "webpack", "rollup"})
+_WATCH_COMMANDS: Mapping[str, frozenset[str]] = {
+    "vitest": frozenset({"watch", "dev"}),
+    "tsx": frozenset({"watch"}),
+    "turbo": frozenset({"watch"}),
+    "nx": frozenset({"watch"}),
+}
+_WATCHERS = frozenset({"nodemon", "chokidar", "onchange", "watchexec", "tsc-watch", "npm-watch"})
+_ONCE = frozenset({"run", "--run", "--no-watch", "--watch=false"})
+_IN_CI = re.compile(r"ci=(?!false$).+")
 _COMMAND_END = re.compile(r"&&|\|\||[;|\n]")
 _NAME_PARTS = re.compile(r"[:._-]")
 _QUIET = frozenset({"echo", "printf", "cd", "export", "exit", "true", ":"})
@@ -159,17 +169,52 @@ def _name_parts(name: str) -> set[str]:
     return {low, *_NAME_PARTS.split(low)}
 
 
+def _program(word: str) -> str:
+    """The program a word of a command starts, in lower case: the word itself, or the last part
+    of a path into a `.bin` folder. Any other path is an argument and names no program."""
+    folder, _, name = word.rpartition("/")
+    return name.lower() if not folder or folder.endswith(".bin") else ""
+
+
+def _watch_option(word: str) -> bool:
+    name, _, value = word.lower().partition("=")
+    return name in _WATCH_OPTIONS and value != "false"
+
+
+def _command_watches(words: Sequence[str]) -> bool:
+    """Whether one command waits for changes, by what its command line says: `--watch` or
+    `--watchAll` not set to false, `-w` after a program that reads it as watch (jest reads it
+    as its number of workers, npm and pnpm as a workspace), a subcommand such as `vitest watch`,
+    or a program that only watches, such as nodemon."""
+    before = runner = ""
+    for word in words:
+        short = word == "-w" and runner in _W_WATCHES
+        if short or _watch_option(word) or word.lower() in _WATCH_COMMANDS.get(before, ()):
+            return True
+        before = _program(word)
+        runner = before if before in _W_WATCHES else runner
+    return not _WATCHERS.isdisjoint(map(_program, words))
+
+
 def _watches(name: str, command: str) -> bool:
-    """Whether the script keeps running and waits for changes: its name says watch, or its
-    command holds `--watch`, `--watchAll` or the subcommand `watch`, not set to false."""
-    words = [word for word in _words(command) if not word.lower().endswith("=false")]
-    return not _WATCH.isdisjoint(_name_parts(name) | {_base(word) for word in words})
+    """Whether the script keeps running and waits for changes: one of its commands does, or its
+    name has the part `watch` between colons, as `test:watch` has and `test:watch-service` has
+    not."""
+    named = "watch" in name.lower().split(":")
+    return named or any(_command_watches(_words(part)) for part in _COMMAND_END.split(command))
+
+
+def _runs_once(words: Sequence[str], runner: int) -> bool:
+    """Whether vitest, the word at `runner`, is told not to watch: by `run`, `--run` or
+    `--no-watch` after it, or by a `CI` variable set in its command."""
+    return not _ONCE.isdisjoint(words[runner + 1 :]) or any(map(_IN_CI.fullmatch, words))
 
 
 def _note(command: str) -> str:
     for part in _COMMAND_END.split(command):
-        programs = {_base(word) for word in _words(part)}
-        if "vitest" in programs and "run" not in programs:
+        words = [word.lower() for word in _words(part)]
+        programs = [_program(word) for word in words]
+        if "vitest" in programs and not _runs_once(words, programs.index("vitest")):
             return VITEST_NOTE
     return ""
 

@@ -1175,7 +1175,16 @@ A command is a candidate for a kind when its name or its command line holds a wo
 
 The kind `start` holds the commands that may start the app, which a check of the user interface needs: a script named `start`, `dev`, `serve` or `preview`, or a line that runs one of those or `nodemon`, `uvicorn`, `gunicorn` or `runserver`.
 
-A script that watches for changes never ends, so it is no candidate for a check: one whose name says `watch`, as in `test:watch`, or whose line holds `--watch`, `--watchAll` or the subcommand `watch`, unless set to `false`. It can still be a `start` candidate. `vitest` without `run` is a special case: it runs once when no terminal is attached and watches when one is, so it stays a test candidate and carries a `note` that says to add `--run`.
+A script that watches for changes never ends, so it is no candidate for a check. It can still be a `start` candidate. Whether a script watches is read from its command line, never from a path among its arguments:
+
+- `--watch` or `--watchAll`, unless set to `false`;
+- `-w` after `tsc`, `vue-tsc`, `vitest`, `mocha`, `ava`, `webpack` or `rollup`. For jest `-w` is the number of workers, and for npm and pnpm it names a workspace, so `jest -w 4` and `npm test -w web` do not watch;
+- the subcommands `vitest watch`, `vitest dev`, `tsx watch`, `turbo watch` and `nx watch`;
+- a program that only watches: `nodemon`, `chokidar`, `onchange`, `watchexec`, `tsc-watch` or `npm-watch`.
+
+The name of a script decides in one case only: a name with the part `watch` between colons, such as `test:watch`, is a watch script whatever its command is. `test:watch-service` is not.
+
+`vitest` is a special case: it runs once when no terminal is attached and watches when one is. So a script that runs it without `run`, `--run`, `--no-watch` or a `CI` variable set in the command stays a test candidate and carries a `note` that says to add `--run`.
 
 The scan never chooses. When a repository has two test scripts, both are listed, the ones of the files nearest the root first and the CI steps last. A kind lists its first 20 candidates, and `scripts.leftOut` counts the others by kind, as in `{"test": 4}`. The setup skill runs each candidate once before it writes one into `.gauntlet.json`.
 

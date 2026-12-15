@@ -553,9 +553,23 @@ def test_the_scripts_that_start_the_app_are_candidates_of_their_own_kind(
         ("test", "jest --watchAll"),
         ("test", "vitest watch"),
         ("test", "vitest --watch"),
+        ("test", "vitest dev"),
+        ("test", "vitest -w"),
+        ("test", "node_modules/.bin/vitest watch"),
+        ("test", "npx mocha --exit -w"),
+        ("test", "npm test -- --watch"),
+        ("test", "jest --WatchAll=true"),
+        ("test", "turbo watch test"),
+        ("test", "tsx watch scripts/test.ts"),
+        ("test", "nodemon --exec jest"),
+        ("test", "node_modules/.bin/chokidar src -c jest"),
+        ("test", 'concurrently "tsc -w" "jest"'),
         ("typecheck", "tsc --noEmit --watch"),
+        ("typecheck", "tsc -w && jest"),
+        ("typecheck", "tsc --noEmit\nvue-tsc -w"),
         ("watch", "tsc --noEmit"),
         ("lint:watch", "eslint ."),
+        ("WATCH:types", "tsc --noEmit"),
     ],
 )
 def test_a_script_that_watches_for_changes_is_no_candidate_for_a_check(
@@ -563,7 +577,45 @@ def test_a_script_that_watches_for_changes_is_no_candidate_for_a_check(
 ) -> None:
     found = scripts(run_cli, js_repo, {"package.json": package(**{name: line})})
 
-    assert found == NONE
+    assert {**found, "start": []} == NONE
+
+
+def test_a_watch_script_whose_command_starts_something_is_only_a_start_candidate(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    lines = {"test:dev": "vitest dev", "test:loop": "nodemon --exec jest"}
+
+    found = scripts(run_cli, js_repo, {"package.json": package(**lines)})
+
+    assert [script["name"] for script in found["start"]] == ["test:dev", "test:loop"]
+    assert found["test"] == []
+
+
+@pytest.mark.parametrize(
+    ("name", "line", "kind"),
+    [
+        ("test", "jest packages/watch", "test"),
+        ("test", "jest src/nodemon", "test"),
+        ("test", "jest tools/.bin-like/nodemon", "test"),
+        ("test:watch-service", "jest", "test"),
+        ("test:watcher", "jest", "test"),
+        ("test.watch", "jest", "test"),
+        ("test", "jest -w 4", "test"),
+        ("test", "npm test -w packages/web", "test"),
+        ("test", "pnpm -w vitest run", "test"),
+        ("test", "jest --no-watch", "test"),
+        ("test", "jest watch", "test"),
+        ("test", "tsx scripts/test.ts watch", "test"),
+        ("lint", "eslint . -w", "lint"),
+        ("typecheck", "tsc --noEmit --watch=false", "types"),
+    ],
+)
+def test_a_path_a_script_name_or_another_program_s_w_does_not_make_a_script_a_watch_script(
+    js_repo: Repo, run_cli: RunCli, name: str, line: str, kind: str
+) -> None:
+    found = scripts(run_cli, js_repo, {"package.json": package(**{name: line})})
+
+    assert [(script["name"], script["command"]) for script in found[kind]] == [(name, line)]
 
 
 def test_a_script_that_watches_for_changes_can_still_start_the_app(
@@ -577,7 +629,20 @@ def test_a_script_that_watches_for_changes_can_still_start_the_app(
     assert [script["name"] for script in found["test"]] == ["test"]
 
 
-@pytest.mark.parametrize("line", ["vitest", "vitest --coverage", "npm run build && npx vitest"])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "vitest",
+        "vitest --coverage",
+        "npm run build && npx vitest",
+        "pnpm run --run vitest",
+        "CI=false vitest",
+        "CI= vitest",
+        "MOCK_CI=true vitest",
+        "vitest related src/cart.ts",
+        "node_modules/.bin/vitest",
+    ],
+)
 def test_vitest_without_run_stays_a_test_candidate_with_a_note_about_watching(
     js_repo: Repo, run_cli: RunCli, line: str
 ) -> None:
@@ -596,7 +661,20 @@ def test_vitest_without_run_stays_a_test_candidate_with_a_note_about_watching(
     ]
 
 
-@pytest.mark.parametrize("line", ["vitest run", "vitest --run", "npx vitest related --run src"])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "vitest run",
+        "vitest --run",
+        "npx vitest related --run src",
+        "vitest --no-watch",
+        "vitest --watch=false",
+        "Vitest --Watch=False",
+        "cross-env CI=true vitest",
+        "CI=1 vitest --coverage",
+        "jest packages/vitest",
+    ],
+)
 def test_vitest_that_runs_once_has_no_note(js_repo: Repo, run_cli: RunCli, line: str) -> None:
     found = scripts(run_cli, js_repo, {"package.json": package(test=line)})
 
