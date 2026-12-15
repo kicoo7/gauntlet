@@ -95,6 +95,10 @@ class Config:
     mutation: Mutation = Mutation()
     repeat_count: int = 3
     bench: Bench | None = None
+    max_step_returns: int = 3
+    max_total_returns: int = 6
+    coder_timebox_min: int = 60
+    coder_token_cap: int = 1_000_000
     extra: Mapping[str, Json] = field(default_factory=dict[str, Json])
 
 
@@ -336,6 +340,10 @@ _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "mutation": ("mutation", _mutation),
     "repeatCount": ("repeat_count", _repeat_count),
     "bench": ("bench", _bench),
+    "maxStepReturns": ("max_step_returns", _whole_number),
+    "maxTotalReturns": ("max_total_returns", _whole_number),
+    "coderTimeboxMin": ("coder_timebox_min", _whole_number),
+    "coderTokenCap": ("coder_token_cap", _whole_number),
 }
 
 

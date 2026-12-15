@@ -11,7 +11,7 @@ import os
 import sys
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
@@ -19,6 +19,7 @@ from typing import NamedTuple
 from gauntlet import ast_engine, check_files, git_ops, rules, secret_scan, suppressions
 from gauntlet.ast_engine import TestCase
 from gauntlet.baseline import BaseTestFile, BaseTests
+from gauntlet.config import Config
 from gauntlet.errors import UsageError
 from gauntlet.gate_checks import Context, Result, glob_pattern
 
@@ -95,13 +96,14 @@ _BINARY_EXTS = frozenset(
 class Scope:
     """What the anti-cheat checks of one gate run work with. `approved` holds the approval ids
     of the branch, `local_files` the SHA-256 recorded for each of its local files when the plan
-    was approved (None without a plan approval) and `base_tests` the tests of the base
-    commit."""
+    was approved (None without a plan approval), `base_tests` the tests of the base commit and
+    `given` the commit each approval id was last given at."""
 
     context: Context
     approved: frozenset[str] = frozenset()
     local_files: Mapping[str, str] | None = None
     base_tests: BaseTests = BaseTests(unmeasured="the baseline was not loaded")
+    given: Mapping[str, str] = field(default_factory=dict[str, str])
 
     @cached_property
     def changes(self) -> tuple[list[str], list[str]]:
@@ -547,16 +549,16 @@ def _depth(glob: str) -> int:
     return sys.maxsize if "**" in glob else glob.count("/")
 
 
-def _local_candidates(context: Context) -> list[str]:
+def _local_candidates(root: Path, settings: Config) -> list[str]:
     """The files of the checkout that match `protectedLocalGlobs`, ignored ones included.
     Dependency folders are not searched, and no folder deeper than a glob can reach."""
-    globs = context.settings.protected_local_globs
+    globs = settings.protected_local_globs
     patterns = [glob_pattern(glob) for glob in globs]
     depth = max((_depth(glob) for glob in globs), default=0)
-    skipped = {".git", *(PurePosixPath(name).name for name in context.settings.dep_dirs)}
+    skipped = {".git", *(PurePosixPath(name).name for name in settings.dep_dirs)}
     found: list[str] = []
-    for folder, folders, files in os.walk(context.root):
-        here = Path(folder).relative_to(context.root)
+    for folder, folders, files in os.walk(root):
+        here = Path(folder).relative_to(root)
         folders[:] = [name for name in folders if name not in skipped and len(here.parts) < depth]
         names = [(here / name).as_posix() for name in files]
         found += [name for name in names if any(glob.fullmatch(name) for glob in patterns)]
@@ -568,6 +570,15 @@ def _digest(path: Path) -> str | None:
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError:
         return None
+
+
+def local_files(root: Path, settings: Config) -> dict[str, str]:
+    """{path: SHA-256} of every file of the checkout that git does not track and that matches
+    `protectedLocalGlobs`: what a plan approval records for the `protected-files` check."""
+    candidates = _local_candidates(root, settings)
+    tracked = git_ops.tracked(root, candidates)
+    digests = {name: _digest(root / name) for name in candidates if name not in tracked}
+    return {name: digest for name, digest in sorted(digests.items()) if digest is not None}
 
 
 def _local_problem(path: str, recorded: Mapping[str, str], now: str | None) -> str | None:
@@ -584,7 +595,7 @@ def _protected_files(scope: Scope) -> Result:
     recorded, root = scope.local_files, scope.context.root
     if recorded is None:
         return Result(PROTECTED_FILES, "skip", "no plan approval recorded")
-    candidates = _local_candidates(scope.context)
+    candidates = _local_candidates(root, scope.context.settings)
     tracked = git_ops.tracked(root, candidates)
     paths = sorted({*recorded, *(name for name in candidates if name not in tracked)})
     problems = [

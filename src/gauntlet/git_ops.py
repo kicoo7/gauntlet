@@ -23,6 +23,7 @@ LOCAL_PATHS = (
     "/.gauntlet/plan.md",
     "/.gauntlet/approvals.json",
     "/.gauntlet/review.json",
+    "/.gauntlet/pr.md",
     "/.gauntlet/cache/",
     "/.gauntlet/qa/",
 )

@@ -7,7 +7,7 @@ from gauntlet import baseline
 from gauntlet.baseline import BaseImports, Baseline, BaseTests, BaseTypes
 from gauntlet.config import Config
 from tests.conftest import JS_FILES, PYTHON_FILES, Repo, RunCli, check_lines
-from tests.stories import approve, checks, failed, only, publish, story
+from tests.stories import approve, checks, failed, only, publish, story, used, used_json
 
 COUNT = "test-count"
 KEPT = "assertions-kept"
@@ -270,10 +270,9 @@ def test_every_removed_test_approved_passes_and_the_approvals_are_listed(
     assert lines.code == 0
     assert check_lines(lines) == [
         "PASS test-count: 1 test, 3 on the base commit, 2 approved",
-        "Approvals used:",
-        *[f"  {approval}" for approval in ids],
+        *used(js_repo, *ids),
     ]
-    assert json.loads(as_json.out)["approvalsUsed"] == ids
+    assert json.loads(as_json.out)["approvalsUsed"] == used_json(js_repo, *ids)
     assert json.loads(as_json.out)["ok"] is True
 
 
@@ -290,8 +289,7 @@ def test_one_removed_test_that_is_not_approved_still_fails(js_repo: Repo, run_cl
     assert result.code == 1
     assert check_lines(result) == [
         f"FAIL test-count: 1 test, 3 on the base commit, removed: {ROUNDS_UP_GONE}",
-        "Approvals used:",
-        "  test-file-removed:src/cart.test.ts",
+        *used(js_repo, "test-file-removed:src/cart.test.ts"),
     ]
 
 
@@ -480,10 +478,11 @@ def test_approved_assertions_pass_and_the_approval_is_listed(
     assert lines.code == 0
     assert check_lines(lines) == [
         f"{NO_FEWER}, 1 approved",
-        "Approvals used:",
-        "  assertions:src/tax.test.ts",
+        *used(js_repo, "assertions:src/tax.test.ts"),
     ]
-    assert json.loads(as_json.out)["approvalsUsed"] == ["assertions:src/tax.test.ts"]
+    assert json.loads(as_json.out)["approvalsUsed"] == used_json(
+        js_repo, "assertions:src/tax.test.ts"
+    )
 
 
 def test_the_approval_of_another_file_does_not_count(js_repo: Repo, run_cli: RunCli) -> None:
@@ -517,6 +516,6 @@ def test_one_approval_of_a_removed_test_file_settles_both_checks_and_is_listed_o
     ]
     assert "Approvals used" not in before.out
     assert result.code == 0
-    assert check_lines(result)[-2:] == ["Approvals used:", "  test-file-removed:src/tax.test.ts"]
+    assert check_lines(result)[-2:] == used(js_repo, "test-file-removed:src/tax.test.ts")
     assert "PASS test-count: 1 test, 3 on the base commit, 1 approved" in check_lines(result)
     assert f"{NO_FEWER}, 1 approved" in check_lines(result)

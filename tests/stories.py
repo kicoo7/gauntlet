@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
+from typing import cast
 
 from gauntlet import git_ops
 from gauntlet.approvals import APPROVALS_FILE
@@ -54,9 +55,23 @@ def story(repo: Repo, files: Mapping[str, str]) -> None:
 
 
 def approve(repo: Repo, branch: str = BRANCH, **record: object) -> None:
-    """Write the local approvals file with this record for the branch."""
+    """Write the local approvals file with this record for the branch. Approval ids given as
+    `items` are recorded as given at HEAD."""
     git_ops.exclude_local_paths(repo.root)
+    if "items" in record:
+        ids = cast(list[str], record["items"])
+        record["items"] = [{"id": item, "commit": repo.head()} for item in ids]
     repo.write(APPROVALS_FILE, json.dumps({branch: record}))
+
+
+def used(repo: Repo, *ids: str) -> list[str]:
+    """The lines a gate run prints for approvals given at HEAD."""
+    return ["Approvals used:", *(f"  {item} (given at {repo.head()[:12]})" for item in ids)]
+
+
+def used_json(repo: Repo, *ids: str) -> list[dict[str, str]]:
+    """What `approvalsUsed` holds for approvals given at HEAD."""
+    return [{"id": item, "commit": repo.head()} for item in ids]
 
 
 def _listed(paths: Sequence[str]) -> str:

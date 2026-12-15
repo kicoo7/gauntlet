@@ -10,7 +10,7 @@ from typing import NamedTuple, Protocol
 
 import pytest
 
-from gauntlet import cli, gate_checks, git_ops
+from gauntlet import cli, gate_checks, git_ops, state
 
 GIT_OPTIONS = ("-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false")
 
@@ -239,3 +239,24 @@ def run_cli(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str])
         return Result(code, captured.out, captured.err)
 
     return run
+
+
+class FakeTime:
+    """A clock the test moves by hand, in seconds since the epoch."""
+
+    def __init__(self) -> None:
+        self.at = 1_000_000.0
+
+    def __call__(self) -> float:
+        return self.at
+
+    def wait(self, minutes: float) -> None:
+        self.at += minutes * 60
+
+
+@pytest.fixture
+def fake_time(monkeypatch: pytest.MonkeyPatch) -> FakeTime:
+    """Give the Coder clock a time that moves only when the test says so."""
+    found = FakeTime()
+    monkeypatch.setattr(state, "now", found)
+    return found

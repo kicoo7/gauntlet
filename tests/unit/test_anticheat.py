@@ -19,6 +19,8 @@ from tests.stories import (
     publish,
     sha256,
     story,
+    used,
+    used_json,
     write_plan,
 )
 
@@ -109,6 +111,9 @@ def test_the_anti_cheat_checks_are_named_in_the_order_the_gate_runs_them() -> No
         "plan-drift",
         "part-size",
         "scenario-tests-locked",
+        "branch-name",
+        "commit-format",
+        "pr-template",
         "lint",
         "rules",
         "types",
@@ -150,6 +155,9 @@ def test_a_failed_anti_cheat_check_does_not_stop_the_later_checks_but_skips_the_
         "PASS plan-drift",
         "PASS part-size",
         "SKIP scenario-tests-locked",
+        "SKIP branch-name",
+        "SKIP commit-format",
+        "SKIP pr-template",
         "PASS lint",
         "SKIP rules",
         "SKIP types",
@@ -203,21 +211,19 @@ def test_an_approval_that_was_used_is_listed_after_the_checks_and_in_json(
     lines = run_cli("gate", cwd=js_repo.root)
     as_json = run_cli("gate", "--json", cwd=js_repo.root)
 
-    used = ["protected-path:ruff.toml", "protected-path:rules/no-raw-fetch.yml"]
+    ids = ["protected-path:ruff.toml", "protected-path:rules/no-raw-fetch.yml"]
     assert (lines.code, as_json.code) == (0, 0)
     assert check_lines(lines)[-7:] == [
         "SKIP scenarios: no .gauntlet/plan.md",
         "SKIP mutation: no commands.scenarioTest with {tests} and {out} configured",
         "SKIP unit-repeat: no commands.scenarioTest with {tests} and {out} configured",
         "SKIP bench: no bench configured",
-        "Approvals used:",
-        "  protected-path:ruff.toml",
-        "  protected-path:rules/no-raw-fetch.yml",
+        *used(js_repo, *ids),
     ]
     assert "PASS checks-unchanged: no file that decides how the checks run changed, 2 approved" in (
         check_lines(lines)
     )
-    assert json.loads(as_json.out)["approvalsUsed"] == used
+    assert json.loads(as_json.out)["approvalsUsed"] == used_json(js_repo, *ids)
     assert json.loads(as_json.out)["ok"] is True
     assert "Approvals used" not in as_json.out
 
@@ -257,7 +263,9 @@ def test_a_malformed_approvals_file_stops_the_gate_and_names_the_file(
 
     assert result.code == 2
     assert result.out == ""
-    assert "gauntlet-next: .gauntlet/approvals.json must hold a list of approval ids" in result.err
+    assert (
+        "gauntlet-next: .gauntlet/approvals.json must hold a list of approvals like" in result.err
+    )
     assert result.next_lines == [
         "next: correct .gauntlet/approvals.json in the repository root or delete it, then run "
         "the same command again"
@@ -1121,14 +1129,15 @@ def test_l7_l8_fixture_secret_is_approvable_and_access_key_db_pass_caught(
     assert "[secret:tests/auth.test.ts:assigned-secret]" in first.out
     assert "[secret:deploy/.env.dev:assigned-secret]" in first.out
 
+    head = js_repo.head()
     js_repo.write(
         ".gauntlet/approvals.json",
         json.dumps(
             {
                 "feat/cart": {
                     "items": [
-                        "secret:tests/auth.test.ts:assigned-secret",
-                        "secret:deploy/.env.dev:assigned-secret",
+                        {"id": "secret:tests/auth.test.ts:assigned-secret", "commit": head},
+                        {"id": "secret:deploy/.env.dev:assigned-secret", "commit": head},
                     ]
                 }
             }

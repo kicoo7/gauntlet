@@ -1,0 +1,220 @@
+"""The caps on the Coder's work in one part of a story: returns to the Coder per step and in
+all, working minutes and tokens. The counts live in `state`, the limits come from
+`.gauntlet.json`, and each `approve extend-caps` of the part adds one more of every limit."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import NamedTuple
+
+from gauntlet import approvals, git_ops, state
+from gauntlet import plan as plan_file
+from gauntlet.approvals import Approvals, Given
+from gauntlet.config import Config
+from gauntlet.errors import EXIT_ASK_USER, EXIT_OK, UsageError
+from gauntlet.plan import Plan
+from gauntlet.state import Clock
+
+AGAIN = "gauntlet-next gate"
+EXTEND = "gauntlet-next approve extend-caps"
+
+
+class Outcome(NamedTuple):
+    code: int
+    next_step: str
+
+
+@dataclass(frozen=True)
+class Limits:
+    """The caps of one part: each base limit of `.gauntlet.json` times one more than the number
+    of `extensions` the user gave for the part."""
+
+    step_returns: int
+    total_returns: int
+    minutes: int
+    tokens: int
+    extensions: tuple[Given, ...] = ()
+
+    def named(self, key: str, value: int) -> str:
+        """The limit with the setting it comes from, such as `3 (maxStepReturns, extended
+        once)`."""
+        more = len(self.extensions)
+        times = {0: "", 1: ", extended once"}.get(more, f", extended {more} times")
+        return f"{value} ({key}{times})"
+
+
+def limits(settings: Config, approved: Approvals, part: int) -> Limits:
+    extensions = approved.extensions(part)
+    times = 1 + len(extensions)
+    return Limits(
+        settings.max_step_returns * times,
+        settings.max_total_returns * times,
+        settings.coder_timebox_min * times,
+        settings.coder_token_cap * times,
+        extensions,
+    )
+
+
+def part_of(root: Path, branch: str, part: int | None) -> int:
+    """The part a command counts for: `part` when given, else the first part of the plan of
+    the branch, as the gate takes it. A story without a plan or without part headers is part
+    1."""
+    plan = plan_file.read(root, branch)
+    if isinstance(plan, Plan):
+        return plan_file.select_part(plan, part)
+    return part or 1
+
+
+def story(root: Path, part: int | None) -> tuple[str, int]:
+    """(the branch HEAD is on, the part a command counts for)."""
+    branch = git_ops.current_branch(root)
+    if branch is None:
+        raise UsageError(
+            "HEAD is on no branch, and returns and the Coder clock are kept per branch",
+            "switch to the story branch, then run the same command again",
+        )
+    return branch, part_of(root, branch, part)
+
+
+def over(clock: Clock, limit: Limits, at: float) -> list[str]:
+    """What the Coder's clock spent beyond its caps at the time `at`."""
+    minutes = clock.working_seconds(at) / 60
+    found: list[str] = []
+    if minutes > limit.minutes:
+        found.append(
+            f"the Coder worked {minutes:.1f} minutes, more than "
+            f"{limit.named('coderTimeboxMin', limit.minutes)}"
+        )
+    if clock.tokens > limit.tokens:
+        found.append(
+            f"the Coder used {clock.tokens} tokens, more than "
+            f"{limit.named('coderTokenCap', limit.tokens)}"
+        )
+    return found
+
+
+def stop_step(part: int) -> str:
+    return (
+        "stop and ask the user: show each open finding, and offer to go on after the user runs "
+        f"{EXTEND}, to ship as it is, or to restart part {part} with a fresh Coder"
+    )
+
+
+def show_extensions(extensions: Sequence[Given]) -> None:
+    if extensions:
+        lines = [f"  {given.id} (given at {given.commit[:12]})" for given in extensions]
+        print("\n".join(["Approvals used:", *lines]), flush=True)
+
+
+def _stopped(reasons: Sequence[str], part: int) -> Outcome:
+    print(f"STOP: {'; '.join(reasons)}", flush=True)
+    return Outcome(EXIT_ASK_USER, stop_step(part))
+
+
+def attempt(root: Path, settings: Config, step: str, part: int | None) -> Outcome:
+    """Record one return to the Coder from `step`. Stop when the step or the part reached its
+    cap of returns; the return is recorded all the same."""
+    branch, number = story(root, part)
+    limit = limits(settings, approvals.load(root, branch), number)
+    counts = state.record_attempt(root, branch, number, step)
+    print(
+        f"return {counts.of(step)} of {limit.step_returns} from {step} on part {number} of "
+        f"'{branch}', {counts.total} of {limit.total_returns} returns in all",
+        flush=True,
+    )
+    show_extensions(limit.extensions)
+    caps = (
+        (counts.of(step), limit.step_returns, step, "maxStepReturns"),
+        (counts.total, limit.total_returns, f"part {number}", "maxTotalReturns"),
+    )
+    reasons = [
+        f"{who} reached {limit.named(key, cap)} returns"
+        for count, cap, who, key in caps
+        if count >= cap
+    ]
+    if reasons:
+        return _stopped(reasons, number)
+    return Outcome(EXIT_OK, f"return to the Coder with what {step} found, then run {AGAIN} again")
+
+
+def _clock_line(clock: Clock, limit: Limits, branch: str, part: int) -> str:
+    minutes = clock.working_seconds(state.now()) / 60
+    running = "running" if clock.running else "paused"
+    unknown = (
+        " (no pause passed --tokens yet, so the token cap is not enforced)"
+        if not clock.token_counts
+        else ""
+    )
+    return (
+        f"Coder clock of part {part} of '{branch}': {running}, {minutes:.1f} of {limit.minutes} "
+        f"minutes, {clock.tokens} of {limit.tokens} tokens{unknown}"
+    )
+
+
+_CLOCK_NEXT = {
+    "resume": (
+        "start the Coder's turn, then run gauntlet-next clock pause as soon as it ends (with "
+        "--tokens <n> when the host reports the Coder's tokens)"
+    ),
+    "pause": "continue with the next step of the story",
+    "status": "continue with the next step of the story",
+}
+
+
+def _act(root: Path, action: str, branch: str, part: int, tokens: int | None) -> Clock:
+    if action == "resume":
+        return state.resume_clock(root, branch, part)
+    if action == "pause":
+        return state.pause_clock(root, branch, part, tokens)
+    return state.clock(root, branch, part)
+
+
+def clock(
+    root: Path, settings: Config, action: str, part: int | None, tokens: int | None
+) -> Outcome:
+    """Resume, pause or show the Coder's clock of the part. Stop when its working time or its
+    tokens are beyond their caps; a resume beyond them leaves the clock paused."""
+    branch, number = story(root, part)
+    limit = limits(settings, approvals.load(root, branch), number)
+    before = state.clock(root, branch, number)
+    reasons = over(before, limit, state.now()) if action == "resume" else []
+    found = before if reasons else _act(root, action, branch, number, tokens)
+    print(_clock_line(found, limit, branch, number), flush=True)
+    show_extensions(limit.extensions)
+    reasons = reasons or over(found, limit, state.now())
+    if reasons:
+        return _stopped(reasons, number)
+    return Outcome(EXIT_OK, _CLOCK_NEXT[action])
+
+
+@dataclass(frozen=True)
+class GateCaps:
+    """What the caps add to a gate run: why a failing gate must stop and ask the user, the
+    note that the token cap is not enforced (once per branch) and the extensions in force."""
+
+    over: tuple[str, ...] = ()
+    notice: str | None = None
+    extensions: tuple[Given, ...] = ()
+
+
+NOTICE = (
+    "the Coder token cap is not enforced on this story: no gauntlet-next clock pause passed "
+    "--tokens"
+)
+
+
+def _notice(root: Path, branch: str) -> str | None:
+    clocks = state.clocks(root, branch)
+    if not clocks or any(found.token_counts for found in clocks.values()):
+        return None
+    return NOTICE if state.claim_token_notice(root, branch) else None
+
+
+def for_gate(root: Path, settings: Config, branch: str | None, part: int | None) -> GateCaps:
+    """The caps of the part a gate run checks."""
+    if branch is None:
+        return GateCaps()
+    number = part_of(root, branch, part)
+    limit = limits(settings, approvals.load(root, branch), number)
+    reasons = over(state.clock(root, branch, number), limit, state.now())
+    return GateCaps(tuple(reasons), _notice(root, branch), limit.extensions)

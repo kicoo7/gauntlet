@@ -518,8 +518,11 @@ def _prove(story: Story, found: Sequence[Scenario], line: str) -> Result:
             f"{error.file} does not load now: {error.message[:_MESSAGE_LIMIT]}{hint}"
             for error in head.load_errors
         ]
+        approval = "" if lock_sha is None else " [unlock-test:{}]"
         reasons += [
-            reason for scenario in group_scenarios if (reason := _unproven(scenario, head, base))
+            reason + approval.format(scenario.id)
+            for scenario in group_scenarios
+            if (reason := _unproven(scenario, head, base))
         ]
         unloaded += _unloaded_entries(group_scenarios, head, base)
     if reasons:

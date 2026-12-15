@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import Repo, RunCli
-from tests.stories import approve, checks, only, publish, story
+from tests.stories import approve, checks, only, publish, story, used, used_json
 from tests.tools import SAMPLES, lines, settings
 
 NOT_CHECKED = "advisories not checked, no commands.audit configured"
@@ -70,12 +70,15 @@ def test_a_new_dependency_fails_until_the_user_approves_it(js_repo: Repo, run_cl
         "approve it, then run gauntlet-next gate again"
     ]
     assert half.code == 1
-    assert half.out == f"FAIL deps-audit: {types}\nApprovals used:\n  new-dep:left-pad\n"
+    assert half.out.splitlines() == [
+        f"FAIL deps-audit: {types}",
+        *used(js_repo, "new-dep:left-pad"),
+    ]
     assert passed.code == 0
-    assert passed.out == (
-        f"PASS deps-audit: no unapproved new dependency, 2 approved, {NOT_CHECKED}\n"
-        "Approvals used:\n  new-dep:@types/left-pad\n  new-dep:left-pad\n"
-    )
+    assert passed.out.splitlines() == [
+        f"PASS deps-audit: no unapproved new dependency, 2 approved, {NOT_CHECKED}",
+        *used(js_repo, "new-dep:@types/left-pad", "new-dep:left-pad"),
+    ]
 
 
 def test_json_lists_the_approvals_that_were_used(js_repo: Repo, run_cli: RunCli) -> None:
@@ -84,7 +87,7 @@ def test_json_lists_the_approvals_that_were_used(js_repo: Repo, run_cli: RunCli)
 
     result = only(run_cli, js_repo, "deps-audit", "--json")
 
-    assert json.loads(result.out)["approvalsUsed"] == ["new-dep:left-pad"]
+    assert json.loads(result.out)["approvalsUsed"] == used_json(js_repo, "new-dep:left-pad")
     assert checks(result)["deps-audit"] == {
         "name": "deps-audit",
         "status": "pass",
@@ -230,11 +233,11 @@ def test_a_high_advisory_on_an_added_package_fails_whatever_the_exit_code(
     result = only(run_cli, js_repo, "deps-audit")
 
     assert result.code == 1
-    assert result.out == (
+    assert result.out.splitlines() == [
         "FAIL deps-audit: advisory on lodash: high: Prototype Pollution in lodash "
-        "[advisory:GHSA-p6mc-m468-83gw]\n"
-        "Approvals used:\n  new-dep:lodash\n"
-    )
+        "[advisory:GHSA-p6mc-m468-83gw]",
+        *used(js_repo, "new-dep:lodash"),
+    ]
 
 
 def test_an_advisory_is_named_beside_an_unapproved_new_dependency(
@@ -371,8 +374,7 @@ def test_output_that_is_no_audit_report_fails_and_shows_its_last_40_lines(
         f"audit, pnpm audit or pip-audit (exit code 1): {line}",
         *[str(number) for number in range(7, 46)],
         "npm error code ENOLOCK",
-        "Approvals used:",
-        "  new-dep:react",
+        *used(js_repo, "new-dep:react"),
     ]
 
 

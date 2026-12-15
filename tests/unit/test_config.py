@@ -491,3 +491,40 @@ def test_an_unknown_slow_check_setting_is_refused(repo: Repo, text: str, message
         config.load(repo.root)
 
     assert str(raised.value) == f".gauntlet.json: {message}"
+
+
+def test_the_coder_caps_have_defaults(repo: Repo) -> None:
+    found = config.load(repo.root)
+
+    caps = (found.max_step_returns, found.max_total_returns, found.coder_timebox_min)
+    assert (*caps, found.coder_token_cap) == (3, 6, 60, 1_000_000)
+
+
+def test_the_file_sets_the_coder_caps(repo: Repo) -> None:
+    repo.write(
+        ".gauntlet.json",
+        '{"maxStepReturns": 2, "maxTotalReturns": 4, "coderTimeboxMin": 30, '
+        '"coderTokenCap": 500000}',
+    )
+
+    found = config.load(repo.root)
+
+    caps = (found.max_step_returns, found.max_total_returns, found.coder_timebox_min)
+    assert (*caps, found.coder_token_cap) == (2, 4, 30, 500_000)
+    assert found.extra == {}
+
+
+@pytest.mark.parametrize("key", ["maxStepReturns", "maxTotalReturns", "coderTimeboxMin"])
+@pytest.mark.parametrize("value", ["0", '"3"', "2.5", "true", "null"])
+def test_a_wrong_coder_cap_fails_and_names_its_key(repo: Repo, key: str, value: str) -> None:
+    repo.write(".gauntlet.json", f'{{"{key}": {value}}}')
+
+    with pytest.raises(UsageError, match=f"'{key}' must be a whole number of 1 or more"):
+        config.load(repo.root)
+
+
+def test_a_token_cap_below_one_fails(repo: Repo) -> None:
+    repo.write(".gauntlet.json", '{"coderTokenCap": -5}')
+
+    with pytest.raises(UsageError, match="'coderTokenCap' must be a whole number of 1 or more"):
+        config.load(repo.root)

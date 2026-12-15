@@ -255,7 +255,7 @@ def _lock_branch_commits(root: Path) -> dict[str, str]:
 
 def _renamed_approval(story: Story, plan: Absent) -> str | None:
     root, base = story.scope.context.root, story.scope.context.base
-    records = approvals.plan_records(root)
+    records = approvals.plan_records(root, base)
     lock_commits = _lock_branch_commits(root)
     if plan.branch is not None:
         sha = (records[plan.branch][1] if plan.branch in records else None) or lock_commits.get(
@@ -286,7 +286,7 @@ def _matches_other_approval(
 def _reheaded_approval(story: Story, plan: Plan) -> str | None:
     root, base = story.scope.context.root, story.scope.context.base
     lock_commits = _lock_branch_commits(root)
-    for other, (digest, sha) in sorted(approvals.plan_records(root).items()):
+    for other, (digest, sha) in sorted(approvals.plan_records(root, base).items()):
         if other != story.branch and _matches_other_approval(
             root, base, other, digest, sha or lock_commits.get(other), plan.content_hash
         ):

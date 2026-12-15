@@ -17,13 +17,16 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next tree remove <name>` | Deletes that tree and its git worktree record. Dependency links are unlinked first, so the folders they lead to are never touched. |
 | `gauntlet-next gate [--base <ref>] [--only <check>] [--part <n>] [--fast] [--json] [--no-baseline-cache]` | Runs the checks described under [The gate](#the-gate) on a story branch and prints one line per check. |
 | `gauntlet-next lock tests [--base <ref>]` | Records the scenario tests as they are now, before any product code is written. See [Locked scenario tests](#locked-scenario-tests). |
+| `gauntlet-next approve <id>`, `approve plan`, `approve extend-caps [--part <n>]` | Records an approval of the user for the branch, with the commit HEAD is on. See [Approvals](#approvals). |
+| `gauntlet-next attempt <step> [--part <n>]` | Records a return to the Coder from `gate`, `review`, `qa` or `ci`, and stops the story at its cap. See [Caps on the Coder](#caps-on-the-coder). |
+| `gauntlet-next clock resume\|pause [--tokens <n>]\|status [--part <n>]` | Counts the Coder's working time and tokens, and stops the story at their caps. See [Caps on the Coder](#caps-on-the-coder). |
 | `gauntlet-next exclude-local` | Adds Gauntlet's local `.gauntlet/` paths to the clone's `.git/info/exclude` so git keeps them untracked. |
 | `gauntlet-next rule verify <id>` | Checks a custom lint rule: its reason, its replacement and its test cases. See [Custom rules](#custom-rules). |
 | `gauntlet-next rule retire <id>` | Deletes a custom lint rule and its test file. |
 | `gauntlet-next hook-api` | Prints the hook API version. |
 | `gauntlet-next version` | Prints the version. |
 
-The other commands (`sabotage`, `approve`, `attempt`, `clock`, `init-scan`, `check-freshness`, `checks`, `guard`, `stats`, `models`) are routed and answer "not built yet".
+The other commands (`sabotage`, `init-scan`, `check-freshness`, `checks`, `guard`, `stats`, `models`) are routed and answer "not built yet".
 
 Every command ends with one line on stderr that starts with `next: ` and tells the agent what to do next. Exit codes: `0` success, `1` a check failed, `2` wrong usage or environment, `3` stop and ask the user, `129`/`130`/`143` interrupted by `SIGHUP`/`SIGINT`/`SIGTERM` (after cleaning up throwaway trees and child process groups).
 
@@ -52,10 +55,14 @@ Gauntlet reads `.gauntlet.json` from the root of the repository it runs in. Ever
 | `mutation` | `{"workers": 4, "timeoutSec": 1800}` | How many throwaway trees the mutation check runs side by side, and how many seconds it may take in all. See [The mutation check](#the-mutation-check) |
 | `repeatCount` | `3` | How many times the unit-repeat check runs the tests, at least 2. See [The unit-repeat check](#the-unit-repeat-check) |
 | `bench` | none | The benchmark command and the budget of each metric it prints. See [The bench check](#the-bench-check) |
+| `maxStepReturns` | `3` | Returns to the Coder from one step of a part at which the story stops. See [Caps on the Coder](#caps-on-the-coder) |
+| `maxTotalReturns` | `6` | Returns to the Coder in one part at which the story stops |
+| `coderTimeboxMin` | `60` | Working minutes of the Coder in one part beyond which the story stops |
+| `coderTokenCap` | `1000000` | Tokens of the Coder in one part beyond which the story stops |
 
 Keys Gauntlet does not know are kept. A value of the wrong type stops the command with a message that names the key. A key named `model` or `models` is refused: a repository never pins a model.
 
-Local state such as statistics, the cached [baseline](#the-baseline) and the [locks of the scenario tests](#locked-scenario-tests) lives in `<git-common-dir>/gauntlet/`, so every worktree of a clone shares it and nothing is written into the checkout. The local files Gauntlet reads under `.gauntlet/` in a checkout, such as `.gauntlet/plan.md`, are listed in `<git-common-dir>/info/exclude`, never in `.gitignore`, so `git status` does not show them.
+Local state such as statistics, the cached [baseline](#the-baseline), the [locks of the scenario tests](#locked-scenario-tests) and the [returns and clock of the Coder](#caps-on-the-coder) lives in `<git-common-dir>/gauntlet/`, so every worktree of a clone shares it and nothing is written into the checkout. The local files Gauntlet reads under `.gauntlet/` in a checkout, such as `.gauntlet/plan.md`, are listed in `<git-common-dir>/info/exclude`, never in `.gitignore`, so `git status` does not show them.
 
 Throwaway trees live outside the repository, in `<cache>/gauntlet/trees/<repo-key>/<name>`. `<cache>` is `$XDG_CACHE_HOME` when it is set to an absolute path, else `~/.cache`, and `<repo-key>` is the first 12 characters of the SHA-256 of the clone's git directory path. They are not kept inside `.git`, because test runners such as Jest skip every file below a `.git` folder. A tool that looks in the folders above its working folder (for a configuration file, or for a `node_modules` that `depDirs` does not name) does not find the repository's own from inside a tree.
 
@@ -80,6 +87,9 @@ A tree holds the files of its commit, so a file that git ignores is missing ther
 | `plan-drift` | Every changed file is listed by a task of the plan, or is a new test file |
 | `part-size` | The changed lines outside test, test-support and lock files are no more than `maxDiffLines` |
 | `scenario-tests-locked` | Every scenario test is as it was written before the product code |
+| `branch-name` | The branch has a prefix the repository's branch names use, when most of them have one |
+| `commit-format` | The commit subjects of the branch follow Conventional Commits, when the repository does |
+| `pr-template` | The pull request body in `.gauntlet/pr.md` has every heading of the repository's pull request template |
 | `lint` | `commands.lint` exits with 0 |
 | `rules` | No changed file has more hits of a lint rule than its content on the base commit has |
 | `types` | `commands.types` reports no type error that the base commit does not have |
@@ -93,17 +103,25 @@ A tree holds the files of its commit, so a file that git ignores is missing ther
 | `unit-repeat` | The changed tests give the same outcome on every one of `repeatCount` runs |
 | `bench` | Every metric the benchmark command prints is within its budget |
 
-The first line on stdout is about the baseline: `baseline <sha>: measured in <seconds>s` or `baseline <sha>: cached`, with the first 12 characters of the base commit. The second line names the risk tier. Then each check prints one line: `PASS <name>: <detail>`, `FAIL <name>: <detail>` or `SKIP <name>: <reason>`. A failed command is followed by the last 40 lines of what it printed. A check without a configured command is skipped. Later checks still run after a failure, except `scenarios`, which is skipped when any check from `secrets` to `crap` failed, and the three [slow checks](#the-slow-checks) at the end, which are skipped when any check before them failed, with `--fast` and on a change of tier 0. The seven checks from `secrets` to `assertions-kept` are described under [Anti-cheat checks](#anti-cheat-checks), the four from `plan` to `part-size` under [The plan checks](#the-plan-checks), `scenario-tests-locked` under [Locked scenario tests](#locked-scenario-tests) and the six from `types` to `crap` under [The quality checks](#the-quality-checks). When a check let an approved exception through, the lines end with a section `Approvals used:` that lists each approval id on a line of its own.
+The first line on stdout is about the baseline: `baseline <sha>: measured in <seconds>s` or `baseline <sha>: cached`, with the first 12 characters of the base commit. The second line names the risk tier. Then each check prints one line: `PASS <name>: <detail>`, `FAIL <name>: <detail>` or `SKIP <name>: <reason>`. A failed command is followed by the last 40 lines of what it printed. A check without a configured command is skipped. Later checks still run after a failure, except `scenarios`, which is skipped when any check from `secrets` to `crap` failed, and the three [slow checks](#the-slow-checks) at the end, which are skipped when any check before them failed, with `--fast` and on a change of tier 0. A failure of `branch-name`, `commit-format` or `pr-template` skips no check. The seven checks from `secrets` to `assertions-kept` are described under [Anti-cheat checks](#anti-cheat-checks), the four from `plan` to `part-size` under [The plan checks](#the-plan-checks), `scenario-tests-locked` under [Locked scenario tests](#locked-scenario-tests), the three from `branch-name` to `pr-template` under [Git and pull request conventions](#git-and-pull-request-conventions) and the six from `types` to `crap` under [The quality checks](#the-quality-checks). When a check let an approved exception through, the lines end with a section `Approvals used:` that lists each approval id with the commit it was given at, see [Approvals](#approvals). The extensions of the [caps](#caps-on-the-coder) in force for the part are listed there too.
+
+```
+Approvals used:
+  protected-path:package.json (given at 3f2a9c81d4e7)
+  extend-caps:1 (given at 9b1e04c27a3d)
+```
+
+Two more lines can appear, both described under [Caps on the Coder](#caps-on-the-coder): `note: the Coder token cap is not enforced on this story: ...` after the line about the risk tier, once per branch, and `STOP: ...` at the end when the Coder spent more than its caps.
 
 `--only <check>` runs one check. It loads the baseline and prints the line about it only for the checks that read it: `test-count`, `assertions-kept`, `deps`, and `types` when `commands.types` is configured. It never prints the line about the risk tier. `test`, `coverage` and `crap` each run the test command themselves when they run alone. A slow check run alone runs whatever the tier, unless `--fast` is given too. One check runs only this way: [`review-quotes`](#the-review-quotes-check). `--part <n>` names the part of the plan to check, see [The plan checks](#the-plan-checks). `--fast` leaves out the slow checks: `mutation`, `unit-repeat` and `bench`. `--no-baseline-cache` measures the base commit again instead of reading its cached baseline. `--json` prints one JSON object instead of the lines:
 
 ```json
-{"ok": false, "base": "<sha>", "baseline": {"sha": "<sha>", "cached": true}, "tier": {"level": 1, "files": []}, "checks": [{"name": "lint", "status": "fail", "detail": "...", "output": "..."}], "approvalsUsed": [], "envScrubbed": 3}
+{"ok": false, "base": "<sha>", "baseline": {"sha": "<sha>", "cached": true}, "tier": {"level": 1, "files": []}, "checks": [{"name": "lint", "status": "fail", "detail": "...", "output": "..."}], "approvalsUsed": [{"id": "part-size", "commit": "<sha>"}], "envScrubbed": 3}
 ```
 
-`status` is `pass`, `fail` or `skip`, and `output` is there only for a check that has output to show. `baseline` is there only when a baseline was loaded, and `tier` only for a run of all checks. `approvalsUsed` lists the approval ids that let an exception through. `envScrubbed` is the number of environment variables the gate kept from the commands it ran, see [The environment of the commands](#the-environment-of-the-commands). Six checks add keys of their own to their entry: `test` adds `flaky`, `coverage` adds `uncovered` and `notInReport`, `crap` adds `functions` and `alreadyOver`, `mutation` adds `total`, `killed`, `timedOut`, `untested`, `unconfirmed` and `mutants`, `unit-repeat` adds `differ` and `files`, and `bench` adds `metrics`. Each is described with its check.
+`status` is `pass`, `fail` or `skip`, and `output` is there only for a check that has output to show. `baseline` is there only when a baseline was loaded, and `tier` only for a run of all checks. `approvalsUsed` lists the approvals that let an exception through and the extensions of the caps in force, each with the commit it was given at. `notes` holds the note that the token cap is not enforced and `stop` why the run stops, each only when there is one. `envScrubbed` is the number of environment variables the gate kept from the commands it ran, see [The environment of the commands](#the-environment-of-the-commands). Six checks add keys of their own to their entry: `test` adds `flaky`, `coverage` adds `uncovered` and `notInReport`, `crap` adds `functions` and `alreadyOver`, `mutation` adds `total`, `killed`, `timedOut`, `untested`, `unconfirmed` and `mutants`, `unit-repeat` adds `differ` and `files`, and `bench` adds `metrics`. Each is described with its check.
 
-Exit codes: `0` no check failed, `1` at least one check failed, `2` wrong usage or environment.
+Exit codes: `0` no check failed, `1` at least one check failed, `2` wrong usage or environment, `3` the Coder spent more than its [caps](#caps-on-the-coder), whether or not a check failed: stop and ask the user.
 
 ### The baseline
 
@@ -176,13 +194,60 @@ A failure that the user may approve ends with its approval id in square brackets
 FAIL checks-unchanged: files that decide how the checks run changed: package.json: check settings, scripts changed [protected-path:package.json]
 ```
 
-The approvals are read from `.gauntlet/approvals.json`, a local file that is never committed. It holds one record for each branch:
+The user approves such an id with `gauntlet-next approve <id>`, see [Approvals](#approvals). An approved id lets its finding through, the check passes when no other finding is left, and the gate lists the id under `Approvals used:`.
 
-```json
-{"feat/cart": {"planHash": "<sha256>", "localFiles": {".env": "<sha256>"}, "items": ["protected-path:package.json"]}}
+### Approvals
+
+Some findings are exceptions the user may allow: a protected file the story must change, a new dependency, a mutant no test can tell from the code. A failure the user may approve ends with its approval id in square brackets, and only the user decides. The agent stops, shows the finding and, when the user agrees, runs:
+
+```sh
+gauntlet-next approve protected-path:package.json
+gauntlet-next approve "mutant:src/discount.ts:24:total >= 100#1:>=->>"
+gauntlet-next approve unlock-test S1
+gauntlet-next approve plan
+gauntlet-next approve extend-caps [--part <n>]
 ```
 
-`planHash` is the hash of the plan as the user approved it, which the [`plan-unchanged`](#the-plan-checks) check compares. `localFiles` is what the plan approval recorded for `protected-files`, and `items` are the approval ids of the branch. An id in `items` lets its finding through, the check passes when no other finding is left, and the gate lists the id under `Approvals used:`. The gate reads this file and never writes it. A file that cannot be read as such a record stops the gate with exit code 2.
+`approve <id>` takes exactly an id a check prints, quoted as one word when it holds spaces, and refuses any other text with exit code 2. `approve plan` records the plan the user confirmed, see below, and `approve extend-caps` extends the [caps](#caps-on-the-coder) of a part. Approvals belong to the branch HEAD is on and are refused on the default branch and on a detached HEAD.
+
+The approvals are kept in `.gauntlet/approvals.json`, a local file that is never committed, with one record for each branch:
+
+```json
+{"feat/cart": {"planHash": "<sha256>", "localFiles": {".env": "<sha256>"}, "commit": "<sha>",
+               "items": [{"id": "protected-path:package.json", "commit": "<sha>"},
+                         {"id": "extend-caps:1", "commit": "<sha>"}]}}
+```
+
+Every approval records the commit HEAD was on when it was given: `commit` for the plan, and one for each item. Approving an id again moves it to the new commit. `approve plan` writes `planHash`, the hash of the scenarios and tasks the [`plan-unchanged`](#the-plan-checks) check compares, `localFiles`, the SHA-256 of each untracked file that matches `protectedLocalGlobs` for the `protected-files` check, and `commit`. It refuses a plan that is missing or that the `plan` check would fail, and keeps the items of the branch. Each `extend-caps` is an item of its own, `extend-caps:<part>`.
+
+The agent can write this file as well as the user. Nothing in it is a secret or a signature the agent could not recompute, so what makes an approval visible is the output: the gate names every approval it used with the commit it was given at, and the failure names the exact id. Nothing keeps the agent from writing the file yet: the `guard` command, which will, is not built. A file that cannot be read as such a record stops the command with exit code 2.
+
+### Caps on the Coder
+
+An agent that cannot make a check pass can keep trying for ever. Two commands count what the Coder, the subagent that writes the code, spends on one part of the story, and stop the story when it spends more than its caps, so the user decides what happens next: go on, ship what there is, or restart the part with a fresh Coder.
+
+```sh
+gauntlet-next attempt gate          # the gate failed: the Coder gets the work back
+gauntlet-next clock resume          # a turn of the Coder starts
+gauntlet-next clock pause --tokens 41250   # it ended, and used 41250 tokens
+gauntlet-next clock status
+```
+
+| Cap | Default | The story stops when |
+|---|---|---|
+| `maxStepReturns` | `3` | One step returned the work to the Coder this many times |
+| `maxTotalReturns` | `6` | All steps together returned the work this many times |
+| `coderTimeboxMin` | `60` | The Coder worked more minutes than this |
+| `coderTokenCap` | `1000000` | The Coder used more tokens than this |
+
+- **Returns.** The agent runs `attempt <step>` each time it hands work back to the Coder because `gate`, `review`, `qa` or `ci` found something. Each call adds one return and prints the counts; the call that reaches a cap exits with code 3. Nothing resets the counts, not a passing gate and not a new commit.
+- **Working time.** Only the Coder's turns count, not planning, review, CI or the user's replies: the agent runs `clock resume` when a turn of the Coder starts and `clock pause` when it ends. `resume` on a running clock keeps its start, and `pause` on a paused clock only adds the tokens it is given. `clock` exits with code 3 when the working time or the tokens are beyond their caps, and a `resume` beyond them leaves the clock paused.
+- **Tokens.** `clock pause --tokens <n>` adds the tokens of the turn that ended, when the host reports them. The token cap holds only once a count was passed: until then `clock` says that the token cap is not enforced, and the gate says so once per branch, on the line `note: the Coder token cap is not enforced on this story: ...`.
+- **The gate.** When the Coder's time or tokens of the part the gate checks are beyond their caps, the gate still runs every check, then ends with a line `STOP: ...` and exits with code 3, also when every check passed. The returns stop the story at `attempt`, so the gate does not count them.
+- **Parts.** The counts are kept for each branch and part: `--part <n>` names the part, and without it the command counts for the first part of the plan, as the gate checks it. A story without a plan or whose plan has no parts is part 1.
+- **Extending.** Only the user extends the caps, with `gauntlet-next approve extend-caps [--part <n>]`. Each extension adds one more of every cap to that part: after one, 6 returns per step, 12 in all, 120 minutes and 2000000 tokens with the defaults. The commands print the extended cap with how often it was extended, such as `6 (maxStepReturns, extended once)`, and list every extension under `Approvals used:` with the commit it was given at. After an extension the agent goes on where it stopped and does not record the stopped return again.
+
+The counts live in `caps.json` in `<git-common-dir>/gauntlet/`, shared by every worktree of the clone. A file that cannot be read stops the command with exit code 2 and the advice to ask the user, because deleting it resets the counts of every branch.
 
 ### Risk tiers
 
@@ -244,7 +309,7 @@ Scenario: S1 — a discount code lowers the total
 
 What the gate reads of it:
 
-- The branch is the first `**Branch:**` followed by a name in backticks. A plan that names another branch than the one HEAD is on counts as absent when that branch has no approval or lock record; when a lock record (or an approval carrying a `commit` SHA) exists for a branch that HEAD continues, `plan-unchanged` and `scenario-tests-locked` fail even if the plan is deleted or re-headed and edited (an approval without `commit` is checked by hash only until the approvals command writes `commit`). A plan that names no branch counts for every branch.
+- The branch is the first `**Branch:**` followed by a name in backticks. A plan that names another branch than the one HEAD is on counts as absent when that branch has no approval or lock record; when a lock record (or an approval carrying a `commit` SHA) exists for a branch that HEAD continues, `plan-unchanged` and `scenario-tests-locked` fail even if the plan is deleted or re-headed and edited (`approve plan` writes `commit`, the commit HEAD was on; a plan approved on the base commit, where a branch starts, names no commit of its story, so for it the lock record or the branch's own ref stands in, as for an approval without `commit`). A plan that names no branch counts for every branch.
 - The three sections start at second-level headings whose text, after a number, starts with `Problem`, with `Scenarios` or `Gherkin`, and with `Tasks`.
 - A part starts at a heading of the third level or deeper that reads `Part <n>`, and the square brackets at its end hold the ids of its scenarios. A plan without such a heading is one part.
 - A task is a `<summary>` with `<strong>TASK-<n></strong>`, the ids of the scenarios it serves in square brackets, and a title. Up to its `</details>`, a line with `**Change:**` or `**Modify / Create Files:**` lists the files it changes and a line with `**Read:**` or `**Read Directories / Reference Files:**` the files it reads, each path in backticks. A path that ends with `/` stands for every file below that folder, and one with `*` is a pattern like those of `testGlobs`.
@@ -262,7 +327,7 @@ What the gate reads of it:
 What the checks read:
 
 - `plan` checks every part, whatever part the run names. The first task of a part writes the scenario tests, so every file it lists must match `testGlobs`. A plan whose tasks change nothing but files that match `lowRiskGlobs` has no test to write and is let off that rule.
-- `plan-unchanged` compares a hash with `planHash` in the approvals file. The hash covers the Scenarios section, the Tasks section and every gherkin block, with each run of whitespace as one space, so the Problem text and the layout may change and nothing else. The check is skipped with `plan not approved yet` until the record of the branch holds a `planHash`. Nothing writes one yet, because the `approve` command is not built.
+- `plan-unchanged` compares a hash with `planHash` in the approvals file. The hash covers the Scenarios section, the Tasks section and every gherkin block, with each run of whitespace as one space, so the Problem text and the layout may change and nothing else. The check is skipped with `plan not approved yet` until the record of the branch holds a `planHash`, which `gauntlet-next approve plan` writes.
 - `plan-drift` looks at the tasks of one part, and at every task of a plan with one part. A test file that is new on the branch is always allowed, so tests can be added freely. A deleted file and the old name of a renamed file count as changed. It is skipped on a branch that changes no file.
 - `part-size` counts the whole change of the branch against its base commit, uncommitted and untracked work included. A renamed file counts with the lines that differ, a deleted file with every line it had, a binary file with none.
 
@@ -307,7 +372,22 @@ FAIL scenario-tests-locked: scenario test S1 "S1 — applies discount" in tests/
 FAIL scenario-tests-locked: scenario test S1 "S1 — applies discount" in tests/discount.test.ts was first committed together with product code (src/discount.ts in 3f2a9c81d4e7): commit the tests alone, or run gauntlet-next lock tests before any product edit
 ```
 
-A locked test that is wrong, for example one that imports a module the plan never creates, is corrected with the approval of the user: the id `unlock-test:<scenario>` among the `items` of the branch moves that scenario's lock point to `HEAD` and is listed under `Approvals used:`. A first commit that mixes tests with product code cannot be approved: split it. (Recording `commit` on every approval and pinning `unlock-test:<scenario>@<sha>` are part of the approvals command work.)
+A locked test that is wrong, for example one that imports a module the plan never creates, is corrected with the approval of the user. The `scenarios` check names the id `unlock-test:<scenario>` beside a locked scenario it cannot prove, and `scenario-tests-locked` beside a lock point it cannot use. The approval allows one correction:
+
+1. `gauntlet-next approve unlock-test:S1`, or `approve unlock-test S1`, records the commit HEAD is on. Call it A.
+2. The scenario is locked again at the first commit after A that changes a test or test-support file: the correction. Until there is such a commit it is locked at A itself, so a correction committed before the approval counts as well.
+3. The proof runs the test as that commit holds it. An edit after that commit is not part of the proof, as after any lock, so a second correction needs a second approval, given after the first correction.
+4. An approval given at a commit that is not between the base commit and HEAD, for example before the history was rewritten, does not count, and the line of `scenario-tests-locked` says so.
+
+The line of `scenario-tests-locked` names the new lock point, and the gate lists the approval with A:
+
+```
+PASS scenario-tests-locked: 1 scenario test as locked, 1 approved; S1 locked again at 7c41d09e2b5a by unlock-test:S1
+Approvals used:
+  unlock-test:S1 (given at 3f2a9c81d4e7)
+```
+
+A first commit that mixes tests with product code cannot be approved: split it.
 
 What the check leaves alone:
 
@@ -317,6 +397,30 @@ What the check leaves alone:
 - a test without a scenario id in its name. A test that is added later and carries one is a scenario test and needs a first commit of test/support files only.
 
 The check is skipped when no scenario test is committed or recorded yet.
+
+### Git and pull request conventions
+
+Three checks hold the branch to the conventions of the repository. Each reads the convention from the repository and enforces it only where the repository shows it clearly, because a check that fails on a convention the team does not follow costs the agent an attempt for nothing. A check that finds no clear convention is skipped and says why. None of them skips a later check when it fails.
+
+| Check | The convention, when | Fails when | Approval id |
+|---|---|---|---|
+| `branch-name` | At least 10 other branch names are known, from `origin` and from the merge commits of the base branch (`Merge pull request #12 from <owner>/<branch>`, `Merge branch '<branch>'`), and at least 80% of them have a `<prefix>/` | The branch has no prefix that one of those names has | `branch-name` |
+| `commit-format` | The checkout has a commitlint config that extends `@commitlint/config-conventional` or `config-angular` (`commitlint.config.*`, `.commitlintrc*` or the `commitlint` key of `package.json`), or at least 80% of the last 50 commits of the base branch follow Conventional Commits and at least 10 count | A commit of the branch has a subject that is not `<type>(<scope>): <subject>` or `<type>: <subject>`, with `!` allowed before the colon | none |
+| `pr-template` | The repository has a default pull request template: `pull_request_template.md` in `.github/`, in the root or in `docs/`, in any letter case | `.gauntlet/pr.md` lacks a heading of the template | none |
+
+What the checks read:
+
+- Merge commits are left out on both sides. So are subjects git or a tool writes itself: `Revert "..."`, `fixup! `, `squash! `, `amend! ` and `Initial commit`.
+- When at least 80% of the commits of the base branch end with a pull request number such as `(#42)`, the team squash-merges and the subjects of the branch are not kept, so `commit-format` is skipped. The title of the pull request is not checked: the gate does not know it.
+- The plan does not say where the body of the pull request is written before the pull request is opened. `pr-template` reads it from `.gauntlet/pr.md`, a local file that is never committed, and is skipped while that file does not exist. Write the body there, run `gauntlet-next gate --only pr-template`, and open the pull request with `gh pr create --body-file .gauntlet/pr.md`.
+- Headings are compared by their text, in any letter case and with any level, so `### How to test` in the template is met by `## How to test`. Headings inside code blocks and HTML comments do not count. With only several templates in `.github/PULL_REQUEST_TEMPLATE/` and no default one, the check cannot tell which one the pull request uses and is skipped.
+- A branch whose name breaks the convention is better renamed before the plan is approved, because approvals and locks belong to the branch name. Later, the user may approve the name as it is.
+
+```
+PASS branch-name: 'feat/cart' has a prefix the repository uses (chore/, feat/, fix/)
+FAIL commit-format: 1 commit subject of 3 not in the Conventional Commits form, which 46 of 50 commits on the base branch follow: expected '<type>(<scope>): <subject>' or '<type>: <subject>', such as 'feat(cart): add codes': 3f2a9c81d4e7 Fix the total
+SKIP pr-template: no .gauntlet/pr.md, the pull request body is checked there
+```
 
 ### The review-quotes check
 

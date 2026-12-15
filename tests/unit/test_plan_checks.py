@@ -5,7 +5,18 @@ import pytest
 from gauntlet import gate, plan_checks
 from gauntlet.plan import parse
 from tests.conftest import JS_FILES, Repo, Result, RunCli, check_lines
-from tests.stories import BRANCH, approve, checks, failed, only, publish, story, write_plan
+from tests.stories import (
+    BRANCH,
+    approve,
+    checks,
+    failed,
+    only,
+    publish,
+    story,
+    used,
+    used_json,
+    write_plan,
+)
 
 CART = JS_FILES["src/cart.ts"]
 TEST = "tests/discount.test.ts"
@@ -636,21 +647,17 @@ def test_plan_drift_passes_an_approved_file_and_the_gate_lists_the_approval(
     assert one.out.splitlines() == [
         "FAIL plan-drift: files changed that no task of part 1 lists: "
         "src/vat.ts [plan-drift:src/vat.ts]",
-        "Approvals used:",
-        "  plan-drift:src/tax.ts",
+        *used(js_repo, "plan-drift:src/tax.ts"),
     ]
     assert both.code == 0
     assert both.out.splitlines() == [
         "PASS plan-drift: 4 changed files, each one listed by a task of part 1 or a new test "
         "file, 2 approved",
-        "Approvals used:",
-        "  plan-drift:src/tax.ts",
-        "  plan-drift:src/vat.ts",
+        *used(js_repo, "plan-drift:src/tax.ts", "plan-drift:src/vat.ts"),
     ]
-    assert json.loads(whole.out)["approvalsUsed"] == [
-        "plan-drift:src/tax.ts",
-        "plan-drift:src/vat.ts",
-    ]
+    assert json.loads(whole.out)["approvalsUsed"] == used_json(
+        js_repo, "plan-drift:src/tax.ts", "plan-drift:src/vat.ts"
+    )
 
 
 def test_plan_drift_looks_at_the_tasks_of_the_first_part_unless_the_run_names_another(
@@ -854,8 +861,7 @@ def test_part_size_uses_the_configured_limit_and_passes_once_approved(
     assert approved.code == 0
     assert approved.out.splitlines() == [
         "PASS part-size: 4 changed lines in 1 non-test file, 3 allowed (maxDiffLines), 1 approved",
-        "Approvals used:",
-        "  part-size",
+        *used(js_repo, "part-size"),
     ]
 
 
