@@ -443,6 +443,7 @@ def test_a_ci_file_that_does_not_parse_gives_no_step_and_is_named_as_unread(
     assert [script["path"] for script in found["scripts"]["test"]] == ["package.json"]
     assert [entry["path"] for entry in found["unread"]] == [".github/workflows/ci.yml"]
     assert found["unread"][0]["reason"].startswith("it does not parse: ")
+    assert result.next_lines[0].endswith("; 1 file could not be read, 'unread' lists them")
 
 
 def test_a_credential_in_a_command_line_is_hidden(js_repo: Repo, run_cli: RunCli) -> None:
@@ -624,10 +625,14 @@ def test_a_uv_lock_in_another_folder_does_not_put_uv_in_front(
     ]
 
 
+@pytest.mark.parametrize(
+    ("scripted", "said"),
+    [(20, "1 script candidate was left out"), (22, "3 script candidates were left out")],
+)
 def test_a_kind_lists_its_first_20_candidates_and_counts_the_ones_left_out(
-    js_repo: Repo, run_cli: RunCli
+    js_repo: Repo, run_cli: RunCli, scripted: int, said: str
 ) -> None:
-    lines = {f"test:part{number:02}": f"vitest run part{number:02}" for number in range(20)}
+    lines = {f"test:part{number:02}": f"vitest run part{number:02}" for number in range(scripted)}
     files = {"package.json": package(lint="oxlint", **lines), ".github/workflows/ci.yml": WORKFLOW}
     for name, text in files.items():
         js_repo.write(name, text)
@@ -636,13 +641,10 @@ def test_a_kind_lists_its_first_20_candidates_and_counts_the_ones_left_out(
     result = run_cli("init-scan", "--json", cwd=js_repo.root)
 
     found = json.loads(result.out)["scripts"]
-    assert [script["name"] for script in found["test"]] == sorted(lines)
+    assert [script["name"] for script in found["test"]] == sorted(lines)[:20]
     assert [script["name"] for script in found["lint"]] == ["lint", "jobs.test.steps[3]: Lint"]
-    assert found["leftOut"] == {"test": 1}
-    assert (
-        "; 1 script candidates were left out, scripts.leftOut counts them by kind"
-        in (result.next_lines[0])
-    )
+    assert found["leftOut"] == {"test": scripted - 19}
+    assert f"; {said}, scripts.leftOut counts them by kind" in result.next_lines[0]
 
 
 def test_a_kind_with_exactly_20_candidates_leaves_none_out(js_repo: Repo, run_cli: RunCli) -> None:

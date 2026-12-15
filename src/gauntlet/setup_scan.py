@@ -257,7 +257,8 @@ def _notices(
         yield NO_TESTS
     left_out = sum(count for count in table(scripts["leftOut"]).values() if isinstance(count, int))
     if left_out:
-        yield f"{left_out} script candidates were left out, scripts.leftOut counts them by kind"
+        were = "candidate was" if left_out == 1 else "candidates were"
+        yield f"{left_out} script {were} left out, scripts.leftOut counts them by kind"
     down = [name for name, entry in probes.items() if entry["status"] == "unavailable"]
     if down:
         yield (
@@ -265,7 +266,8 @@ def _notices(
             "that and run init-scan again, or tell the user the counts are missing"
         )
     if tree.unread:
-        yield f"{len(tree.unread)} files could not be read, 'unread' lists them"
+        files = "file" if len(tree.unread) == 1 else "files"
+        yield f"{len(tree.unread)} {files} could not be read, 'unread' lists them"
 
 
 def _redacted(value: object) -> object:
