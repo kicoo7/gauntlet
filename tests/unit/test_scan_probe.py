@@ -486,16 +486,18 @@ def test_one_failing_run_among_several_makes_the_tool_unavailable(
 
 
 def test_the_time_limit_covers_all_runs_of_a_tool_together(
-    python_repo: Repo, bin_dir: Path, log: Path, monkeypatch: pytest.MonkeyPatch
+    python_repo: Repo, bin_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    add_script(bin_dir, "ruff", f'/bin/sleep 0.4\nexec {FAKE} ruff "$@"')
+    started = bin_dir / "started"
+    add_script(bin_dir, "ruff", f"echo run >> {started}\n/bin/sleep 0.4\necho '[]'")
     monkeypatch.setattr(scan_probe, "ARGUMENT_CHARS", 1)
+    publish(python_repo, {"src/shop/orders.py": "", "src/shop/refunds.py": ""})
 
-    found = scan_probe.probe(scan_files.checkout(python_repo.root), 0.6)["ruff"]
+    found = scan_probe.probe(scan_files.checkout(python_repo.root), 1.0)["ruff"]
 
     assert found["status"] == "unavailable"
-    assert found["reason"] == "ruff did not finish within 0.6 seconds"
-    assert len(runs(log)) < 3
+    assert found["reason"] == "ruff did not finish within 1 seconds"
+    assert 1 < len(tools.lines(started)) < 5
 
 
 def test_the_probe_changes_no_file_of_the_checkout(
@@ -537,6 +539,20 @@ def test_a_probe_timeout_that_is_no_whole_number_of_seconds_exits_2(
     assert result.next_lines == [
         "next: correct the command line (gauntlet-next --help lists the commands)"
     ]
+
+
+def test_without_json_a_text_of_several_lines_stays_on_one_line(
+    python_repo: Repo, run_cli: RunCli, bin_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install(bin_dir, "ruff")
+    monkeypatch.setenv("FAKE_PROBE_LACKS", "RUF006")
+
+    result = run_cli("init-scan", cwd=python_repo.root)
+
+    assert (
+        'probes.ruff.output: "ruff failed\\n  Cause: Unknown rule selector `RUF006` in `select` '
+        'from the CLI"'
+    ) in result.out.splitlines()
 
 
 def test_without_json_each_rule_count_is_one_line(

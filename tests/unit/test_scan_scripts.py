@@ -399,6 +399,21 @@ def test_the_steps_of_other_ci_files_are_read_and_come_after_the_scripts(
     ]
 
 
+def test_a_makefile_and_a_document_in_the_workflow_folder_are_not_read_as_ci_files(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    python_repo.write("Makefile", MAKEFILE)
+    python_repo.write(".github/workflows/README.md", "run: pytest\n")
+    python_repo.write("turbo.json", '{"tasks": {"test": {"command": "pytest"}}}\n')
+    python_repo.commit("Add a Makefile and notes")
+
+    result = run_cli("init-scan", "--json", cwd=python_repo.root)
+
+    found = json.loads(result.out)
+    assert [script["path"] for script in found["scripts"]["test"]] == ["Makefile", "Makefile"]
+    assert found["unread"] == []
+
+
 def test_a_ci_file_that_does_not_parse_gives_no_step_and_is_named_as_unread(
     js_repo: Repo, run_cli: RunCli
 ) -> None:

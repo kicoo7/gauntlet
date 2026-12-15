@@ -293,7 +293,8 @@ def scan(root: Path, probe_seconds: float = scan_probe.TIMEOUT) -> Scan:
 
 
 def _shown(value: object) -> str:
-    return value if isinstance(value, str) else json.dumps(value)
+    one_line = isinstance(value, str) and "\n" not in value
+    return str(value) if one_line else json.dumps(value)
 
 
 def lines(value: object, label: str = "") -> Iterator[str]:

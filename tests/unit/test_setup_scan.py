@@ -208,6 +208,22 @@ def test_a_monorepo_lists_the_members_of_its_npm_workspaces(js_repo: Repo, run_c
     ]
 
 
+def test_the_manifest_that_declares_the_workspaces_is_not_its_own_member(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(
+        js_repo,
+        {
+            "package.json": '{"name": "shop", "workspaces": ["**"]}\n',
+            "packages/cart/package.json": '{"name": "@shop/cart"}\n',
+        },
+    )
+
+    assert scan(run_cli, js_repo)["workspaces"] == [
+        {"path": "package.json", "globs": ["**"], "members": ["packages/cart/package.json"]}
+    ]
+
+
 def test_workspaces_are_read_from_yarn_pnpm_and_uv_settings_too(
     js_repo: Repo, run_cli: RunCli
 ) -> None:

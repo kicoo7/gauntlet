@@ -6,6 +6,7 @@ import re
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -61,15 +62,16 @@ class Stale(NamedTuple):
 @dataclass(frozen=True)
 class Report:
     """What `check` found. `state` is `fresh`, `stale` or `missing`, `commit` the setup commit
-    with `source` as the file that names it, and `last_scan` what the local scan record holds
-    and whether it was used (None without that file). `changed` is None when HEAD could not be
-    compared with the setup commit."""
+    with `source` as the file that names it and `commit_date` the day it was made, and
+    `last_scan` what the local scan record holds and whether it was used (None without that
+    file). `changed` is None when HEAD could not be compared with the setup commit."""
 
     state: str
     max_age_days: int
     head: str | None = None
     commit: str | None = None
     source: str | None = None
+    commit_date: str | None = None
     age_days: float | None = None
     stale: tuple[Stale, ...] = ()
     changed: tuple[Change, ...] | None = None
@@ -82,6 +84,7 @@ class Report:
             "head": self.head,
             "setupCommit": self.commit,
             "setupSource": self.source,
+            "setupCommitDate": self.commit_date,
             "ageDays": self.age_days,
             "setupMaxAgeDays": self.max_age_days,
             "stale": [
@@ -97,7 +100,10 @@ class Report:
             return [f"missing: this repository has no {SETUP_FILE}"]
         about = f"setup scanned {self.commit}"
         if self.changed is not None:
-            about += f", {self.age_days:g} days ago, and {len(self.changed)} files changed since"
+            about += (
+                f" from {self.commit_date}, {self.age_days:g} days ago, and "
+                f"{len(self.changed)} files changed since"
+            )
         reasons = [f"stale by {rule}: {detail}" for rule, detail, _ in self.stale]
         files = [change.line() for change in self.changed or ()]
         return [f"{self.state}: {about}", *reasons, *files]
@@ -278,11 +284,21 @@ def check(root: Path, settings: Config, now: float) -> Report:
     used = scan is not None and scan["used"]
     commit, source = (str(scan["sha"]), LAST_SCAN) if scan and used else (setup, SETUP_FILE)
     found = changes(root, settings, commit, head)
-    age = now - _committed_at(root, commit)
+    committed = _committed_at(root, commit)
+    age = now - committed
     stale = tuple(_stale(found, age, max_days))
-    state = "stale" if stale else "fresh"
-    days = round(age / DAY, 1)
-    return Report(state, max_days, head, commit, source, days, stale, tuple(found), scan)
+    return Report(
+        "stale" if stale else "fresh",
+        max_days,
+        head,
+        commit,
+        source,
+        datetime.fromtimestamp(committed, UTC).date().isoformat(),
+        round(age / DAY, 1),
+        stale,
+        tuple(found),
+        scan,
+    )
 
 
 def run(root: Path, settings: Config, as_json: bool, clock: Callable[[], float] = time.time) -> str:

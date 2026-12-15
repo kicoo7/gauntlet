@@ -1129,7 +1129,7 @@ gauntlet-next init-scan --json
 | `--json` | Print one JSON object instead of a line per fact |
 | `--probe-timeout <seconds>` | The time each [lint probe](#lint-probes) gets, a whole number of seconds (default: 60) |
 
-With `--json` the command prints one object with these keys. Without it, it prints one line for each value, with the keys that lead to the value joined by dots in front.
+With `--json` the command prints one object with these keys. Without it, it prints one line for each value and for each entry of a list, with the keys that lead to it joined by dots in front, as in `git.defaultBranch: main`.
 
 | Key | What it holds |
 |---|---|
@@ -1272,6 +1272,7 @@ With `--json` the command prints one object:
   "head": "9d0c…",
   "setupCommit": "3f2c…",
   "setupSource": ".gauntlet/setup.md",
+  "setupCommitDate": "2026-12-10",
   "ageDays": 5.0,
   "setupMaxAgeDays": 3,
   "stale": [
@@ -1295,6 +1296,7 @@ With `--json` the command prints one object:
 | `state` | `fresh`, `stale` or `missing` |
 | `head` | The commit `HEAD` is on |
 | `setupCommit`, `setupSource` | The commit the comparison starts from, and where it was read: `.gauntlet/setup.md` or `last_scan` |
+| `setupCommitDate` | The day that commit was made, in UTC |
 | `ageDays` | Days since that commit was made, to one decimal |
 | `stale` | One entry for each rule that makes setup stale, with the files behind it. Empty when setup is fresh |
 | `changed` | The changed files, sorted by path. `status` is `added`, `modified`, `deleted` or `renamed` (then `from` holds the old path), and `kind` is `config`, `source` or `other`. `null` when the setup commit could not be compared with `HEAD` |

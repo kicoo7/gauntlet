@@ -87,6 +87,7 @@ def test_setup_from_5_days_ago_with_8_changed_source_files_is_stale_and_git_stat
     assert found["head"] == head
     assert found["setupCommit"] == scanned
     assert found["setupSource"] == SETUP
+    assert found["setupCommitDate"] == js_repo.git("show", "--no-patch", "--format=%cs", scanned)
     assert found["ageDays"] == 5.0
     assert found["setupMaxAgeDays"] == 3
     assert [entry["rule"] for entry in found["stale"]] == ["sources-changed-past-max-age"]
@@ -152,6 +153,7 @@ def test_a_repository_without_a_setup_file_is_missing_and_points_to_the_setup_sk
         "head": None,
         "setupCommit": None,
         "setupSource": None,
+        "setupCommitDate": None,
         "ageDays": None,
         "setupMaxAgeDays": 3,
         "stale": [],
@@ -248,6 +250,9 @@ def test_setup_is_stale_only_once_the_commit_is_older_than_the_limit(js_repo: Re
     past_it = freshness.check(js_repo.root, settings, committed + 7 * DAY + 1)
     before_the_commit = freshness.check(js_repo.root, settings, committed - DAY)
 
+    half_a_day_later = freshness.check(js_repo.root, settings, committed + 1.5 * DAY)
+
+    assert (half_a_day_later.state, half_a_day_later.age_days) == ("fresh", 1.5)
     assert (at_the_limit.state, at_the_limit.age_days) == ("fresh", 7.0)
     assert (past_it.state, past_it.max_age_days) == ("stale", 7)
     assert (before_the_commit.state, before_the_commit.age_days) == ("fresh", -1.0)
@@ -394,6 +399,7 @@ def test_a_setup_commit_that_history_no_longer_leads_from_makes_setup_stale(
         }
     ]
     assert (found["changed"], found["ageDays"], found["lastScan"]) == (None, None, None)
+    assert found["setupCommitDate"] is None
     assert result.next_lines == [
         "next: tell the user that setup is stale (history-rewritten) and that the "
         "gauntlet-setup skill refreshes it, then continue with the story; the files changed "
@@ -445,6 +451,32 @@ def test_a_renamed_file_is_listed_once_under_its_new_name_with_the_old_one(
     assert found["changed"] == [
         {"path": "src/basket.ts", "status": "renamed", "kind": "source", "from": "src/cart.ts"}
     ]
+
+
+def test_a_renamed_file_is_followed_when_the_clone_switches_rename_detection_off(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.git("config", "diff.renames", "false")
+    record_setup(js_repo)
+    js_repo.git("mv", "src/cart.ts", "src/basket.ts")
+    js_repo.commit("Call the cart a basket")
+
+    assert report(run_cli, js_repo)["changed"] == [
+        {"path": "src/basket.ts", "status": "renamed", "kind": "source", "from": "src/cart.ts"}
+    ]
+
+
+def test_the_changed_files_are_sorted_by_path_whatever_order_the_clone_sets_for_diffs(
+    js_repo: Repo, run_cli: RunCli, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    order = tmp_path_factory.mktemp("order") / "sources-first"
+    order.write_text("*.ts\n", encoding="utf-8")
+    js_repo.git("config", "diff.orderFile", str(order))
+    record_setup(js_repo)
+    js_repo.write("README.md", "# Shop\n\nNow with orders.\n")
+    change(js_repo, "src/orders.ts", "docs/orders.md")
+
+    assert paths(report(run_cli, js_repo)) == ["README.md", "docs/orders.md", "src/orders.ts"]
 
 
 def test_a_deleted_file_is_listed_as_deleted(js_repo: Repo, run_cli: RunCli) -> None:
@@ -730,6 +762,7 @@ def test_without_json_the_check_prints_the_state_the_reasons_and_one_line_per_fi
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     scanned = commit_days_ago(js_repo, "Tidy up", days=5)
+    day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 5 * DAY))
     record_setup(js_repo)
     js_repo.git("mv", "src/cart.ts", "src/basket.ts")
     js_repo.write("package.json", '{"name": "shop", "version": "2.0.0"}\n')
@@ -738,7 +771,7 @@ def test_without_json_the_check_prints_the_state_the_reasons_and_one_line_per_fi
     result = run_cli("check-freshness", cwd=js_repo.root)
 
     assert result.out.splitlines() == [
-        f"stale: setup scanned {scanned}, 5 days ago, and 2 files changed since",
+        f"stale: setup scanned {scanned} from {day}, 5 days ago, and 2 files changed since",
         "stale by config-changed: 1 manifests or tool configurations changed since setup",
         "stale by sources-changed-past-max-age: 1 source files changed and the setup commit is "
         "5.0 days old, more than setupMaxAgeDays (3)",

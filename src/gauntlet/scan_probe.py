@@ -144,6 +144,7 @@ def _shown(output: str) -> str:
 def _stop(process: subprocess.Popen[bytes]) -> None:
     with contextlib.suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGKILL)
+    process.kill()
     process.communicate()
 
 
