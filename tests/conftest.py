@@ -215,15 +215,26 @@ _TIER_LINE = re.compile(r"tier [012]: ")
 _CAPS_LINE = re.compile(r"caps from |built-in caps: ")
 
 
+_SABOTAGE_LINE = re.compile(
+    r"sabotage: \d+ proved(?: \(testGlobs match \d+ of \d+ test files\))?"
+    r"(?:; \d+ unproved \([^)]*\))?(?:; \d+ not covered \([^)]*\))? "
+    r"\((?:cached|measured in \d+\.\ds)\)"
+)
+
+
 def check_lines(result: Result) -> list[str]:
     """The lines a gate run that loaded the baseline printed about its checks: all but the
-    first, which is about the baseline, and the lines about the risk tier and where the caps
-    came from, which a whole gate run prints after it."""
+    first, which is about the baseline, and the lines about the risk tier, where the caps came
+    from and the sabotage proof, which a whole gate run prints after it."""
     first, *rest = result.out.splitlines()
     assert _BASELINE_LINE.fullmatch(first), first
     if rest and _TIER_LINE.match(rest[0]):
         rest = rest[1:]
-    return rest[1:] if rest and _CAPS_LINE.match(rest[0]) else rest
+    if rest and _CAPS_LINE.match(rest[0]):
+        rest = rest[1:]
+    if rest and _SABOTAGE_LINE.fullmatch(rest[0]):
+        rest = rest[1:]
+    return rest
 
 
 class RunCli(Protocol):

@@ -334,6 +334,7 @@ def _shell(
     keep: Sequence[str],
     stderr: int,
     env: Mapping[str, str] | None = None,
+    stdin_bytes: bytes | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     try:
         proc = subprocess.Popen(
@@ -341,7 +342,7 @@ def _shell(
             shell=True,
             cwd=cwd,
             env=child_env(keep, env),
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE if stdin_bytes is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=stderr,
             start_new_session=os.name == "posix",
@@ -350,7 +351,12 @@ def _shell(
         raise UsageError(f"the shell could not start in {cwd}: {error}") from error
     with proc:
         try:
-            stdout, err = _drain_pipes(proc)
+            if stdin_bytes is not None:
+                raw_out, raw_err = proc.communicate(stdin_bytes)
+                stdout = raw_out or b""
+                err = raw_err or b""
+            else:
+                stdout, err = _drain_pipes(proc)
         except BaseException:
             _stop_group(proc)
             raise
@@ -368,10 +374,14 @@ def run_shell(
 
 
 def run_shell_apart(
-    line: str, cwd: Path, keep: Sequence[str], env: Mapping[str, str] | None = None
+    line: str,
+    cwd: Path,
+    keep: Sequence[str],
+    env: Mapping[str, str] | None = None,
+    stdin_bytes: bytes | None = None,
 ) -> RanApart:
     """Like `run_shell`, with what the command wrote to stderr kept apart from its stdout."""
-    done = _shell(line, cwd, keep, subprocess.PIPE, env)
+    done = _shell(line, cwd, keep, subprocess.PIPE, env, stdin_bytes)
     return RanApart(
         done.returncode,
         done.stdout.decode("utf-8", errors="replace"),

@@ -5,6 +5,7 @@ import secrets
 import shlex
 import shutil
 import subprocess
+import tempfile
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -12,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from typing import NamedTuple, cast
 
 from gauntlet import git_ops
+from gauntlet.config import Config
 from gauntlet.gate_checks import Context, Result, child_env, run_shell, run_shell_apart, tail
 
 NAME = "rules"
@@ -25,7 +27,8 @@ _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 _PROGRAM = re.compile(r"[\w./+-]+")
 _OWN_CONFIG_OF: Mapping[str, re.Pattern[str]] = {
     "eslint": re.compile(r"(?:eslint\.config|\.eslintrc)\.[^.]+"),
-    "oxlint": re.compile(r"oxlint\.config\.[^.]+"),
+    "oxlint": re.compile(r"(?:oxlint\.config\.[^.]+|\.oxlintrc\.jsonc?)"),
+    "ruff": re.compile(r"(?:\.?ruff\.toml|pyproject\.toml)"),
 }
 
 type _Record = Mapping[str, object]
@@ -320,20 +323,74 @@ def _measured(tool_name: str, name: str, extensions: Sequence[str]) -> bool:
     return PurePosixPath(name).suffix in extensions and not _is_root_config(tool_name, name)
 
 
+def _job_for(tool: Tool, root: Path, settings: Config, changed: Sequence[str]) -> _Job:
+    extensions = settings.source_exts if tool.extensions is None else tool.extensions
+    files = tuple(name for name in changed if _measured(tool.name, name, extensions))
+    line = settings.linters[tool.name] or _default_line(tool, root)
+    missing = _missing(tool, line, root) if files else None
+    return _Job(tool, line, files, missing, settings.env_keep, root, settings.dep_dirs)
+
+
 def _job(tool: Tool, context: Context) -> _Job:
-    extensions = context.settings.source_exts if tool.extensions is None else tool.extensions
-    files = tuple(name for name in context.changed if _measured(tool.name, name, extensions))
-    line = context.settings.linters[tool.name] or _default_line(tool, context.root)
-    missing = _missing(tool, line, context.root) if files else None
-    return _Job(
-        tool,
-        line,
-        files,
-        missing,
-        context.settings.env_keep,
-        context.root,
-        context.settings.dep_dirs,
-    )
+    return _job_for(tool, context.root, context.settings, context.changed)
+
+
+def installed_tools(root: Path, settings: Config) -> dict[str, str | None]:
+    """{tool_name: missing_program_or_None} for every linter configured in `settings`."""
+    found: dict[str, str | None] = {}
+    for tool in TOOLS:
+        if tool.name in settings.linters:
+            line = settings.linters[tool.name] or _default_line(tool, root)
+            found[tool.name] = _missing(tool, line, root)
+    return found
+
+
+def _matching_configs(root: Path, pattern: re.Pattern[str], skip_dirs: set[str]) -> list[Path]:
+    found: list[Path] = []
+    if not root.is_dir():
+        return found
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs and d != ".git")
+        folder = Path(dirpath)
+        for filename in sorted(filenames):
+            if pattern.fullmatch(filename):
+                found.append(folder / filename)
+    return found
+
+
+def _tool_config_files(root: Path, name: str, skip_dirs: set[str]) -> list[Path]:
+    if pattern := _OWN_CONFIG_OF.get(name):
+        files = _matching_configs(root, pattern, skip_dirs)
+        if name == "eslint" and (root / "package.json").is_file():
+            files.append(root / "package.json")
+        return files
+    sg = root / "sgconfig.yml"
+    return [sg] if sg.is_file() else []
+
+
+def config_files(root: Path, settings: Config) -> list[Path]:
+    """Configuration files owned by the linters enabled in `settings`."""
+    skip_dirs = set(settings.dep_dirs) | {".git", "__pycache__", ".pytest_cache"}
+    found = [
+        path for name in settings.linters for path in _tool_config_files(root, name, skip_dirs)
+    ]
+    return sorted(dict.fromkeys(found))
+
+
+def probe_hits(root: Path, settings: Config, tool_name: str, rel_path: str) -> list[Hit] | None:
+    """Run configured `tool_name` directly on `rel_path` in `root`, bypassing `sourceExts`
+    filtering. Returns None if the tool is not configured, missing, or fails to produce JSON."""
+    tool = next((item for item in TOOLS if item.name == tool_name), None)
+    if tool is None or tool_name not in settings.linters:
+        return None
+    line = settings.linters[tool_name] or _default_line(tool, root)
+    if _missing(tool, line, root) is not None:
+        return None
+    job = _Job(tool, line, (rel_path,), None, settings.env_keep, root, settings.dep_dirs)
+    try:
+        return _measure(job, (rel_path,), root, "sabotage")
+    except _Crashed:
+        return None
 
 
 def _argument(name: str) -> str:
@@ -429,11 +486,10 @@ def _hits(count: int) -> str:
     return f"{count} hit" if count == 1 else f"{count} hits"
 
 
-def _named(new: _New) -> str:
+def _named(new: _New, side_label: str = "on the base commit") -> str:
     moved = "" if new.base_file == new.file else f" as {new.base_file}"
     return (
-        f"{new.file}: {_hits(new.head)} of {new.rule} ({new.tool}), {new.base} on the base "
-        f"commit{moved}"
+        f"{new.file}: {_hits(new.head)} of {new.rule} ({new.tool}), {new.base} {side_label}{moved}"
     )
 
 
@@ -482,6 +538,358 @@ def _idle(jobs: Sequence[_Job], without: Sequence[str]) -> str:
     unused = [job.tool.name for job in jobs if not job.files]
     reasons = [f"no changed file for {', '.join(unused)}"] if unused else []
     return "; ".join(reasons + ([f"ran {' and '.join(without)}"] if without else []))
+
+
+def _link_temp_configs(root: Path, tmp: Path, settings: Config) -> None:
+    for item in (
+        "sgconfig.yml",
+        "rules",
+        ".gauntlet",
+        "tsconfig.json",
+        "jsconfig.json",
+        *settings.dep_dirs,
+    ):
+        src = root / item
+        dst = tmp / item
+        if src.exists() and not dst.exists():
+            dst.symlink_to(src)
+    for cfg in config_files(root, settings):
+        rel = cfg.relative_to(root)
+        dst = tmp / rel
+        if not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.symlink_to(cfg)
+
+
+def _working_tree_matches(root: Path, blobs: Mapping[str, bytes]) -> bool:
+    for path, expected in blobs.items():
+        full = root / path
+        try:
+            if not full.is_file() or full.read_bytes() != expected:
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def _measure_blobs(
+    job: _Job,
+    blobs: Mapping[str, bytes],
+    root: Path,
+    settings: Config,
+    side: str,
+    *,
+    allow_working_tree: bool = False,
+) -> list[Hit]:
+    if not blobs:
+        return []
+    if allow_working_tree and _working_tree_matches(root, blobs):
+        return _measure(job, sorted(blobs), root, side)
+    with tempfile.TemporaryDirectory(prefix="gauntlet-hook-") as raw_tmp:
+        tmp = Path(raw_tmp).resolve()
+        _link_temp_configs(root, tmp, settings)
+        for path, content in blobs.items():
+            dest = tmp / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(content)
+        return _measure(job, sorted(blobs), tmp, side)
+
+
+_ESLINT_LINT_TEXT_SCRIPT = (
+    'const fs=require("node:fs"),path=require("node:path"),'
+    '{createRequire}=require("node:module");'
+    'const req=createRequire(path.join(process.cwd(),"package.json"));'
+    'const mod=req("eslint");'
+    "(async()=>{"
+    'const cfg=JSON.parse(fs.readFileSync(0,"utf8"));'
+    'const ESLint=typeof mod.loadESLint==="function"'
+    "?await mod.loadESLint({cwd:process.cwd()}):mod.ESLint;"
+    "const eslint=new ESLint({cwd:process.cwd()});"
+    "const out=[];"
+    "for(const it of cfg.items){"
+    "const r=await eslint.lintText(it.text,{filePath:path.resolve(process.cwd(),it.filePath)});"
+    "for(const entry of r){"
+    "if(cfg.quiet&&Array.isArray(entry.messages)){"
+    "entry.messages=entry.messages.filter(m=>m.severity===2||m.fatal);}"
+    "out.push(entry);}}"
+    "process.stdout.write(JSON.stringify(out));"
+    "})().catch(e=>{process.stderr.write(String(e&&e.stack||e)+'\\n');process.exit(2);});"
+)
+_JS_RUNNERS = frozenset({"npx", "pnpm", "yarn", "bunx", "bun"})
+
+
+class _UnverifiedStdin(Exception):
+    """Raised when a custom ESLint wrapper does not verifiably lint the stdin parent blob."""
+
+
+def _eslint_tokens(line: str) -> list[str]:
+    try:
+        tokens = shlex.split(line)
+    except ValueError:
+        return []
+    idx = 0
+    while idx < len(tokens) and _ASSIGNMENT.fullmatch(tokens[idx]):
+        idx += 1
+    return tokens[idx:]
+
+
+def _resolves_to_eslint(line: str) -> bool:
+    tokens = _eslint_tokens(line)
+    if not tokens:
+        return False
+    idx = 0
+    first = Path(tokens[0]).name
+    if first in _JS_RUNNERS:
+        idx = 1
+        if idx < len(tokens) and tokens[idx] in ("exec", "x"):
+            idx += 1
+        while idx < len(tokens) and tokens[idx].startswith("-"):
+            idx += 1
+    return idx < len(tokens) and Path(tokens[idx]).name == "eslint"
+
+
+def _measure_stdin_each(
+    job: _Job, blobs: Mapping[str, bytes], root: Path, side: str, line_for: Callable[[str], str]
+) -> list[Hit]:
+    found: list[Hit] = []
+    for path in sorted(blobs):
+        line = line_for(path)
+        ran = run_shell_apart(line, root, job.keep, None, stdin_bytes=blobs[path])
+        try:
+            hits = parse(job.tool.name, ran.stdout, root)
+        except ValueError as error:
+            shown = " ".join(job.line.split())
+            detail = (
+                f"{job.tool.name} printed no JSON diagnostics on {side} "
+                f"(exit code {ran.code}): {shown}"
+            )
+            raise _Crashed(detail, tail(ran.stdout + ran.stderr)) from error
+        found.extend(Hit(path, hit.rule, hit.line, hit.message) for hit in hits)
+    return found
+
+
+def _measure_ruff_stdin(job: _Job, blobs: Mapping[str, bytes], root: Path, side: str) -> list[Hit]:
+    return _measure_stdin_each(
+        job, blobs, root, side, lambda path: f"{job.line} --stdin-filename {shlex.quote(path)} -"
+    )
+
+
+def _verified_source(entry: _Record, parent_text: str) -> bool:
+    for key in ("source", "output"):
+        value = entry.get(key)
+        if isinstance(value, str):
+            return value == parent_text
+    return False
+
+
+def _verified_eslint_stdin_entry(
+    raw_stdout: str, path: str, parent_text: str, root: Path
+) -> list[Hit]:
+    try:
+        entries = _records(json_in(raw_stdout))
+    except ValueError as error:
+        raise _UnverifiedStdin from error
+    if len(entries) != 1 or _relative(_text(entries[0].get("filePath")), root) != path:
+        raise _UnverifiedStdin
+    if not _verified_source(entries[0], parent_text):
+        raise _UnverifiedStdin
+    return _eslint(entries, root)
+
+
+def _measure_eslint_stdin(job: _Job, blobs: Mapping[str, bytes], root: Path) -> list[Hit]:
+    found: list[Hit] = []
+    for path in sorted(blobs):
+        parent_text = blobs[path].decode("utf-8", errors="replace")
+        line = f"{job.line} --stdin --stdin-filename {shlex.quote(path)}"
+        ran = run_shell_apart(line, root, job.keep, None, stdin_bytes=blobs[path])
+        hits = _verified_eslint_stdin_entry(ran.stdout, path, parent_text, root)
+        found.extend(Hit(path, hit.rule, hit.line, hit.message) for hit in hits)
+    return found
+
+
+def _measure_eslint_lint_text(
+    job: _Job, blobs: Mapping[str, bytes], root: Path, side: str
+) -> list[Hit] | None:
+    if not shutil.which("node"):
+        return None
+    quiet = "--quiet" in _eslint_tokens(job.line)
+    payload = json.dumps(
+        {
+            "quiet": quiet,
+            "items": [
+                {"filePath": path, "text": blobs[path].decode("utf-8", errors="replace")}
+                for path in sorted(blobs)
+            ],
+        }
+    ).encode("utf-8")
+    line = f"node -e {shlex.quote(_ESLINT_LINT_TEXT_SCRIPT)}"
+    ran = run_shell_apart(line, root, job.keep, None, stdin_bytes=payload)
+    if ran.code != 0 and "Cannot find module 'eslint'" in ran.stderr:
+        return None
+    try:
+        return parse("eslint", ran.stdout, root)
+    except ValueError as error:
+        if ran.code != 0 and "MODULE_NOT_FOUND" in ran.stderr:
+            return None
+        shown = " ".join(job.line.split())
+        detail = (
+            f"{job.tool.name} printed no JSON diagnostics on {side} (exit code {ran.code}): {shown}"
+        )
+        raise _Crashed(detail, tail(ran.stdout + ran.stderr)) from error
+
+
+def _measure_parent_blobs(
+    job: _Job, blobs: Mapping[str, bytes], root: Path, settings: Config, side: str
+) -> list[Hit]:
+    if not blobs:
+        return []
+    if job.tool.name == "ruff":
+        return _measure_ruff_stdin(job, blobs, root, side)
+    if job.tool.name == "eslint":
+        if _resolves_to_eslint(job.line):
+            found = _measure_eslint_lint_text(job, blobs, root, side)
+            if found is not None:
+                return found
+        return _measure_eslint_stdin(job, blobs, root)
+    return _measure_blobs(job, blobs, root, settings, side, allow_working_tree=False)
+
+
+def _measure_one_parent(
+    root: Path,
+    settings: Config,
+    job: _Job,
+    staged_hits: Sequence[Hit],
+    parent_blobs: Mapping[str, bytes],
+    old_of: Mapping[str, str],
+    old_display: dict[str, str],
+) -> Counter[tuple[str, str]]:
+    wanted: dict[str, bytes] = {}
+    for hit in staged_hits:
+        old_path = old_of.get(hit.file, hit.file)
+        if old_path in parent_blobs:
+            wanted[hit.file] = parent_blobs[old_path]
+            old_display.setdefault(hit.file, old_path)
+    if not wanted:
+        return Counter()
+    p_hits = _measure_parent_blobs(job, wanted, root, settings, "HEAD")
+    return Counter((hit.file, hit.rule) for hit in p_hits)
+
+
+def _combine_parent_counts(
+    staged_hits: Sequence[Hit],
+    parent_counts: Sequence[Counter[tuple[str, str]]],
+    base_counts: Counter[tuple[str, str]] | None,
+) -> Counter[tuple[str, str]]:
+    budget: Counter[tuple[str, str]] = Counter()
+    keys = {(hit.file, hit.rule) for hit in staged_hits}
+    for key in keys:
+        hi = max((pc[key] for pc in parent_counts), default=0)
+        if base_counts is not None and len(parent_counts) > 1:
+            c_base = base_counts[key]
+            additive = c_base + sum(max(0, pc[key] - c_base) for pc in parent_counts)
+            budget[key] = max(hi, additive)
+        else:
+            budget[key] = hi
+    return budget
+
+
+def _parent_budget_counts(
+    root: Path,
+    settings: Config,
+    job: _Job,
+    staged_hits: Sequence[Hit],
+    parents: Sequence[tuple[Mapping[str, bytes], Mapping[str, str]]],
+    merge_base: tuple[Mapping[str, bytes], Mapping[str, str]] | None,
+) -> tuple[Counter[tuple[str, str]], dict[str, str]]:
+    if not staged_hits or not parents:
+        return Counter(), {}
+    old_display: dict[str, str] = {}
+    parent_counts = [
+        _measure_one_parent(root, settings, job, staged_hits, blobs, old_of, old_display)
+        for blobs, old_of in parents
+    ]
+    base_counts: Counter[tuple[str, str]] | None = None
+    if len(parents) > 1 and merge_base is not None:
+        base_counts = _measure_one_parent(
+            root, settings, job, staged_hits, merge_base[0], merge_base[1], {}
+        )
+    return _combine_parent_counts(staged_hits, parent_counts, base_counts), old_display
+
+
+def _new_from_counts(
+    tool: str,
+    staged: Sequence[Hit],
+    before: Counter[tuple[str, str]],
+    old_display: Mapping[str, str],
+) -> list[_New]:
+    now = Counter((hit.file, hit.rule) for hit in staged)
+    found: list[_New] = []
+    for (file, rule), count in sorted(now.items()):
+        base_count = before[(file, rule)]
+        if count > base_count:
+            found.append(_New(tool, file, rule, count, base_count, old_display.get(file, file)))
+    return found
+
+
+def _staged_verdict(
+    root: Path,
+    settings: Config,
+    ready: Sequence[_Job],
+    staged_blobs: Mapping[str, bytes],
+    parents: Sequence[tuple[Mapping[str, bytes], Mapping[str, str]]],
+    merge_base: tuple[Mapping[str, bytes], Mapping[str, str]] | None,
+    suffix: str,
+) -> Result:
+    side_label = "at the merge parents" if len(parents) > 1 else "at HEAD"
+    staged: dict[str, list[Hit]] = {}
+    found: list[_New] = []
+    for job in ready:
+        mine = {path: staged_blobs[path] for path in job.files if path in staged_blobs}
+        hits = _measure_blobs(job, mine, root, settings, "staged", allow_working_tree=True)
+        staged[job.tool.name] = hits
+        before, old_display = _parent_budget_counts(root, settings, job, hits, parents, merge_base)
+        found.extend(_new_from_counts(job.tool.name, hits, before, old_display))
+    file_count = len({name for job in ready for name in job.files})
+    added = sum(new.head - new.base for new in found)
+    kept = sum(len(hits) for hits in staged.values()) - added
+    counts = f"{file_count} files, {kept} existing hits kept, {added} new"
+    if not found:
+        return Result(NAME, "pass", counts + suffix)
+    named = "; ".join(_named(new, side_label) for new in found)
+    return Result(NAME, "fail", f"{counts}: {named}{suffix}", _shown(found, staged))
+
+
+def check_staged(
+    root: Path,
+    settings: Config,
+    files: Sequence[str],
+    staged_blobs: Mapping[str, bytes],
+    parents: Sequence[tuple[Mapping[str, bytes], Mapping[str, str]]],
+    merge_base: tuple[Mapping[str, bytes], Mapping[str, str]] | None = None,
+) -> Result:
+    """Compare rule counts of staged `files` in `root` against parent commits across renames,
+    linting blobs directly without checking out a full worktree."""
+    jobs = [
+        _job_for(tool, root, settings, files) for tool in TOOLS if tool.name in settings.linters
+    ]
+    if not jobs:
+        return Result(NAME, "skip", "no linter configured")
+    without = _without(jobs)
+    ready = [job for job in jobs if job.files and not job.missing]
+    if not ready:
+        return Result(NAME, "skip", _idle(jobs, without))
+    suffix = f"; ran {' and '.join(without)}" if without else ""
+    try:
+        return _staged_verdict(root, settings, ready, staged_blobs, parents, merge_base, suffix)
+    except _UnverifiedStdin:
+        return Result(
+            NAME,
+            "pass",
+            "rules not checked by the hook: the eslint line does not read stdin; "
+            "the gate checks them",
+        )
+    except _Crashed as stop:
+        return Result(NAME, "fail", stop.detail, stop.output)
 
 
 def check(context: Context) -> Result:

@@ -134,10 +134,10 @@ def test_a_command_of_a_later_version_exits_2_with_one_line(
     assert result.err.splitlines()[:-1] == [f"gauntlet-next: '{command}' is not built yet"]
 
 
-def test_hook_api_prints_1(tmp_path: Path, run_cli: RunCli) -> None:
+def test_hook_api_prints_2(tmp_path: Path, run_cli: RunCli) -> None:
     result = run_cli("hook-api", cwd=tmp_path)
 
-    assert (result.code, result.out) == (0, "1\n")
+    assert (result.code, result.out) == (0, "2\n")
 
 
 def test_version_prints_the_package_version(tmp_path: Path, run_cli: RunCli) -> None:

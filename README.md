@@ -15,7 +15,8 @@ This repository is under construction. Until the first release the command is in
 |---|---|
 | `gauntlet-next tree create [--ref <ref>] [--name <name>]` | Checks a commit out as a throwaway git worktree, links the checkout's dependency folders into it, copies the checkout's `linkPaths` into it and prints its path (plus an `export` line on stderr when a Python virtual environment is linked, to isolate `uv` and editable imports). Without `--ref` it takes the commit where the branch left `origin/<defaultBranch>`. The `gate-` and `baseline-` prefixes are reserved for the gate's own managed trees (swept automatically on startup when their owning process has died). |
 | `gauntlet-next tree remove <name>` | Deletes that tree and its git worktree record. Dependency links are unlinked first, so the folders they lead to are never touched. |
-| `gauntlet-next gate [--base <ref>] [--only <check>] [--part <n>] [--fast] [--json] [--no-baseline-cache]` | Runs the checks described under [The gate](#the-gate) on a story branch and prints one line per check. |
+| `gauntlet-next gate [--base <ref>] [--only <check>] [--part <n>] [--fast] [--json] [--no-baseline-cache] [--hook]` | Runs the checks described under [The gate](#the-gate) on a story branch and prints one line per check. With `--hook`, runs a fast staged-file pre-commit check against `HEAD`. |
+| `gauntlet-next sabotage [--json] [--force]` | Plants controlled violations in a throwaway worktree and verifies that each covered gate check catches its defect, caching the proof per `(version, configHash)`. |
 | `gauntlet-next lock tests [--base <ref>]` | Records the scenario tests as they are now, before any product code is written. See [Locked scenario tests](#locked-scenario-tests). |
 | `gauntlet-next approve <id>`, `approve plan`, `approve extend-caps [--part <n>]` | Records an approval of the user for the branch, with the commit HEAD is on. See [Approvals](#approvals). |
 | `gauntlet-next attempt <step> [--part <n>]` | Records a return to the Coder from `gate`, `review`, `qa` or `ci`, and stops the story at its cap. See [Caps on the Coder](#caps-on-the-coder). |
@@ -26,7 +27,7 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next hook-api` | Prints the hook API version. |
 | `gauntlet-next version` | Prints the version. |
 
-The other commands (`sabotage`, `init-scan`, `check-freshness`, `checks`, `guard`, `stats`, `models`) are routed and answer "not built yet".
+The other commands (`init-scan`, `check-freshness`, `checks`, `guard`, `stats`, `models`) are routed and answer "not built yet".
 
 Every command ends with one line on stderr that starts with `next: ` and tells the agent what to do next. Exit codes: `0` success, `1` a check failed, `2` wrong usage or environment, `3` stop and ask the user, `129`/`130`/`143` interrupted by `SIGHUP`/`SIGINT`/`SIGTERM` (after cleaning up throwaway trees and child process groups).
 
@@ -111,7 +112,7 @@ Approvals used:
   extend-caps:1 (given at 9b1e04c27a3d)
 ```
 
-More lines can appear, all described under [Caps on the Coder](#caps-on-the-coder): `note: the Coder token cap is not enforced on this story: ...` after the line about the risk tier, once per branch, and at the end `STOP: ...` when a check failed and the Coder spent more than its caps, or `note: ..., but every check passed` when no check failed.
+More lines can appear, all described under [Caps on the Coder](#caps-on-the-coder): `note: the Coder token cap is not enforced on this story: ...` after the line about the risk tier, once per branch, and at the end `STOP: ...` when a check failed and the Coder spent more than its caps, or `note: ..., but every check passed` when no check failed. After the tier (and optional token-cap note), a full gate run prints a `sabotage: ...` summary line naming proved, unproved, and not-covered checks; if any sabotage probe fails, the gate stops before running the branch's checks, prints `FAIL sabotage: planted violations were not caught: ...` (or with `--json`, a reduced object `{"ok": false, "sabotage": {"failed": [...]}}`), and exits `1`.
 
 `--only <check>` runs one check. It loads the baseline and prints the line about it only for the checks that read it: `test-count`, `assertions-kept`, `deps`, and `types` when `commands.types` is configured. It never prints the line about the risk tier. `test`, `coverage` and `crap` each run the test command themselves when they run alone. A slow check run alone runs whatever the tier, unless `--fast` is given too. One check runs only this way: [`review-quotes`](#the-review-quotes-check). `--part <n>` names the part of the plan to check, see [The plan checks](#the-plan-checks). `--fast` leaves out the slow checks: `mutation`, `unit-repeat` and `bench`. `--no-baseline-cache` measures the base commit again instead of reading its cached baseline. `--json` prints one JSON object instead of the lines:
 
@@ -990,3 +991,21 @@ try:
 except ast_engine.SyntaxEngineError as error:
     return ast_engine.failed_check("my-check", error)
 ```
+
+## Sabotage proofs and pre-commit hook
+
+`gauntlet-next sabotage` plants controlled violations in the repository's own tracked language and layout inside a throwaway worktree of `HEAD` and verifies that each covered gate check catches its defect without touching the checkout.
+
+- **Covered checks:** `clean-tree`, `secrets`, `no-skip-only`, `no-suppressions`, `checks-unchanged`, `plan`, `plan-drift`, `part-size`, `test-count`, `assertions-kept`, configured `rules:<tool>` linters, `mutation`, and `unit-repeat`.
+- **Unproved checks:** checks whose tool, enabled rule, base test file, or command is absent on this clone (or slow checks skipped on automatic gate runs) are named under `unproved` rather than counted as proved.
+- **Not covered by sabotage:** `protected-files`, `plan-unchanged`, `scenario-tests-locked`, `branch-name`, `commit-format`, `pr-template`, `lint`, `types`, `test`, `coverage`, `crap`, `deps`, `deps-audit`, `scenarios`, and `bench` are listed explicitly under `notCovered` (and on the gate's `sabotage:` line). The `--only review-quotes` check is not part of `gauntlet-next gate` and is also not covered by sabotage.
+
+The fast probes run automatically on a clone's first full `gauntlet-next gate` run (adding ~5–7 s on a ~5,300-file repository on the first run; cached thereafter) and are stored atomically by `(version, configHash)` under `<git-common-dir>/gauntlet/sabotage.json` with a SHA-256 corruption-check digest. Any change to `.gauntlet.json`, `sgconfig.yml`, custom rules, configured linter config files (such as `eslint.config.*`, `.eslintrc.*`, `oxlint.config.*`, `.oxlintrc.json`, `ruff.toml`, `pyproject.toml`), or the Gauntlet version re-proves the clone.
+
+For a fast pre-commit check of staged blobs against `HEAD` (and `MERGE_HEAD` during merge commits), append this line to `.git/hooks/pre-commit` or `.husky/pre-commit`:
+
+```sh
+if [ "$(gauntlet-next hook-api 2>/dev/null)" -ge 2 ] 2>/dev/null; then gauntlet-next gate --hook; fi
+```
+
+`gauntlet-next hook-api` prints `2`, so teammates without `gauntlet-next` on `PATH` (or with an older binary that prints `1` and lacks `gate --hook`) pass the line silently while existing pre-commit hooks still run. `gauntlet-next gate --hook` preserves `GIT_INDEX_FILE` (so `git commit -a` and `git commit <path>` are checked accurately), rejects partially staged files, net-new suppressions, net-new focused tests, and net-new linter or `ast-grep` hits compared against `HEAD` (or merge-base plus each side's additions during merge commits) across renames. Note that when linting parent blobs from the repository root (for type-aware ESLint and `ruff` first-party imports), imports resolve against the current working tree rather than `HEAD`. If `.gauntlet.json` is invalid, `--hook` prints a warning to stderr and exits `0` rather than blocking the commit.
