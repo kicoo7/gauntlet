@@ -9,7 +9,18 @@ import pytest
 from gauntlet import ast_engine, git_ops, locks
 from gauntlet import plan as plan_file
 from tests.conftest import Repo, Result, RunCli, check_lines, trees
-from tests.stories import BRANCH, approve, checks, failed, only, plan_text, publish, write_plan
+from tests.stories import (
+    BRANCH,
+    approve,
+    checks,
+    failed,
+    only,
+    plan_text,
+    publish,
+    used,
+    used_json,
+    write_plan,
+)
 
 NAME = "scenario-tests-locked"
 TEST = "tests/discount.test.ts"
@@ -278,8 +289,11 @@ def test_rewriting_a_recorded_lock_commit_out_of_history_fails_until_approved(
 
     assert (refused.code, refused.out) == (1, f"FAIL {NAME}: {orphaned(sha)}\n")
     assert approved.code == 0
-    assert json.loads(approved.out)["approvalsUsed"] == ["unlock-test:S1"]
-    assert checks(approved)[NAME]["detail"] == "1 scenario test as locked, 1 approved"
+    assert json.loads(approved.out)["approvalsUsed"] == used_json(js_repo, "unlock-test:S1")
+    assert checks(approved)[NAME]["detail"] == (
+        f"1 scenario test as locked, 1 approved; S1 locked again at {js_repo.head()[:12]} "
+        "by unlock-test:S1"
+    )
 
 
 def test_an_approval_cannot_override_a_mixed_first_commit(js_repo: Repo, run_cli: RunCli) -> None:
@@ -823,7 +837,9 @@ def test_v1_js_stub_planted_in_first_test_commit_fails_on_base(
     assert 'S1 must fail on the base, but "S1 — applies discount" passes on the base' in result.out
 
 
-def test_v1_unlock_test_approval_moves_lock_point_to_head(js_repo: Repo, run_cli: RunCli) -> None:
+def test_an_unlock_test_approval_after_the_correction_locks_the_test_at_head(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
     _setup_js_e2e(js_repo)
     broken = JS_S1.replace("../src/discount.js", "../src/wrong_path.js")
     commit(
@@ -845,7 +861,7 @@ def test_v1_unlock_test_approval_moves_lock_point_to_head(js_repo: Repo, run_cli
     assert any(line.startswith("FAIL scenarios:") for line in check_lines(refused))
     assert "Approvals used:" not in refused.out
     assert approved.code == 0
-    assert check_lines(approved)[-2:] == ["Approvals used:", "  unlock-test:S1"]
+    assert check_lines(approved)[-2:] == used(js_repo, "unlock-test:S1")
 
 
 PY_TEST = "tests/test_discount.py"

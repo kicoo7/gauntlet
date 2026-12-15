@@ -20,7 +20,7 @@ from gauntlet.errors import UsageError
 from gauntlet.gate_checks import Context, Groups, Timed
 from gauntlet.mutation_check import Ran
 from tests.conftest import Repo, Result, RunCli, trees
-from tests.stories import approve, checks, only, publish, story
+from tests.stories import approve, checks, only, publish, story, used, used_json
 from tests.tools import PYTHON, RUNNER, lines, settings
 
 DISCOUNT = "src/discount.ts"
@@ -140,10 +140,9 @@ def test_an_approved_surviving_mutant_passes_and_is_listed(js_repo: Repo, run_cl
     assert result.code == 0
     assert result.out.splitlines() == [
         "PASS mutation: 1 mutant in 1 file: 0 killed, 1 approved",
-        "Approvals used:",
-        f"  {ID}",
+        *used(js_repo, ID),
     ]
-    assert json.loads(as_json.out)["approvalsUsed"] == [ID]
+    assert json.loads(as_json.out)["approvalsUsed"] == used_json(js_repo, ID)
     assert checks(as_json)["mutation"]["mutants"] == [
         {
             "file": DISCOUNT,
@@ -182,8 +181,7 @@ def test_an_approval_lets_only_its_own_mutant_through(js_repo: Repo, run_cli: Ru
     assert result.out.splitlines() == [
         f"FAIL mutation: 1 of 2 mutants not killed: {DISCOUNT}:2: * -> / "
         "[mutant:src/discount.ts:2:total * 0.5#1:*->/]",
-        "Approvals used:",
-        f"  {ID}",
+        *used(js_repo, ID),
     ]
 
 
@@ -775,8 +773,7 @@ def test_two_mutants_on_one_line_are_approved_one_at_a_time(js_repo: Repo, run_c
         f"FAIL mutation: 2 of 3 mutants not killed: {DISCOUNT}:1: && -> || "
         "[mutant:src/discount.ts:1:len >= 0 && total >= 100#1:&&->||], "
         f"{DISCOUNT}:1: >= -> > [mutant:src/discount.ts:1:total >= 100#1:>=->>]",
-        "Approvals used:",
-        f"  {equivalent}",
+        *used(js_repo, equivalent),
     ]
 
 

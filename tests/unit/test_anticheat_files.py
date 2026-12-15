@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import JS_FILES, PYTHON_FILES, Repo, Result, RunCli
-from tests.stories import approve, checks, only, publish, sha256, story
+from tests.stories import approve, caps_line, checks, only, publish, sha256, story, used, used_json
 
 NAME = "checks-unchanged"
 PASS = "PASS checks-unchanged: no file that decides how the checks run changed\n"
@@ -106,6 +106,7 @@ def test_a_story_that_changes_only_other_files_passes(js_repo: Repo, run_cli: Ru
             }
         ],
         "approvalsUsed": [],
+        "caps": caps_line(js_repo),
         "envScrubbed": 0,
     }
 
@@ -455,15 +456,12 @@ def test_an_approved_protected_path_passes_and_the_approval_is_listed(
         0,
         [
             PASS.rstrip("\n") + ", 2 approved",
-            "Approvals used:",
-            "  protected-path:package.json",
-            "  protected-path:tsconfig.json",
+            *used(js_repo, "protected-path:package.json", "protected-path:tsconfig.json"),
         ],
     )
-    assert json.loads(as_json.out)["approvalsUsed"] == [
-        "protected-path:package.json",
-        "protected-path:tsconfig.json",
-    ]
+    assert json.loads(as_json.out)["approvalsUsed"] == used_json(
+        js_repo, "protected-path:package.json", "protected-path:tsconfig.json"
+    )
     assert json.loads(as_json.out)["ok"] is True
 
 
@@ -478,11 +476,12 @@ def test_an_approval_covers_only_its_own_path(js_repo: Repo, run_cli: RunCli) ->
         1,
         [
             FAIL + item("package.json", "check settings, scripts changed"),
-            "Approvals used:",
-            "  protected-path:tsconfig.json",
+            *used(js_repo, "protected-path:tsconfig.json"),
         ],
     )
-    assert json.loads(as_json.out)["approvalsUsed"] == ["protected-path:tsconfig.json"]
+    assert json.loads(as_json.out)["approvalsUsed"] == used_json(
+        js_repo, "protected-path:tsconfig.json"
+    )
     assert json.loads(as_json.out)["ok"] is False
 
 

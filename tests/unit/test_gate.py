@@ -9,6 +9,7 @@ import pytest
 from gauntlet import gate_checks
 from gauntlet.errors import UsageError
 from tests.conftest import Repo, Result, RunCli, check_lines
+from tests.stories import caps_line
 
 NO_PLAN = "SKIP scenarios: no .gauntlet/plan.md"
 NO_LINTER = "SKIP rules: no linter configured"
@@ -25,6 +26,11 @@ ANTI_CHEAT = [
 PLAN_CHECKS = [
     f"SKIP {name}: no .gauntlet/plan.md"
     for name in ("plan", "plan-unchanged", "plan-drift", "part-size", "scenario-tests-locked")
+]
+CONVENTIONS = [
+    "SKIP branch-name: 0 other branch names known, 10 needed",
+    "SKIP commit-format: 2 commits on the base branch, 10 needed",
+    "SKIP pr-template: no pull request template",
 ]
 DEPS = [
     "PASS deps: 1 import, no new cycle or forbidden import",
@@ -86,6 +92,9 @@ def test_a_story_branch_with_nothing_configured_passes_with_skips(
         CLEAN,
         *ANTI_CHEAT,
         *PLAN_CHECKS,
+        CONVENTIONS[0],
+        "SKIP commit-format: 1 commit on the base branch, 10 needed",
+        CONVENTIONS[2],
         "SKIP lint: no command configured",
         NO_LINTER,
         "SKIP types: no command configured",
@@ -108,6 +117,7 @@ def test_every_command_that_exits_with_0_passes(repo: Repo, run_cli: RunCli) -> 
         CLEAN,
         *ANTI_CHEAT,
         *PLAN_CHECKS,
+        *CONVENTIONS,
         "PASS lint: true",
         NO_LINTER,
         "PASS types: no errors",
@@ -131,6 +141,7 @@ def test_a_failing_command_fails_the_gate_and_later_checks_still_run(
         CLEAN,
         *ANTI_CHEAT,
         *PLAN_CHECKS,
+        *CONVENTIONS,
         "FAIL lint: exit code 3: echo 'cart.ts: unused variable'; exit 3",
         "cart.ts: unused variable",
         NO_LINTER,
@@ -360,8 +371,9 @@ def test_only_refuses_an_unknown_check(js_repo: Repo, run_cli: RunCli) -> None:
     assert (
         "clean-tree, secrets, no-skip-only, no-suppressions, checks-unchanged, protected-files, "
         "test-count, assertions-kept, plan, plan-unchanged, plan-drift, part-size, "
-        "scenario-tests-locked, lint, rules, types, deps, deps-audit, test, coverage, crap, "
-        "scenarios, mutation, unit-repeat, bench, review-quotes"
+        "scenario-tests-locked, branch-name, commit-format, pr-template, lint, rules, types, "
+        "deps, deps-audit, test, coverage, crap, scenarios, mutation, unit-repeat, bench, "
+        "review-quotes"
     ) in result.err.replace("'", "")
     assert result.out == ""
 
@@ -387,6 +399,7 @@ def test_json_prints_one_object_and_keeps_the_next_line_on_stderr(
             },
             *as_json(ANTI_CHEAT),
             *as_json(PLAN_CHECKS),
+            *as_json(CONVENTIONS),
             {"name": "lint", "status": "pass", "detail": "true"},
             {"name": "rules", "status": "skip", "detail": "no linter configured"},
             {
@@ -406,6 +419,7 @@ def test_json_prints_one_object_and_keeps_the_next_line_on_stderr(
             *as_json(SLOW_AFTER_FAILURE),
         ],
         "approvalsUsed": [],
+        "caps": caps_line(js_repo),
         "envScrubbed": 0,
     }
     assert len(result.out.splitlines()) == 1

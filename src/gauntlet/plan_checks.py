@@ -226,6 +226,18 @@ def continues_record(root: Path, base: str, other: str, recorded_sha: str | None
     return sha.strip() != base and _is_ancestor(root, sha.strip(), "HEAD")
 
 
+def continues_story_of(root: Path, base: str, branch: str) -> bool:
+    """Whether HEAD continues the commit the plan approval or the lock record of `branch`
+    holds. Without such a record it does not, whatever the branch refs say."""
+    found = approvals.plan_records(root, base).get(branch)
+    sha = (found[1] if found else None) or _lock_branch_commits(root).get(branch)
+    return sha is not None and continues_record(root, base, branch, sha)
+
+
+def has_lock_record(root: Path, branch: str) -> bool:
+    return branch in _lock_branch_commits(root)
+
+
 def _entry_commit(entries: object) -> str | None:
     if not isinstance(entries, list) or not entries:
         return None
@@ -255,7 +267,7 @@ def _lock_branch_commits(root: Path) -> dict[str, str]:
 
 def _renamed_approval(story: Story, plan: Absent) -> str | None:
     root, base = story.scope.context.root, story.scope.context.base
-    records = approvals.plan_records(root)
+    records = approvals.plan_records(root, base)
     lock_commits = _lock_branch_commits(root)
     if plan.branch is not None:
         sha = (records[plan.branch][1] if plan.branch in records else None) or lock_commits.get(
@@ -286,7 +298,7 @@ def _matches_other_approval(
 def _reheaded_approval(story: Story, plan: Plan) -> str | None:
     root, base = story.scope.context.root, story.scope.context.base
     lock_commits = _lock_branch_commits(root)
-    for other, (digest, sha) in sorted(approvals.plan_records(root).items()):
+    for other, (digest, sha) in sorted(approvals.plan_records(root, base).items()):
         if other != story.branch and _matches_other_approval(
             root, base, other, digest, sha or lock_commits.get(other), plan.content_hash
         ):

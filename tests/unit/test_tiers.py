@@ -5,7 +5,7 @@ import pytest
 from gauntlet import tiers
 from gauntlet.tiers import Tier
 from tests.conftest import JS_FILES, Repo, RunCli
-from tests.stories import approve, publish, story
+from tests.stories import approve, caps_line, publish, story
 
 TIER_0 = "tier 0: docs only, no review needed beyond a glance"
 TIER_1 = "tier 1: one owner reviews scenarios and proof"
@@ -82,7 +82,8 @@ def test_the_tier_line_follows_the_baseline_line_and_never_fails_the_gate(
     assert result.code == 0
     assert result.out.splitlines()[0].startswith("baseline ")
     assert result.out.splitlines()[1] == f"tier 2: risky files changed (src/cart.ts): {TIER_2}"
-    assert result.out.splitlines()[2].startswith("PASS clean-tree: ")
+    assert result.out.splitlines()[2] == caps_line(js_repo)
+    assert result.out.splitlines()[3].startswith("PASS clean-tree: ")
     assert result.out.count("tier ") == 1
 
 

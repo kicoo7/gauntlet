@@ -95,6 +95,10 @@ class Config:
     mutation: Mutation = Mutation()
     repeat_count: int = 3
     bench: Bench | None = None
+    max_step_returns: int = 3
+    max_total_returns: int = 6
+    coder_timebox_min: int = 60
+    coder_token_cap: int = 1_000_000
     extra: Mapping[str, Json] = field(default_factory=dict[str, Json])
 
 
@@ -336,6 +340,10 @@ _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "mutation": ("mutation", _mutation),
     "repeatCount": ("repeat_count", _repeat_count),
     "bench": ("bench", _bench),
+    "maxStepReturns": ("max_step_returns", _whole_number),
+    "maxTotalReturns": ("max_total_returns", _whole_number),
+    "coderTimeboxMin": ("coder_timebox_min", _whole_number),
+    "coderTokenCap": ("coder_token_cap", _whole_number),
 }
 
 
@@ -351,22 +359,40 @@ def _model_keys(value: Json, trail: str = "") -> Iterator[str]:
             yield from _model_keys(inner, f"{trail}[{index}]")
 
 
+def _parse(text: str, where: str) -> dict[str, Json]:
+    try:
+        raw = cast(Json, json.loads(text))
+    except ValueError as error:
+        raise UsageError(f"{where} cannot be read as JSON: {error}", FIX) from error
+    if not isinstance(raw, dict):
+        raise UsageError(f"{where} must hold one JSON object", FIX)
+    return raw
+
+
 def _read(path: Path) -> dict[str, Json]:
     try:
-        raw = cast(Json, json.loads(path.read_text(encoding="utf-8")))
+        text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError) as error:
+    except OSError as error:
         raise UsageError(f"{CONFIG_FILE} cannot be read as JSON: {error}", FIX) from error
-    if not isinstance(raw, dict):
-        raise UsageError(f"{CONFIG_FILE} must hold one JSON object", FIX)
-    return raw
+    return _parse(text, CONFIG_FILE)
 
 
 def load(root: Path) -> Config:
     """The settings in the checkout's `.gauntlet.json`, with a default for every key the file
     leaves out. Keys this version does not know are kept in `extra`."""
-    raw = _read(root / CONFIG_FILE)
+    return _config(root, _read(root / CONFIG_FILE))
+
+
+def load_at(root: Path, commit: str) -> Config:
+    """The settings as `.gauntlet.json` is at `commit`, for the settings an uncommitted or
+    branch edit must not change, such as the caps on the Coder."""
+    text = git_ops.try_git("show", f"{commit}:{CONFIG_FILE}", cwd=root)
+    return _config(root, _parse(text, f"{CONFIG_FILE} at {commit[:12]}") if text else {})
+
+
+def _config(root: Path, raw: dict[str, Json]) -> Config:
     pinned = next(_model_keys(raw), None)
     if pinned:
         raise UsageError(

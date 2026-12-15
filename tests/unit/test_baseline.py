@@ -200,6 +200,7 @@ def test_only_loads_no_baseline(repo: Repo, run_cli: RunCli, created: list[str])
     assert sorted(json.loads(as_json.out)) == [
         "approvalsUsed",
         "base",
+        "caps",
         "checks",
         "envScrubbed",
         "ok",
@@ -222,6 +223,7 @@ def test_json_names_the_baseline_and_whether_it_was_cached(repo: Repo, run_cli: 
         "tier",
         "checks",
         "approvalsUsed",
+        "caps",
         "envScrubbed",
     ]
     assert (len(first.out.splitlines()), len(second.out.splitlines())) == (1, 1)

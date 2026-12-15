@@ -5,18 +5,32 @@ import signal
 import sys
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
+from pathlib import Path
 from typing import NamedTuple
 
-from gauntlet import __version__, config, gate, git_ops, locks, rules
-from gauntlet.errors import EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE, UsageError
+from gauntlet import (
+    __version__,
+    anticheat,
+    approvals,
+    caps,
+    config,
+    gate,
+    git_ops,
+    locks,
+    plan_checks,
+    rules,
+    state,
+)
+from gauntlet import plan as plan_file
+from gauntlet.anticheat import many
+from gauntlet.config import Config
+from gauntlet.errors import EXIT_ASK_USER, EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE, UsageError
+from gauntlet.plan import Absent
 
 PROG = "gauntlet-next"
 HOOK_API = 1
 NOT_BUILT = (
     "sabotage",
-    "approve",
-    "attempt",
-    "clock",
     "init-scan",
     "check-freshness",
     "checks",
@@ -50,7 +64,110 @@ def _gate(args: argparse.Namespace) -> Outcome:
         args.base, args.only, args.json, args.no_baseline_cache, args.part, args.fast
     )
     verdict = gate.run(root, settings, options)
+    if verdict.stop:
+        return Outcome(EXIT_ASK_USER, verdict.next_step)
     return Outcome(EXIT_OK if verdict.ok else EXIT_CHECK_FAILED, verdict.next_step)
+
+
+def _approval_branch(root: Path, settings: Config) -> str:
+    branch = git_ops.current_branch(root)
+    if branch is None or branch == settings.default_branch:
+        where = "on no branch" if branch is None else f"on the default branch '{branch}'"
+        raise UsageError(
+            f"HEAD is {where}, and approvals are kept for a story branch",
+            f"switch to the story branch, then run {PROG} approve again",
+        )
+    return branch
+
+
+def _approve_plan(root: Path, settings: Config, branch: str, head: str) -> Outcome:
+    plan = plan_file.read(root, branch)
+    if isinstance(plan, Absent):
+        raise UsageError(
+            f"{plan.reason}, so there is no plan to approve",
+            f"write the plan of '{branch}' to {plan_file.PLAN_FILE}, then ask the user again",
+        )
+    problems = plan_checks.problems(plan, settings)
+    if problems:
+        raise UsageError(
+            f"{plan_file.PLAN_FILE} is not a plan a story can be held to: {'; '.join(problems)}",
+            f"correct {plan_file.PLAN_FILE}, then ask the user to confirm it again",
+        )
+    local = anticheat.local_files(root, settings)
+    approvals.approve_plan(root, branch, plan.content_hash, local, head)
+    files = f": {', '.join(local)}" if local else ""
+    print(
+        f"approved the plan of '{branch}' at {head[:12]}, its scenarios and tasks hashed as "
+        f"{plan.content_hash[:12]}, {many(len(local), 'local file')} recorded{files}",
+        flush=True,
+    )
+    return Outcome(
+        EXIT_OK, "start the story: commit the scenario tests alone, before any product code"
+    )
+
+
+def _extend_caps(root: Path, branch: str, head: str, part: int | None) -> Outcome:
+    branch, number, _, _ = caps.counted(root, branch, part)
+    times = approvals.extend_caps(root, branch, number, head)
+    _, _, limit, source = caps.counted(root, branch, number)
+    print(
+        f"extended the caps of part {number} of '{branch}' at {head[:12]}, "
+        f"{many(times, 'time')} in all: "
+        f"{limit.step_returns} returns per step, {limit.total_returns} in all, "
+        f"{limit.minutes} Coder minutes, {limit.tokens} Coder tokens\n{source}",
+        flush=True,
+    )
+    return Outcome(
+        EXIT_OK, "go on with the story where it stopped, without recording that return again"
+    )
+
+
+def _item(args: argparse.Namespace) -> str:
+    """The approval id the command line names: `unlock-test S1` stands for `unlock-test:S1`."""
+    if args.scenario is None:
+        item = args.item
+    elif args.item == "unlock-test":
+        item = f"{approvals.UNLOCK_TEST}{args.scenario}"
+    else:
+        raise UsageError(
+            f"'{args.item}' takes no second word, only unlock-test takes a scenario id"
+        )
+    if not approvals.is_approvable(item):
+        raise UsageError(
+            f"'{item}' is not an approval id the gate prints",
+            "copy the id from the square brackets of the failing check, quoted as one word",
+        )
+    return item
+
+
+def _approve(args: argparse.Namespace) -> Outcome:
+    root = config.repo_root()
+    settings = config.load(root)
+    branch = _approval_branch(root, settings)
+    head = git_ops.git("rev-parse", "HEAD", cwd=root).strip()
+    if args.part is not None and args.item != "extend-caps":
+        raise UsageError("--part goes with approve extend-caps only")
+    if args.item == "plan" and args.scenario is None:
+        return _approve_plan(root, settings, branch, head)
+    if args.item == "extend-caps" and args.scenario is None:
+        return _extend_caps(root, branch, head, args.part)
+    item = _item(args)
+    approvals.approve_item(root, branch, item, head)
+    print(f"approved {item} on '{branch}' at {head[:12]}", flush=True)
+    return Outcome(EXIT_OK, f"run {PROG} gate again, it lists the approval under Approvals used")
+
+
+def _attempt(args: argparse.Namespace) -> Outcome:
+    root = config.repo_root()
+    found = caps.attempt(root, args.step, args.part)
+    return Outcome(found.code, found.next_step)
+
+
+def _clock(args: argparse.Namespace) -> Outcome:
+    root = config.repo_root()
+    tokens = getattr(args, "tokens", None)
+    found = caps.clock(root, args.action, args.part, tokens)
+    return Outcome(found.code, found.next_step)
 
 
 def _tree_create(args: argparse.Namespace) -> Outcome:
@@ -132,6 +249,9 @@ _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "tree": _tree,
     "rule": _rule,
     "lock": _lock,
+    "approve": _approve,
+    "attempt": _attempt,
+    "clock": _clock,
     "exclude-local": _exclude_local,
     "hook-api": _hook_api,
     "version": _version,
@@ -163,6 +283,44 @@ def _add_lock_actions(lock: argparse.ArgumentParser) -> None:
         metavar="REF",
         help="compare with the commit where HEAD left REF (default: origin/<default branch>)",
     )
+
+
+def _add_part(parser: argparse.ArgumentParser, what: str) -> None:
+    parser.add_argument(
+        "--part", metavar="N", type=_part, help=f"{what} (default: the plan's first part)"
+    )
+
+
+def _tokens(value: str) -> int:
+    if not (value.isascii() and value.isdecimal()):
+        raise argparse.ArgumentTypeError(f"'{value}' is not a whole number of tokens")
+    return int(value)
+
+
+def _add_approve(approve: argparse.ArgumentParser) -> None:
+    approve.add_argument(
+        "item",
+        help="plan, extend-caps, or the approval id a failing check prints in square brackets",
+    )
+    approve.add_argument("scenario", nargs="?", help="the scenario id after unlock-test")
+    _add_part(approve, "the part whose caps extend-caps extends")
+
+
+def _add_attempt(attempt: argparse.ArgumentParser) -> None:
+    attempt.add_argument("step", choices=state.STEPS, help="the step that returns to the Coder")
+    _add_part(attempt, "the part the return counts for")
+
+
+def _add_clock_actions(clock: argparse.ArgumentParser) -> None:
+    actions = clock.add_subparsers(dest="action", required=True, metavar="<action>")
+    resume = actions.add_parser("resume", help="start the Coder clock before a Coder turn")
+    pause = actions.add_parser("pause", help="stop the Coder clock after a Coder turn")
+    pause.add_argument(
+        "--tokens", metavar="N", type=_tokens, help="the tokens the Coder's turn used"
+    )
+    status = actions.add_parser("status", help="show the Coder's working time and tokens")
+    for parser in (resume, pause, status):
+        _add_part(parser, "the part the clock counts for")
 
 
 def _part(value: str) -> int:
@@ -212,6 +370,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_lock_actions(
         commands.add_parser("lock", help="lock the scenario tests before the product code")
     )
+    _add_approve(commands.add_parser("approve", help="record an approval of the user"))
+    _add_attempt(commands.add_parser("attempt", help="record a return to the Coder"))
+    _add_clock_actions(commands.add_parser("clock", help="count the Coder's working time"))
     commands.add_parser(
         "exclude-local", help="add Gauntlet's local .gauntlet/ paths to git's info/exclude"
     )

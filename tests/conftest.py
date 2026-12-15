@@ -10,7 +10,7 @@ from typing import NamedTuple, Protocol
 
 import pytest
 
-from gauntlet import cli, gate_checks, git_ops
+from gauntlet import cli, gate_checks, git_ops, state
 
 GIT_OPTIONS = ("-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false")
 
@@ -212,15 +212,18 @@ class Result(NamedTuple):
 
 _BASELINE_LINE = re.compile(r"baseline [0-9a-f]{12}: (cached|measured in \d+\.\ds)")
 _TIER_LINE = re.compile(r"tier [012]: ")
+_CAPS_LINE = re.compile(r"caps from |built-in caps: ")
 
 
 def check_lines(result: Result) -> list[str]:
     """The lines a gate run that loaded the baseline printed about its checks: all but the
-    first, which is about the baseline, and the line about the risk tier, which a whole gate
-    run prints after it."""
+    first, which is about the baseline, and the lines about the risk tier and where the caps
+    came from, which a whole gate run prints after it."""
     first, *rest = result.out.splitlines()
     assert _BASELINE_LINE.fullmatch(first), first
-    return rest[1:] if rest and _TIER_LINE.match(rest[0]) else rest
+    if rest and _TIER_LINE.match(rest[0]):
+        rest = rest[1:]
+    return rest[1:] if rest and _CAPS_LINE.match(rest[0]) else rest
 
 
 class RunCli(Protocol):
@@ -239,3 +242,24 @@ def run_cli(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str])
         return Result(code, captured.out, captured.err)
 
     return run
+
+
+class FakeTime:
+    """A clock the test moves by hand, in seconds since the epoch."""
+
+    def __init__(self) -> None:
+        self.at = 1_000_000.0
+
+    def __call__(self) -> float:
+        return self.at
+
+    def wait(self, minutes: float) -> None:
+        self.at += minutes * 60
+
+
+@pytest.fixture
+def fake_time(monkeypatch: pytest.MonkeyPatch) -> FakeTime:
+    """Give the Coder clock a time that moves only when the test says so."""
+    found = FakeTime()
+    monkeypatch.setattr(state, "now", found)
+    return found

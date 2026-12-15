@@ -9,6 +9,8 @@ from gauntlet import (
     anticheat,
     approvals,
     baseline,
+    caps,
+    conventions,
     gate_checks,
     git_ops,
     harden,
@@ -22,8 +24,9 @@ from gauntlet import (
 )
 from gauntlet import plan as plan_file
 from gauntlet.anticheat import Scope
-from gauntlet.approvals import Approvals
+from gauntlet.approvals import Approvals, Given
 from gauntlet.baseline import Baseline
+from gauntlet.caps import GateCaps
 from gauntlet.config import Config
 from gauntlet.gate_checks import Context, Result
 from gauntlet.plan import Absent, Plan
@@ -37,6 +40,7 @@ CHECKS = (
     "clean-tree",
     *anticheat.NAMES,
     *_PLAN,
+    *conventions.NAMES,
     LINT,
     linters.NAME,
     *quality.NAMES,
@@ -44,14 +48,23 @@ CHECKS = (
     *harden.NAMES,
 )
 ONLY = (*CHECKS, review_quotes.NAME)
-_STOP_SCENARIOS = CHECKS[1 : CHECKS.index(scenarios.NAME)]
-_BEFORE_SLOW = CHECKS[: CHECKS.index(harden.NAMES[0])]
+# A broken convention says nothing about whether the code works, so it skips no later check.
+_STOP_SCENARIOS = tuple(
+    name for name in CHECKS[1 : CHECKS.index(scenarios.NAME)] if name not in conventions.NAMES
+)
+_BEFORE_SLOW = tuple(
+    name for name in CHECKS[: CHECKS.index(harden.NAMES[0])] if name not in conventions.NAMES
+)
 _AGAIN = "gauntlet-next gate"
 
 
 class Verdict(NamedTuple):
+    """Whether no check failed, what the agent does next, and whether it must stop and ask the
+    user because the Coder spent more than its caps."""
+
     ok: bool
     next_step: str
+    stop: bool = False
 
 
 class _Run(NamedTuple):
@@ -93,6 +106,7 @@ _RUNNERS: tuple[tuple[tuple[str, ...], Callable[[str, _Run], Result]], ...] = (
     ((linters.NAME,), lambda name, run: linters.check(run.story.scope.context)),
     ((LINT,), _lint),
     (quality.NAMES, lambda name, run: quality.check(name, run.session)),
+    (conventions.NAMES, lambda name, run: conventions.check(name, run.story.scope)),
 )
 
 
@@ -111,14 +125,25 @@ def _show(result: Result) -> None:
         print(result.output, flush=True)
 
 
-def _approvals_used(done: Sequence[Result]) -> list[str]:
-    return list(dict.fromkeys(used for result in done for used in result.approvals))
+def _approvals_used(
+    done: Sequence[Result], approved: Approvals, extensions: Sequence[Given]
+) -> list[Given]:
+    """Each approval a check used, with the commit it was given at, then the extensions of the
+    caps in force for the part."""
+    ids = dict.fromkeys(used for result in done for used in result.approvals)
+    found = [approved.latest(item) or Given(item, "") for item in ids]
+    return found + list(extensions)
 
 
-def _show_approvals(done: Sequence[Result]) -> None:
-    used = _approvals_used(done)
+def _show_approvals(used: Sequence[Given]) -> None:
     if used:
-        print("\n".join(["Approvals used:", *(f"  {approval}" for approval in used)]), flush=True)
+        lines = [caps.approval_line(given) for given in used]
+        print("\n".join(["Approvals used:", *lines]), flush=True)
+
+
+def _used_entry(given: Given) -> dict[str, str]:
+    entry = {"id": given.id, "commit": given.commit}
+    return {**entry, "correction": given.correction} if given.correction else entry
 
 
 def _measured(found: Baseline) -> str:
@@ -137,17 +162,30 @@ def _entry(result: Result) -> dict[str, object]:
     return {**entry, **result.facts}
 
 
-def _as_json(
-    context: Context, measured: Baseline | None, tier: Tier | None, done: Sequence[Result]
-) -> dict[str, object]:
+class _Shown(NamedTuple):
+    """What a gate run prints besides its checks."""
+
+    measured: Baseline | None
+    tier: Tier | None
+    used: Sequence[Given]
+    limits: GateCaps
+    stop: Sequence[str]
+    reached: str | None = None
+
+
+def _as_json(context: Context, shown: _Shown, done: Sequence[Result]) -> dict[str, object]:
+    measured, tier = shown.measured, shown.tier
     found: dict[str, object] = {
         "ok": all(result.status != "fail" for result in done),
         "base": context.base,
         "baseline": {"sha": measured.sha, "cached": measured.cached} if measured else None,
         "tier": {"level": tier.level, "files": list(tier.files)} if tier else None,
         "checks": [_entry(result) for result in done],
-        "approvalsUsed": _approvals_used(done),
+        "approvalsUsed": [_used_entry(given) for given in shown.used],
+        "caps": shown.limits.source,
         "envScrubbed": len(gate_checks.scrubbed(os.environ, context.settings.env_keep)),
+        "notes": [note for note in (shown.limits.notice, shown.reached) if note] or None,
+        "stop": list(shown.stop) or None,
     }
     return {key: value for key, value in found.items() if value is not None}
 
@@ -156,6 +194,20 @@ _UNDO = "undo what the failing '{name}' check names"
 _ASK = f"{_UNDO}, or stop and ask the user to approve it"
 _FIXES = {
     **dict.fromkeys((*anticheat.NAMES, *_PLAN, quality.DEPS_AUDIT), _ASK),
+    conventions.BRANCH_NAME: (
+        "stop and ask the user to approve the branch name the failing '{name}' check names, or "
+        "to have it renamed, which needs the plan approved again"
+    ),
+    conventions.COMMIT_FORMAT: (
+        "reword the commit subjects the failing '{name}' check names to the form it expects"
+    ),
+    conventions.PR_TEMPLATE: (
+        f"add the headings the failing '{{name}}' check names to {conventions.PR_BODY}"
+    ),
+    scenarios.NAME: (
+        "fix the cause of the failing '{name}' check in product code, or, when a locked "
+        "scenario test is wrong itself, stop and ask the user to approve its unlock-test id"
+    ),
     **dict.fromkeys(anticheat.NEVER_APPROVED, _UNDO),
     quality.COVERAGE: "write tests that run the lines the failing '{name}' check names",
     harden.MUTATION: (
@@ -204,8 +256,10 @@ def _again(only: str | None) -> str:
     return f"{_AGAIN} --only {only}" if only == review_quotes.NAME else _AGAIN
 
 
-def _verdict(done: Sequence[Result], only: str | None) -> Verdict:
+def _verdict(done: Sequence[Result], only: str | None, stop: Sequence[str], part: int) -> Verdict:
     failed = [result for result in done if result.status == "fail"]
+    if stop:
+        return Verdict(False, caps.stop_step(part), stop=True)
     if failed:
         return Verdict(False, f"{_fix(failed[0])}, then run {_again(only)} again")
     if only == review_quotes.NAME:
@@ -245,17 +299,19 @@ def _baseline(root: Path, settings: Config, base: str, options: Options) -> Base
 
 
 def _scope(context: Context, approved: Approvals, measured: Baseline | None) -> Scope:
+    given = {given.id: given.commit for given in approved.given}
     if measured is None:
-        return Scope(context, approved.items, approved.local_files)
-    return Scope(context, approved.items, approved.local_files, measured.tests)
+        return Scope(context, approved.items, approved.local_files, given=given)
+    return Scope(context, approved.items, approved.local_files, measured.tests, given)
 
 
-def _planned(root: Path, branch: str | None, part: int | None) -> Plan | Absent:
-    """The plan of the branch, with the part the run names checked to be one of its parts."""
+def _planned(root: Path, branch: str | None, part: int | None) -> tuple[Plan | Absent, int]:
+    """(the plan of the branch, the part the run checks). The part the run names must be one of
+    the plan's parts, and a run without a plan or without --part checks part 1."""
     plan = plan_file.read(root, branch)
     if isinstance(plan, Plan):
-        plan_file.select_part(plan, part)
-    return plan
+        return plan, plan_file.select_part(plan, part)
+    return plan, part or 1
 
 
 def _tier(scope: Scope, options: Options) -> Tier | None:
@@ -268,6 +324,39 @@ def _tier(scope: Scope, options: Options) -> Tier | None:
     return tier
 
 
+def _limits(root: Path, branch: str | None, options: Options) -> GateCaps:
+    found = caps.for_gate(root, branch, options.part)
+    # Like the risk tier, where the caps came from is said for the change as a whole only.
+    if not (options.as_json or options.only):
+        print(found.source, flush=True)
+    if found.notice and not options.as_json:
+        print(f"note: {found.notice}", flush=True)
+    return found
+
+
+def _shown(
+    done: Sequence[Result],
+    measured: Baseline | None,
+    tier: Tier | None,
+    used: Sequence[Given],
+    limits: GateCaps,
+) -> _Shown:
+    """What the run prints after its checks. The Coder's caps stop only a run where a check
+    failed: a passing gate ends the loop of returns that the caps are there to stop."""
+    if any(result.status == "fail" for result in done):
+        return _Shown(measured, tier, used, limits, limits.over)
+    reached = f"{'; '.join(limits.over)}, but every check passed" if limits.over else None
+    return _Shown(measured, tier, used, limits, (), reached)
+
+
+def _show_end(shown: _Shown) -> None:
+    _show_approvals(shown.used)
+    if shown.reached:
+        print(f"note: {shown.reached}", flush=True)
+    if shown.stop:
+        print(f"STOP: {'; '.join(shown.stop)}", flush=True)
+
+
 def run(root: Path, settings: Config, options: Options) -> Verdict:
     """Load the plan and the approvals of the branch and the baseline of the base commit, run
     the checks in order, print one line for the baseline, one for the risk tier, one per check
@@ -278,7 +367,7 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
     base = git_ops.base_commit(root, settings.default_branch, options.base_ref)
     branch = git_ops.current_branch(root)
     approved = approvals.load(root, branch)
-    plan = _planned(root, branch, options.part)
+    plan, part = _planned(root, branch, options.part)
     measured = _baseline(root, settings, base, options)
     done: list[Result] = []
     with tempfile.TemporaryDirectory(prefix="gauntlet-gate-") as scratch:
@@ -286,13 +375,17 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
         scope = _scope(context, approved, measured)
         story = Story(scope, plan, branch, options.part, approved.plan_hash)
         tier = _tier(scope, options)
+        limits = _limits(root, branch, options)
         run = _Run(story, Session(scope, measured), options.fast, tier)
         for name in [options.only] if options.only else CHECKS:
             done.append(_check(name, run, done))
             if not options.as_json:
                 _show(done[-1])
+    # A check can record a test correction on an approval, so the approvals are read again.
+    used = _approvals_used(done, approvals.load(root, branch), limits.extensions)
+    shown = _shown(done, measured, tier, used, limits)
     if options.as_json:
-        print(json.dumps(_as_json(context, measured, tier, done)))
+        print(json.dumps(_as_json(context, shown, done)))
     else:
-        _show_approvals(done)
-    return _verdict(done, options.only)
+        _show_end(shown)
+    return _verdict(done, options.only, shown.stop, part)

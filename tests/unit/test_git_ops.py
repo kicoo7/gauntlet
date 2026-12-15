@@ -37,7 +37,8 @@ def test_exclude_local_paths_appends_once_and_keeps_what_was_there(repo: Repo) -
 
     assert once == (
         "*.log\n/.gauntlet/qa/\nscratch\n"
-        "/.gauntlet/plan.md\n/.gauntlet/approvals.json\n/.gauntlet/review.json\n/.gauntlet/cache/\n"
+        "/.gauntlet/plan.md\n/.gauntlet/approvals.json\n/.gauntlet/review.json\n"
+        "/.gauntlet/pr.md\n/.gauntlet/cache/\n"
     )
     assert exclude.read_text(encoding="utf-8") == once
     assert (repo.root / ".gitignore").read_text(encoding="utf-8") == ignore_file

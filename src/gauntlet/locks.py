@@ -5,8 +5,17 @@ it (which must change no product file), or the commit recorded by `gauntlet-next
 The `scenarios` check proves every locked scenario by running the locked commit's test and
 test-support files against the base commit and against a throwaway tree of HEAD. Later edits to
 test files are free: they cannot weaken the proof because the proof runs the locked version.
-Approving `unlock-test:<scenario>` moves that scenario's lock point to HEAD."""
 
+Approving `unlock-test:<scenario>` while HEAD is on commit A allows one correction: the
+scenario is locked again at the first commit after A that changes one of the scenario's test
+files, or at A itself until there is one. That commit must change no product file. The first
+run that sees it records it on the approval in `.gauntlet/approvals.json`, with a digest of
+every test and test-support file that differs between A and it. From then on it holds like any
+lock: edits after it are not part of the proof, and a rewritten history without it fails until
+the user approves again, unless the first commit after A that changes the scenario's test
+files leaves every test and test-support file as the recorded correction did."""
+
+import hashlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -16,6 +25,7 @@ from typing import NamedTuple, cast
 from gauntlet import approvals, ast_engine, atomic, git_ops
 from gauntlet import plan as plan_file
 from gauntlet.anticheat import Scope, many
+from gauntlet.approvals import Given
 from gauntlet.config import Config
 from gauntlet.errors import UsageError
 from gauntlet.gate_checks import (
@@ -67,6 +77,7 @@ class Resolved:
     invalid: tuple[str, ...]
     unlocked: tuple[str, ...]
     by_scenario: Mapping[str, tuple[str | None, tuple[str, ...]]]
+    notes: tuple[str, ...] = ()
 
 
 class Verdict(NamedTuple):
@@ -404,21 +415,183 @@ def _sync_records(
         _save(root, branch, updated)
 
 
+class _Found(NamedTuple):
+    """Where an approval locks a scenario again, or why it cannot."""
+
+    point: str | None
+    refused: str | None
+
+
+class _Correction(NamedTuple):
+    commit: str
+    product: tuple[str, ...]
+
+
+def _correction(
+    root: Path, settings: Config, given: str, files: Sequence[str], promoted: frozenset[str]
+) -> _Correction | None:
+    """The first commit after `given` that changes one of the scenario's test `files`, with
+    the product files it changes too."""
+    for commit in git_ops.commits_since(root, given):
+        if any(path in commit.files for path in files):
+            product = (p for p in commit.files if not _is_test_or_support(settings, p, promoted))
+            return _Correction(commit.sha, tuple(product))
+    return None
+
+
+def _tests_digest(
+    root: Path, settings: Config, given: str, commit: str, promoted: frozenset[str]
+) -> str:
+    """The SHA-256 of every test and test-support file that differs between the approval
+    commit `given` and `commit`: the same for a correction reworded or moved past product
+    commits while `given` stays in the history, and different once any test or helper around
+    it changed. A rebase that rewrites `given` needs a new approval anyway."""
+    changed, deleted = _support_delta(root, settings, given, commit, promoted)
+    summary = json.dumps([sorted(changed.items()), sorted(deleted)])
+    return hashlib.sha256(summary.encode()).hexdigest()
+
+
+def _is_from_base(root: Path, base: str, given: str) -> bool:
+    return _is_ancestor(root, base, given) and _is_ancestor(root, given, "HEAD")
+
+
+class _Unlock(NamedTuple):
+    """One `unlock-test` approval of a locked scenario and the scenario's test files."""
+
+    scenario: str
+    given: Given
+    files: tuple[str, ...]
+
+
+def _gone(unlock: _Unlock, correction: str) -> str:
+    scenario = unlock.scenario
+    return (
+        f"scenario test {scenario} was locked again at {correction[:12]} by "
+        f"unlock-test:{scenario}, which is not in the history of HEAD, and no commit after the "
+        f"approval makes the same change [unlock-test:{scenario}]"
+    )
+
+
+def _saved_point(scope: Scope, unlock: _Unlock, promoted: frozenset[str]) -> _Found:
+    """Where a recorded correction locks the scenario now: the correction itself, or a commit
+    that makes the same change when the history was rewritten."""
+    root, settings, base = scope.context.root, scope.context.settings, scope.context.base
+    correction = unlock.given.correction or ""
+    if _is_ancestor(root, correction, "HEAD") and not _is_ancestor(root, correction, base):
+        return _Found(correction, None)
+    found = _correction(root, settings, unlock.given.commit, unlock.files, promoted)
+    if (
+        found
+        and not found.product
+        and _tests_digest(root, settings, unlock.given.commit, found.commit, promoted)
+        == unlock.given.tests
+    ):
+        return _Found(found.commit, None)
+    return _Found(None, _gone(unlock, correction))
+
+
+def _new_point(
+    scope: Scope, branch: str | None, unlock: _Unlock, promoted: frozenset[str]
+) -> _Found:
+    """Where an approval without a recorded correction locks the scenario. The correction is
+    recorded on the approval the first time it is seen."""
+    root, settings, scenario = scope.context.root, scope.context.settings, unlock.scenario
+    given = unlock.given
+    found = _correction(root, settings, given.commit, unlock.files, promoted)
+    if found is None:
+        point = git_ops.git("rev-parse", "--verify", f"{given.commit}^{{commit}}", cwd=root)
+        return _Found(point.strip(), None)
+    if found.product:
+        return _Found(
+            None,
+            f"the correction of scenario test {scenario} in {found.commit[:12]} also changes "
+            f"product code ({_format_many(found.product)}): commit the corrected test alone "
+            f"[unlock-test:{scenario}]",
+        )
+    if branch is not None:
+        digest = _tests_digest(root, settings, given.commit, found.commit, promoted)
+        approvals.record_correction(root, branch, given, found.commit, digest)
+    return _Found(found.commit, None)
+
+
+def _scenario_files(
+    root: Path, settings: Config, base: str, commit: str, scenario: str
+) -> tuple[str, ...]:
+    """The test files that differ from the base commit at `commit` and hold a test of the
+    scenario there."""
+    before = git_ops.files_at(root, base)
+    changed = [
+        path
+        for path, blob in git_ops.files_at(root, commit).items()
+        if before.get(path) != blob and _is_test_file(settings, path)
+    ]
+    found = [
+        test.file
+        for name, source in _read_at(root, commit, changed)
+        for test in _in_source_quiet(name, source, [scenario], commit)
+    ]
+    return tuple(dict.fromkeys(found))
+
+
+type _Points = dict[str, tuple[str | None, tuple[str, ...]]]
+
+
+class _Relocked(NamedTuple):
+    """The scenarios `unlock-test` approvals lock again, with their new lock commits and test
+    files, why an approval cannot lock its scenario again, and notes on approvals that do not
+    count."""
+
+    points: _Points
+    refused: dict[str, str]
+    notes: list[str]
+
+
+def _relocked(
+    scope: Scope, branch: str | None, locked: Sequence[Locked], promoted: frozenset[str]
+) -> _Relocked:
+    root, settings, base = scope.context.root, scope.context.settings, scope.context.base
+    approved = approvals.load(root, branch)
+    found = _Relocked({}, {}, [])
+    for scenario in dict.fromkeys(test.scenario for test in locked):
+        given = approved.latest(f"unlock-test:{scenario}")
+        if given is None:
+            continue
+        if not _is_from_base(root, base, given.commit):
+            found.notes.append(
+                f"unlock-test:{scenario} was given at {given.commit[:12]}, which is not a commit "
+                "from the base commit to HEAD, so it does not count"
+            )
+            continue
+        old = tuple(dict.fromkeys(test.file for test in locked if test.scenario == scenario))
+        unlock = _Unlock(scenario, given, old)
+        point, refused = (
+            _saved_point(scope, unlock, promoted)
+            if given.correction
+            else _new_point(scope, branch, unlock, promoted)
+        )
+        if point is None:
+            found.refused[scenario] = refused or ""
+            continue
+        files = _scenario_files(root, settings, base, point, scenario) or old
+        found.points[scenario] = (point, tuple(dict.fromkeys(files)))
+    return found
+
+
 def _settle_locked(
     scope: Scope,
     record: Sequence[Locked],
     pure_firsts: Sequence[Locked],
     promoted: frozenset[str],
-) -> tuple[list[str], list[str], dict[str, tuple[str | None, tuple[str, ...]]]]:
+    relocked: _Relocked,
+) -> tuple[list[str], list[str], _Points]:
     root, settings, base = scope.context.root, scope.context.settings, scope.context.base
-    invalid: list[str] = []
+    invalid = list(dict.fromkeys(relocked.refused.values()))
     unlocked: list[str] = []
-    by_scenario: dict[str, tuple[str | None, tuple[str, ...]]] = {}
+    by_scenario: _Points = {}
     for is_recorded, test in [*((True, t) for t in record), *((False, t) for t in pure_firsts)]:
-        approval = f"unlock-test:{test.scenario}"
-        if approval in scope.approved:
-            unlocked.append(approval)
-            by_scenario[test.scenario] = (None, ())
+        if test.scenario in relocked.points:
+            unlocked.append(f"unlock-test:{test.scenario}")
+            by_scenario[test.scenario] = relocked.points[test.scenario]
         elif is_recorded:
             effective, problem = _record_problem(root, settings, base, test, promoted)
             if problem is not None:
@@ -450,7 +623,8 @@ def resolve(story: Story, *, persist: bool = False) -> Resolved:
     firsts = _first_commits(scope, ids, record, promoted)
     mixed = tuple(first for first in firsts if first.product)
     pure_firsts = [first.test for first in firsts if not first.product]
-    invalid, unlocked, by_scenario = _settle_locked(scope, record, pure_firsts, promoted)
+    relocked = _relocked(scope, story.branch, [*record, *pure_firsts], promoted)
+    invalid, unlocked, by_scenario = _settle_locked(scope, record, pure_firsts, promoted, relocked)
     if persist:
         _sync_records(
             root,
@@ -468,6 +642,14 @@ def resolve(story: Story, *, persist: bool = False) -> Resolved:
         invalid=tuple(invalid),
         unlocked=tuple(dict.fromkeys(unlocked)),
         by_scenario=by_scenario,
+        notes=(
+            *(
+                f"{scenario} locked again at {point[0][:12]} by unlock-test:{scenario}"
+                for scenario, point in relocked.points.items()
+                if point[0]
+            ),
+            *relocked.notes,
+        ),
     )
 
 
@@ -498,7 +680,7 @@ def _has_continued_other(story: Story, app_records: dict[str, tuple[str, str | N
 
 def _has_renamed_lock_or_approval(story: Story, plan: Absent) -> bool:
     root, base = story.scope.context.root, story.scope.context.base
-    app_records = approvals.plan_records(root)
+    app_records = approvals.plan_records(root, base)
     if plan.branch is not None:
         sha = _lock_sha(root, plan.branch) or (
             app_records[plan.branch][1] if plan.branch in app_records else None
@@ -534,13 +716,14 @@ def check(story: Story) -> Result:
         *(_mixed(first) for first in resolved.mixed),
         *resolved.invalid,
     ]
+    notes = "".join(f"; {note}" for note in resolved.notes)
     if failures:
-        return Result(NAME, "fail", "; ".join(failures), approvals=resolved.unlocked)
-    note = f", {len(resolved.unlocked)} approved" if resolved.unlocked else ""
+        return Result(NAME, "fail", "; ".join(failures) + notes, approvals=resolved.unlocked)
+    approved = f", {len(resolved.unlocked)} approved" if resolved.unlocked else ""
     return Result(
         NAME,
         "pass",
-        f"{many(len(resolved.locked), 'scenario test')} as locked{note}",
+        f"{many(len(resolved.locked), 'scenario test')} as locked{approved}{notes}",
         approvals=resolved.unlocked,
     )
 

@@ -1,6 +1,8 @@
+import fcntl
 import os
 import tempfile
-from contextlib import suppress
+from collections.abc import Generator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 
@@ -16,3 +18,14 @@ def write(path: Path, text: str) -> None:
     finally:
         with suppress(OSError):
             os.unlink(scratch)
+
+
+@contextmanager
+def exclusive(lock: Path) -> Generator[None]:
+    """Hold the lock file `lock` (made when missing) until the block ends. Two processes that
+    each read a file, change it and write it back inside such a block take turns, so neither
+    loses the other's change."""
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open("a", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
