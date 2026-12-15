@@ -164,6 +164,7 @@ class _Shown(NamedTuple):
     used: Sequence[Given]
     limits: GateCaps
     stop: Sequence[str]
+    reached: str | None = None
 
 
 def _as_json(context: Context, shown: _Shown, done: Sequence[Result]) -> dict[str, object]:
@@ -176,7 +177,7 @@ def _as_json(context: Context, shown: _Shown, done: Sequence[Result]) -> dict[st
         "checks": [_entry(result) for result in done],
         "approvalsUsed": [{"id": given.id, "commit": given.commit} for given in shown.used],
         "envScrubbed": len(gate_checks.scrubbed(os.environ, context.settings.env_keep)),
-        "notes": [shown.limits.notice] if shown.limits.notice else None,
+        "notes": [note for note in (shown.limits.notice, shown.reached) if note] or None,
         "stop": list(shown.stop) or None,
     }
     return {key: value for key, value in found.items() if value is not None}
@@ -251,7 +252,7 @@ def _again(only: str | None) -> str:
 def _verdict(done: Sequence[Result], only: str | None, stop: Sequence[str], part: int) -> Verdict:
     failed = [result for result in done if result.status == "fail"]
     if stop:
-        return Verdict(not failed, caps.stop_step(part), stop=True)
+        return Verdict(False, caps.stop_step(part), stop=True)
     if failed:
         return Verdict(False, f"{_fix(failed[0])}, then run {_again(only)} again")
     if only == review_quotes.NAME:
@@ -323,8 +324,25 @@ def _limits(root: Path, settings: Config, branch: str | None, options: Options) 
     return found
 
 
+def _shown(
+    done: Sequence[Result],
+    measured: Baseline | None,
+    tier: Tier | None,
+    used: Sequence[Given],
+    limits: GateCaps,
+) -> _Shown:
+    """What the run prints after its checks. The Coder's caps stop only a run where a check
+    failed: a passing gate ends the loop of returns that the caps are there to stop."""
+    if any(result.status == "fail" for result in done):
+        return _Shown(measured, tier, used, limits, limits.over)
+    reached = f"{'; '.join(limits.over)}, but every check passed" if limits.over else None
+    return _Shown(measured, tier, used, limits, (), reached)
+
+
 def _show_end(shown: _Shown) -> None:
     _show_approvals(shown.used)
+    if shown.reached:
+        print(f"note: {shown.reached}", flush=True)
     if shown.stop:
         print(f"STOP: {'; '.join(shown.stop)}", flush=True)
 
@@ -354,7 +372,7 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
             if not options.as_json:
                 _show(done[-1])
     used = _approvals_used(done, approved, limits.extensions)
-    shown = _Shown(measured, tier, used, limits, limits.over)
+    shown = _shown(done, measured, tier, used, limits)
     if options.as_json:
         print(json.dumps(_as_json(context, shown, done)))
     else:

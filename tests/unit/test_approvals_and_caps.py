@@ -242,6 +242,10 @@ def test_the_caps_are_reached_only_beyond_them(
     )
     assert one_more.code == 3
     assert "more than 1000000 (coderTokenCap)" in one_more.out
+    resumed = run(run_cli, js_repo, "clock", "resume")
+    assert resumed.code == 3
+    assert "STOP: the Coder used 1000001 tokens" in resumed.out
+    assert not state.clock(js_repo.root, BRANCH, 1).running
 
 
 def test_tokens_must_be_a_whole_number_and_go_with_a_pause_only(
@@ -373,42 +377,69 @@ def test_a_failing_gate_within_the_caps_fails_as_usual(
     assert "stop" not in json.loads(result.out)
 
 
-def test_a_passing_gate_beyond_the_caps_stops_as_well(
+def test_a_failing_gate_beyond_the_token_cap_stops(
     js_repo: Repo, run_cli: RunCli, fake_time: FakeTime
 ) -> None:
-    story(js_repo, plan=None)
-    js_repo.write(js_repo.source, "export const total = 1;\n")
-    js_repo.commit("Change the cart")
+    failing_story(js_repo)
     run(run_cli, js_repo, "clock", "resume")
-    fake_time.wait(90)
+    run(run_cli, js_repo, "clock", "pause", "--tokens", "1000001")
 
     result = run(run_cli, js_repo, "gate", "--fast")
-    as_json = json.loads(run(run_cli, js_repo, "gate", "--fast", "--json").out)
 
     assert result.code == 3
-    assert "FAIL" not in result.out
     assert result.out.splitlines()[-1] == (
-        "STOP: the Coder worked 90.0 minutes, more than 60 (coderTimeboxMin)"
+        "STOP: the Coder used 1000001 tokens, more than 1000000 (coderTokenCap)"
     )
     assert result.next_lines[0].startswith(STOP)
-    assert as_json["ok"] is True
-    assert as_json["stop"] == ["the Coder worked 90.0 minutes, more than 60 (coderTimeboxMin)"]
 
 
-def test_a_gate_within_the_caps_after_an_extension_goes_on(
-    js_repo: Repo, run_cli: RunCli, fake_time: FakeTime
+@pytest.mark.parametrize(
+    ("tokens", "minutes", "reached"),
+    [
+        ("10", 90, "the Coder worked 90.0 minutes, more than 60 (coderTimeboxMin)"),
+        ("1000001", 0, "the Coder used 1000001 tokens, more than 1000000 (coderTokenCap)"),
+    ],
+)
+def test_a_passing_gate_beyond_a_cap_goes_on_and_notes_the_cap(
+    js_repo: Repo,
+    run_cli: RunCli,
+    fake_time: FakeTime,
+    tokens: str,
+    minutes: int,
+    reached: str,
 ) -> None:
     story(js_repo, plan=None)
     js_repo.write(js_repo.source, "export const total = 1;\n")
     js_repo.commit("Change the cart")
     run(run_cli, js_repo, "clock", "resume")
+    fake_time.wait(minutes)
+    run(run_cli, js_repo, "clock", "pause", "--tokens", tokens)
+
+    result = run(run_cli, js_repo, "gate", "--fast")
+    as_json = run(run_cli, js_repo, "gate", "--fast", "--json")
+
+    assert result.code == as_json.code == 0
+    assert result.out.splitlines()[-1] == f"note: {reached}, but every check passed"
+    assert "STOP" not in result.out
+    assert result.next_lines == ["next: the gate passed, continue to review"]
+    assert json.loads(as_json.out)["notes"] == [f"{reached}, but every check passed"]
+    assert "stop" not in json.loads(as_json.out)
+
+
+def test_a_failing_gate_within_the_caps_after_an_extension_fails_as_usual(
+    js_repo: Repo, run_cli: RunCli, fake_time: FakeTime
+) -> None:
+    failing_story(js_repo)
+    run(run_cli, js_repo, "clock", "resume")
     fake_time.wait(90)
+    run(run_cli, js_repo, "clock", "pause", "--tokens", "1500000")
     run(run_cli, js_repo, "approve", "extend-caps")
 
     result = run(run_cli, js_repo, "gate", "--fast")
 
-    assert result.code == 0
+    assert result.code == 1
     assert "STOP" not in result.out
+    assert "note:" not in result.out
 
 
 def test_the_token_notice_is_in_the_json_once(
