@@ -512,7 +512,7 @@ def test_clean_tree_fails_when_a_local_gauntlet_path_is_tracked_by_git(
     ]
 
 
-def test_ad2_untracking_local_paths_does_not_fail_plan_drift_or_part_size(
+def test_untracking_local_paths_passes_plan_drift_and_part_size(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     from tests.stories import plan_text, publish, write_plan
@@ -530,7 +530,7 @@ def test_ad2_untracking_local_paths_does_not_fail_plan_drift_or_part_size(
     assert run_cli("gate", "--only", "part-size", cwd=js_repo.root).code == 0
 
 
-def test_ad_minor_case_insensitive_tracked_local_and_readonly_exclude(
+def test_tracked_local_paths_match_case_insensitively_and_readonly_exclude_is_usage_error(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     js_repo.story_branch()
