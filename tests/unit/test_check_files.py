@@ -5,6 +5,7 @@ import pytest
 from gauntlet import check_files
 from gauntlet.check_files import (
     kind,
+    only_setup_parts_changed,
     parts_changed,
     snapshot,
     snapshot_changed,
@@ -196,6 +197,115 @@ def test_the_rule_folders_that_setup_writes_are_the_ones_given() -> None:
     assert written_by_setup("lint/rules/no-raw-fetch.yml", folders)
     assert written_by_setup("lint/tests/no-raw-fetch-test.yml", folders)
     assert not written_by_setup("rules/no-raw-fetch.yml", folders)
+
+
+SHOP_PACKAGE = {
+    "name": "shop",
+    "scripts": {"test": "vitest run"},
+    "dependencies": {"zod": "^3.0.0"},
+}
+SHOP_PYPROJECT = """\
+[project]
+name = "shop"
+dependencies = ["httpx>=0.27"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+"""
+
+
+@pytest.mark.parametrize(
+    "added",
+    [
+        {"eslintConfig": {"rules": {"no-debugger": "error"}}},
+        {"lint-staged": {"*.ts": "oxlint"}},
+        {"husky": {"hooks": {"pre-commit": "lint-staged"}}},
+        {"scripts": {"test": "vitest run", "prepare": "husky"}},
+        {"scripts": {"prepare": "husky", "test": "vitest run"}, "lint-staged": {"*.ts": "oxlint"}},
+    ],
+)
+def test_a_package_json_that_changed_only_in_what_setup_writes_is_told_apart(
+    added: dict[str, object],
+) -> None:
+    then, now = json.dumps(SHOP_PACKAGE), json.dumps({**SHOP_PACKAGE, **added}, indent=2)
+
+    assert only_setup_parts_changed("package.json", then, now)
+    assert only_setup_parts_changed("apps/web/package.json", now, then)
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"dependencies": {"zod": "^4.0.0"}},
+        {"devDependencies": {"husky": "^9.0.0"}},
+        {"scripts": {"test": "jest"}},
+        {"scripts": {"test": "vitest run", "lint": "oxlint"}},
+        {"scripts": {"prepare": "husky"}},
+        {"eslintIgnore": ["dist"]},
+        {"jest": {"bail": True}},
+        {"name": "store"},
+    ],
+)
+def test_a_package_json_that_changed_anywhere_else_is_changed(changed: dict[str, object]) -> None:
+    then, now = json.dumps(SHOP_PACKAGE), json.dumps({**SHOP_PACKAGE, **changed})
+
+    assert not only_setup_parts_changed("package.json", then, now)
+
+
+def test_a_prepare_script_alone_is_what_setup_writes_when_there_were_no_scripts() -> None:
+    then = json.dumps({"name": "shop"})
+    now = json.dumps({"name": "shop", "scripts": {"prepare": "husky"}})
+
+    assert only_setup_parts_changed("package.json", then, now)
+
+
+@pytest.mark.parametrize(
+    "added",
+    [
+        "[tool.ruff]\nline-length = 100\n",
+        '[tool.ruff.lint]\nselect = ["B006"]\n',
+        '[tool.ruff]\nline-length = 100\n\n[tool.ruff.lint]\nselect = ["B006"]\n',
+    ],
+)
+def test_a_pyproject_that_changed_only_in_its_ruff_tables_is_told_apart(added: str) -> None:
+    now = f"{SHOP_PYPROJECT}\n{added}"
+
+    assert only_setup_parts_changed("pyproject.toml", SHOP_PYPROJECT, now)
+    assert only_setup_parts_changed("services/api/pyproject.toml", now, SHOP_PYPROJECT)
+    assert only_setup_parts_changed(
+        "pyproject.toml", '[project]\nname = "shop"\n', ('[project]\nname = "shop"\n\n' + added)
+    )
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        SHOP_PYPROJECT.replace("0.27", "0.28"),
+        SHOP_PYPROJECT.replace('["tests"]', '["tests", "spec"]'),
+        SHOP_PYPROJECT + "\n[tool.mypy]\nstrict = true\n",
+        SHOP_PYPROJECT + "\n[tool.black]\nline-length = 100\n",
+        SHOP_PYPROJECT + '\n[dependency-groups]\ndev = ["ruff"]\n',
+    ],
+)
+def test_a_pyproject_that_changed_anywhere_else_is_changed(now: str) -> None:
+    assert not only_setup_parts_changed("pyproject.toml", SHOP_PYPROJECT, now)
+
+
+@pytest.mark.parametrize(
+    ("path", "broken"),
+    [("package.json", "{"), ("package.json", "[]"), ("pyproject.toml", "[tool")],
+)
+def test_a_manifest_that_does_not_parse_counts_as_changed(path: str, broken: str) -> None:
+    whole = json.dumps(SHOP_PACKAGE) if path == "package.json" else SHOP_PYPROJECT
+
+    assert not only_setup_parts_changed(path, broken, whole)
+    assert not only_setup_parts_changed(path, whole, broken)
+    assert not only_setup_parts_changed(path, broken, broken)
+
+
+def test_what_setup_writes_inside_a_manifest_is_part_of_what_the_gate_protects() -> None:
+    assert set(check_files.SETUP_PKG_KEYS) <= set(check_files.PKG_KEYS)
+    assert set(check_files.SETUP_PY_TABLES) <= set(check_files.PY_TABLES)
 
 
 @pytest.mark.parametrize("glob", check_files.RULE_CONFIGS)

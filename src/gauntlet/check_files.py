@@ -7,7 +7,7 @@ import os
 import posixpath
 import re
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path, PurePosixPath
 from typing import cast
 
@@ -109,6 +109,11 @@ PKG_KEYS = (
 PY_TABLES = ("pytest", "coverage", "ruff", "mypy", "pylint", "pyright", "flake8", "tox")
 RULES_CONFIG = "sgconfig.yml"
 SETUP_WRITES = (".gauntlet.json", ".gauntlet/**", RULES_CONFIG, *RULE_CONFIGS, *HOOKS)
+# What setup and learn write inside a manifest: some of `PKG_KEYS`, the script that installs
+# the git hooks, and some of `PY_TABLES`.
+SETUP_PKG_KEYS = ("eslintConfig", "lint-staged", "husky")
+SETUP_PKG_SCRIPTS = ("prepare",)
+SETUP_PY_TABLES = ("ruff",)
 
 _KINDS = (
     ("Gauntlet configuration", GAUNTLET),
@@ -266,6 +271,52 @@ def parts_changed(path: str, then: str | None, now: str | None) -> str | None:
         return "does not parse " + ("on the base commit" if before is None else "now")
     moved = sorted(key for key in {*before, *after} if before.get(key) != after.get(key))
     return f"{', '.join(moved)} changed" if moved else None
+
+
+def _without(data: dict[str, object], key: str, owned: Callable[[str], bool]) -> dict[str, object]:
+    """`data` without the entries of the table `data[key]` whose name is `owned`, and without
+    that table when nothing is left of it."""
+    inner = data.get(key)
+    if not isinstance(inner, dict):
+        return data
+    entries = cast(dict[str, object], inner).items()
+    kept = {name: value for name, value in entries if not owned(name)}
+    rest = {name: value for name, value in data.items() if name != key}
+    return {**rest, key: kept} if kept else rest
+
+
+def _pkg_rest(text: str) -> dict[str, object] | None:
+    loaded = cast(object, json.loads(text))
+    if not isinstance(loaded, dict):
+        return None
+    data = cast(dict[str, object], loaded)
+    rest = {key: value for key, value in data.items() if key not in SETUP_PKG_KEYS}
+    return _without(rest, "scripts", SETUP_PKG_SCRIPTS.__contains__)
+
+
+def _py_rest(text: str) -> dict[str, object] | None:
+    return _without(tomllib.loads(text), "tool", lambda name: name.startswith(SETUP_PY_TABLES))
+
+
+_RESTS = {"package.json": _pkg_rest, "pyproject.toml": _py_rest}
+
+
+def _rest(path: str, text: str) -> dict[str, object] | None:
+    """What a manifest holds beside the parts that setup writes, or None when it does not
+    parse."""
+    try:
+        return _RESTS[path.rsplit("/", 1)[-1]](text)
+    except ValueError:
+        return None
+
+
+def only_setup_parts_changed(path: str, then: str, now: str) -> bool:
+    """Whether a `package.json` or a `pyproject.toml` differs between two contents only in what
+    Gauntlet's setup and learn skills write there: the `eslintConfig`, `lint-staged` and
+    `husky` keys and the `prepare` script, or the `[tool.ruff*]` tables. A content that does
+    not parse counts as changed in full."""
+    before = _rest(path, then)
+    return before is not None and before == _rest(path, now)
 
 
 def _comment_only(text: str) -> bool:

@@ -64,7 +64,7 @@ Gauntlet reads `.gauntlet.json` from the root of the repository it runs in. Ever
 | `maxTotalReturns` | `6` | Returns to the Coder in one part at which the story stops |
 | `coderTimeboxMin` | `60` | Working minutes of the Coder in one part beyond which the story stops |
 | `coderTokenCap` | `1000000` | Tokens of the Coder in one part beyond which the story stops |
-| `setupMaxAgeDays` | `3` | Age in days of the commit that setup scanned after which changed source files make setup stale. See [The freshness check](#the-freshness-check) |
+| `setupMaxAgeDays` | `3` | Days since setup ran after which changed source files make setup stale. See [The freshness check](#the-freshness-check) |
 
 Keys Gauntlet does not know are kept. A value of the wrong type stops the command with a message that names the key. A key named `model` or `models` is refused: a repository never pins a model.
 
@@ -1244,25 +1244,33 @@ Setup describes a repository at one commit: its commands, its rules and the note
 gauntlet-next check-freshness --json
 ```
 
-**The setup commit.** Line 1 of `.gauntlet/setup.md` names the commit that setup scanned, with its full 40-character SHA, either inside a comment or as the first word of the line:
+**The scanned commit and the setup commit.** Setup scans the code at one commit and names it on line 1 of `.gauntlet/setup.md`, with its full SHA (40 characters, or 64 in a SHA-256 repository), either inside a comment or as the first word of the line:
 
 ```markdown
 <!-- scanned: 3f2c9a1b6d4e8f70a1b2c3d4e5f60718293a4b5c -->
 ```
 
-A setup run that changed no tracked file records its commit in `<git-common-dir>/gauntlet/last_scan` instead (the SHA as the first word of the file). That commit is used in place of the one in `.gauntlet/setup.md` when it comes after it in history and leads to `HEAD`. A record that names anything else is left unused, and `lastScan.reason` says why.
+Setup then commits that file together with whatever else it wrote. The commit that brought the SHA into `.gauntlet/setup.md` is the setup commit, and the check counts from it: the changed files are the ones that differ between the setup commit and `HEAD`, and the age of setup is the time since the setup commit was made. So what setup itself committed is no change, and setup that ran today on old code is not old. A later edit of the notes that keeps line 1 does not move the setup commit. While `.gauntlet/setup.md` is new or changed and not committed yet, setup has no commit: the check then counts the files from the scanned commit and the age from the time the file was written.
+
+A setup run that changed no tracked file records itself in `<git-common-dir>/gauntlet/last_scan` instead: the SHA of the commit it scanned as the first word and, after it, the time it ran as an ISO 8601 time such as `2026-12-15T09:30:00Z` (UTC when it names no zone). Without a time, the time the file was written counts. That commit is used in place of the setup commit when it is the setup commit or comes after it in history and leads to `HEAD`, and the age is then the time since that scan. A record that names anything else is left unused, and `lastScan.reason` says why.
 
 **The state** is one of three:
 
 | State | When |
 |---|---|
 | `missing` | The checkout has no `.gauntlet/setup.md` |
-| `stale` | A manifest or a tool configuration changed since the setup commit (rule `config-changed`). Or source files changed and the setup commit is more than `setupMaxAgeDays` days old (rule `sources-changed-past-max-age`). Or the setup commit does not lead to `HEAD` (rule `history-rewritten`) or is not in the repository (rule `setup-commit-unknown`), as after a rebase or in a shallow clone |
+| `stale` | A manifest or a tool configuration changed since the setup commit (rule `config-changed`). Or source files changed and setup ran more than `setupMaxAgeDays` days ago (rule `sources-changed-past-max-age`). Or the scanned commit does not lead to `HEAD` (rule `history-rewritten`) or is not in the repository (rule `setup-commit-unknown`), as after a rebase or in a shallow clone |
 | `fresh` | Anything else |
 
-The age is the time since the setup commit was made. A manifest or tool configuration is a `package.json`, a `pyproject.toml`, a `requirements*.txt`, the lock file of a package manager, or one of the lint, format, type, test, coverage and CI files that [`checks-unchanged`](#anti-cheat-checks) protects, such as `tsconfig*.json`, `vitest.config.*`, `pytest.ini` and `.github/workflows/`. A source file is a file with an extension in `sourceExts`. Any other file, such as a document, never makes setup stale.
+A manifest or tool configuration is a `package.json`, a `pyproject.toml`, a `requirements*.txt`, the lock file of a package manager, or one of the lint, format, type, test, coverage and CI files that [`checks-unchanged`](#anti-cheat-checks) protects, such as `tsconfig*.json`, `vitest.config.*`, `pytest.ini` and `.github/workflows/`. A source file is a file with an extension in `sourceExts`. Any other file, such as a document, never makes setup stale.
 
-**The changed files** are every file that differs between the setup commit and `HEAD`, a renamed file once under its new name. The files that the setup and learn skills write themselves are left out and never make setup stale: `.gauntlet.json`, everything in `.gauntlet/`, `sgconfig.yml` and the rule folders it names, the configuration of oxlint, ruff and ESLint, and the git hook files (`.husky/`, `lefthook.*`, `.pre-commit-config.yaml`, `.lintstagedrc*`).
+**The changed files** are every file that differs between the setup commit and `HEAD`, a renamed file once under its new name. What the setup and learn skills write themselves is left out and never makes setup stale:
+
+- `.gauntlet.json`, everything in `.gauntlet/`, `sgconfig.yml` and the rule folders it names, the configuration files of oxlint, ruff and ESLint, and the git hook files (`.husky/`, `lefthook.*`, `.pre-commit-config.yaml`, `.lintstagedrc*`);
+- a `package.json` that both commits hold and that differs only in its `eslintConfig`, `lint-staged` or `husky` key or in its `prepare` script;
+- a `pyproject.toml` that both commits hold and that differs only in its `[tool.ruff]` tables.
+
+Any other change to a manifest counts, such as a new dependency or another test script, and so does a manifest that is new, removed, renamed or does not parse.
 
 With `--json` the command prints one object:
 
@@ -1270,7 +1278,8 @@ With `--json` the command prints one object:
 {
   "state": "stale",
   "head": "9d0c…",
-  "setupCommit": "3f2c…",
+  "scannedCommit": "3f2c…",
+  "setupCommit": "71ab…",
   "setupSource": ".gauntlet/setup.md",
   "setupCommitDate": "2026-12-10",
   "ageDays": 5.0,
@@ -1278,7 +1287,7 @@ With `--json` the command prints one object:
   "stale": [
     {
       "rule": "sources-changed-past-max-age",
-      "detail": "2 source files changed and the setup commit is 5.0 days old, more than setupMaxAgeDays (3)",
+      "detail": "2 source files changed and setup is 5.0 days old, more than setupMaxAgeDays (3)",
       "files": ["src/basket.ts", "src/orders.ts"]
     }
   ],
@@ -1295,9 +1304,11 @@ With `--json` the command prints one object:
 |---|---|
 | `state` | `fresh`, `stale` or `missing` |
 | `head` | The commit `HEAD` is on |
-| `setupCommit`, `setupSource` | The commit the comparison starts from, and where it was read: `.gauntlet/setup.md` or `last_scan` |
-| `setupCommitDate` | The day that commit was made, in UTC |
-| `ageDays` | Days since that commit was made, to one decimal |
+| `scannedCommit` | The commit that setup scanned last: the one on line 1 of `.gauntlet/setup.md`, or the one of `last_scan` when that record is used |
+| `setupCommit` | The commit the changed files are counted from: the setup commit, the scanned commit while `.gauntlet/setup.md` is not committed, or the commit of `last_scan`. `null` when setup is stale because the scanned commit cannot be compared with `HEAD` |
+| `setupSource` | The file that decided it: `.gauntlet/setup.md` or `last_scan` |
+| `setupCommitDate` | The day setup ran, in UTC: the day the setup commit was made, the file was written or the recorded scan ran |
+| `ageDays` | Days since then, to one decimal |
 | `setupMaxAgeDays` | The age limit in use, from `.gauntlet.json` or the default |
 | `stale` | One entry for each rule that makes setup stale, with the files behind it. Empty when setup is fresh |
 | `changed` | The changed files, sorted by path. `status` is `added`, `modified`, `deleted` or `renamed` (then `from` holds the old path), and `kind` is `config`, `source` or `other`. `null` when the setup commit could not be compared with `HEAD` |
@@ -1305,7 +1316,7 @@ With `--json` the command prints one object:
 
 When setup is `missing`, every key but `state` and `setupMaxAgeDays` is `null` or empty. Without `--json` the command prints the state on the first line, then one line for each rule and for each changed file.
 
-The exit code is `0` for all three states: a story goes on with stale setup after the user was told, and the `next:` line says what to do for each state. The exit code is `2` when line 1 of `.gauntlet/setup.md` names no full commit SHA or the file cannot be read, when `.gauntlet.json` is wrong, or outside a git checkout.
+The exit code is `0` for all three states: a story goes on with stale setup after the user was told, and the `next:` line says what to do for each state. The exit code is `2` when line 1 of `.gauntlet/setup.md` names no full commit SHA or the file cannot be read, when `.gauntlet.json` is wrong, in a repository without a commit, or outside a git checkout.
 
 ## Development
 

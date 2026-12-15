@@ -1,5 +1,7 @@
 """`gauntlet-next check-freshness`: whether the setup of a repository still describes its code.
-It compares the commit that setup scanned with HEAD and writes no file anywhere."""
+Setup scans one commit and names it on line 1 of `.gauntlet/setup.md`. The commit that brought
+that line into the file is the setup commit: the changed files and the age of setup are counted
+from it, so what setup itself committed is no change. The check writes no file anywhere."""
 
 import json
 import re
@@ -19,8 +21,8 @@ SETUP_FILE = ".gauntlet/setup.md"
 LAST_SCAN = "last_scan"
 LINE_ONE = "<!-- scanned: <full commit SHA> -->"
 FIX = (
-    f"make line 1 of {SETUP_FILE} read {LINE_ONE} with the 40-character SHA of the commit that "
-    "setup scanned (the gauntlet-setup skill writes it), then run the same command again"
+    f"make line 1 of {SETUP_FILE} read {LINE_ONE} with the full SHA of the commit that setup "
+    "scanned (the gauntlet-setup skill writes it), then run the same command again"
 )
 NO_COMMIT = "make the first commit of this repository, then run the same command again"
 CONFIG_CHANGED = "config-changed"
@@ -29,7 +31,7 @@ HISTORY_REWRITTEN = "history-rewritten"
 COMMIT_UNKNOWN = "setup-commit-unknown"
 DAY = 86400
 
-_SHA = re.compile(r"[0-9a-f]{40}")
+_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _MARKED = re.compile(r"<!--\s*scanned:\s*(\S+)\s*-->")
 _STATUS = {"A": "added", "D": "deleted", "R": "renamed"}
 _is_tool_config = matches_any((*check_files.CI, *check_files.LINT, *check_files.TESTS))
@@ -59,18 +61,41 @@ class Stale(NamedTuple):
     files: tuple[str, ...] = ()
 
 
+class _Start(NamedTuple):
+    """Where the comparison starts: the commit, the file that decides it, and the time setup
+    ran, in seconds since the epoch."""
+
+    commit: str
+    source: str
+    at: float
+
+
+class _Record(NamedTuple):
+    """What the local scan record holds: its commit, why that commit is not used (None when it
+    is), and the time of the scan."""
+
+    sha: str | None
+    reason: str | None
+    at: float = 0.0
+
+    def as_json(self) -> dict[str, object]:
+        return {"sha": self.sha, "used": self.reason is None, "reason": self.reason}
+
+
 @dataclass(frozen=True)
 class Report:
-    """What `check` found. `state` is `fresh`, `stale` or `missing`, `commit` the setup commit
-    with `source` as the file that names it and `commit_date` the day it was made, and
-    `last_scan` what the local scan record holds and whether it was used (None without that
-    file). `changed` is None when HEAD could not be compared with the setup commit."""
+    """What `check` found. `state` is `fresh`, `stale` or `missing`. `scanned` is the commit
+    that setup scanned, `commit` the setup commit the comparison starts from, `source` the file
+    that names them and `commit_date` the day setup ran. `last_scan` is what the local scan
+    record holds and whether it was used (None without that file). `changed` is None when HEAD
+    could not be compared with the setup commit."""
 
     state: str
     max_age_days: int
     head: str | None = None
-    commit: str | None = None
+    scanned: str | None = None
     source: str | None = None
+    commit: str | None = None
     commit_date: str | None = None
     age_days: float | None = None
     stale: tuple[Stale, ...] = ()
@@ -82,6 +107,7 @@ class Report:
         return {
             "state": self.state,
             "head": self.head,
+            "scannedCommit": self.scanned,
             "setupCommit": self.commit,
             "setupSource": self.source,
             "setupCommitDate": self.commit_date,
@@ -98,10 +124,10 @@ class Report:
     def lines(self) -> list[str]:
         if self.state == "missing":
             return [f"missing: this repository has no {SETUP_FILE}"]
-        about = f"setup scanned {self.commit}"
+        about = f"setup scanned {self.scanned}"
         if self.changed is not None:
             about += (
-                f" from {self.commit_date}, {_count(self.age_days or 0, 'day')} ago, and "
+                f" on {self.commit_date}, {_count(self.age_days or 0, 'day')} ago, and "
                 f"{_count(len(self.changed), 'file')} changed since"
             )
         reasons = [f"stale by {rule}: {detail}" for rule, detail, _ in self.stale]
@@ -130,7 +156,7 @@ class Report:
         )
 
 
-def setup_commit(root: Path) -> str | None:
+def scanned_commit(root: Path) -> str | None:
     """The SHA on line 1 of `.gauntlet/setup.md`: inside `<!-- scanned: <sha> -->`, or as the
     first word of the line. None when the checkout has no such file."""
     path = root / SETUP_FILE
@@ -156,30 +182,76 @@ def _leads_to(root: Path, old: str, new: str) -> bool:
     return git_ops.try_git("merge-base", "--is-ancestor", old, new, cwd=root) is not None
 
 
+def _committed(root: Path, head: str) -> bool:
+    """Whether the setup file of the checkout is the one HEAD holds."""
+    held = git_ops.try_git("rev-parse", "--verify", "--quiet", f"{head}:{SETUP_FILE}", cwd=root)
+    return held is not None and held == git_ops.try_git("hash-object", "--", SETUP_FILE, cwd=root)
+
+
+def _recorded(root: Path, scanned: str, head: str) -> _Start:
+    """The setup commit and its time: the commit that brought the scanned SHA into
+    `.gauntlet/setup.md`, else the last one that changed the file. While the file of the
+    checkout is not committed, setup has no commit yet: then the scanned commit stands in, with
+    the time the file was written."""
+    for search in (("-i", f"-S{scanned}"), ()) if _committed(root, head) else ():
+        found = git_ops.git(
+            "log", "-1", *search, "--format=%H %ct", head, "--", SETUP_FILE, cwd=root
+        ).split()
+        if found:
+            return _Start(found[0], SETUP_FILE, float(found[1]))
+    return _Start(scanned, SETUP_FILE, (root / SETUP_FILE).stat().st_mtime)
+
+
 def _refused(root: Path, word: str, setup: str, head: str) -> str | None:
     """Why the commit the local scan record names does not replace the setup commit."""
     if not _SHA.fullmatch(word):
         return "it does not hold a full commit SHA"
     if not _known(root, word):
         return "it names a commit that is not in this repository"
-    if word == setup or not _leads_to(root, setup, word):
-        return f"its commit does not come after the commit {SETUP_FILE} names"
+    if not _leads_to(root, setup, word):
+        return "its commit is neither the setup commit nor one after it"
     return None if _leads_to(root, word, head) else "its commit does not lead to HEAD"
 
 
-def _last_scan(root: Path, setup: str, head: str) -> dict[str, object] | None:
+def _scan_time(path: Path, words: Sequence[str]) -> float | None:
+    """When the scan of the record ran: the ISO 8601 time after the SHA, read as UTC when it
+    names no zone, else the time the file was written. None for a second word that is no
+    time."""
+    if len(words) < 2:
+        return path.stat().st_mtime
+    try:
+        when = datetime.fromisoformat(words[1])
+    except ValueError:
+        return None
+    return (when if when.tzinfo else when.replace(tzinfo=UTC)).timestamp()
+
+
+def _last_scan(root: Path, setup: str, head: str) -> _Record | None:
     """What `<git-common-dir>/gauntlet/last_scan` holds, whether its commit is used in place of
     the setup commit, and the reason when it is not. None when there is no such file."""
     path = git_ops.common_dir(root) / "gauntlet" / LAST_SCAN
     try:
-        word = (path.read_text(encoding="utf-8").split() or [""])[0].lower()
+        words = path.read_text(encoding="utf-8").split()
+        at = _scan_time(path, words)
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError) as error:
-        return {"sha": None, "used": False, "reason": f"it cannot be read: {error}"}
+        return _Record(None, f"it cannot be read: {error}")
+    word = (words or [""])[0].lower()
     reason = _refused(root, word, setup, head)
-    sha = word if _SHA.fullmatch(word) else None
-    return {"sha": sha, "used": reason is None, "reason": reason}
+    if reason is None and at is None:
+        reason = f"the time after its SHA, {secret_scan.redact(words[1][:40])}, is no ISO 8601 time"
+    return _Record(word if _SHA.fullmatch(word) else None, reason, at or 0.0)
+
+
+def _start(root: Path, scanned: str, head: str) -> tuple[_Start, _Record | None]:
+    """Where the comparison starts and what the local scan record holds. A record that is used
+    gives the commit, and the later of its time and the time of the setup commit."""
+    start = _recorded(root, scanned, head)
+    record = _last_scan(root, start.commit, head)
+    if record and record.sha and record.reason is None:
+        start = _Start(record.sha, LAST_SCAN, max(start.at, record.at))
+    return start, record
 
 
 def _entries(root: Path, commit: str, head: str) -> Iterator[tuple[str, str, str]]:
@@ -210,9 +282,22 @@ def _kind(paths: Sequence[str], source_exts: Sequence[str]) -> str:
     return "source" if is_source else "other"
 
 
+def _only_setup_parts(root: Path, commit: str, head: str, paths: Sequence[str]) -> bool:
+    """Whether the file is a `package.json` or a `pyproject.toml` that both commits hold under
+    one path and that differs between them only in the parts that setup writes."""
+    if len(paths) != 1 or not check_files.in_part(paths[0]):
+        return False
+    then = git_ops.try_git("cat-file", "blob", f"{commit}:{paths[0]}", cwd=root)
+    now = git_ops.try_git("cat-file", "blob", f"{head}:{paths[0]}", cwd=root)
+    if then is None or now is None:
+        return False
+    return check_files.only_setup_parts_changed(paths[0], then, now)
+
+
 def changes(root: Path, settings: Config, commit: str, head: str) -> list[Change]:
     """The files that differ between `commit` and `head`, a renamed file once under its new
-    name, without the files that Gauntlet's own setup and learn skills write."""
+    name, without the files that Gauntlet's own setup and learn skills write and without a
+    manifest of which only the parts they write changed."""
     try:
         rule_dirs = rules.folders(root)
     except UsageError:
@@ -220,7 +305,8 @@ def changes(root: Path, settings: Config, commit: str, head: str) -> list[Change
     found: list[Change] = []
     for status, old, new in _entries(root, commit, head):
         paths = tuple(dict.fromkeys((old, new)))
-        if not all(check_files.written_by_setup(path, rule_dirs) for path in paths):
+        by_setup = all(check_files.written_by_setup(path, rule_dirs) for path in paths)
+        if not by_setup and not _only_setup_parts(root, commit, head, paths):
             kind = _kind(paths, settings.source_exts)
             was = old if old != new else None
             found.append(Change(new, _STATUS.get(status, "modified"), kind, was))
@@ -245,26 +331,22 @@ def _stale(found: Sequence[Change], age: float, max_days: int) -> Iterator[Stale
         yield Stale(CONFIG_CHANGED, detail, configs)
     if sources and age > max_days * DAY:
         detail = (
-            f"{_count(len(sources), 'source file')} changed and the setup commit is "
+            f"{_count(len(sources), 'source file')} changed and setup is "
             f"{age / DAY:.1f} days old, more than setupMaxAgeDays ({max_days})"
         )
         yield Stale(SOURCES_OLD, detail, sources)
 
 
-def _committed_at(root: Path, commit: str) -> float:
-    return float(git_ops.git("show", "--no-patch", "--format=%ct", commit, cwd=root).strip())
-
-
-def _unusable(root: Path, setup: str, head: str) -> Stale | None:
-    """Why HEAD cannot be compared with the setup commit, or None when it can."""
-    if not _known(root, setup):
+def _unusable(root: Path, scanned: str, head: str) -> Stale | None:
+    """Why HEAD cannot be compared with setup, or None when it can."""
+    if not _known(root, scanned):
         detail = (
-            f"the commit {setup} that {SETUP_FILE} names is not in this repository: history was "
-            "rewritten, or the clone is shallow"
+            f"the commit {scanned} that {SETUP_FILE} names is not in this repository: history "
+            "was rewritten, or the clone is shallow"
         )
         return Stale(COMMIT_UNKNOWN, detail)
-    if not _leads_to(root, setup, head):
-        detail = f"the commit {setup} that {SETUP_FILE} names does not lead to HEAD"
+    if not _leads_to(root, scanned, head):
+        detail = f"the commit {scanned} that {SETUP_FILE} names does not lead to HEAD"
         return Stale(HISTORY_REWRITTEN, detail)
     return None
 
@@ -277,35 +359,33 @@ def _head(root: Path) -> str:
 
 
 def check(root: Path, settings: Config, now: float) -> Report:
-    """Compare the setup commit with HEAD at the time `now`, in seconds since the epoch. Stale
-    when a manifest or a tool configuration changed, or when source files changed and the setup
-    commit is more than `setupMaxAgeDays` days old."""
+    """Compare setup with HEAD at the time `now`, in seconds since the epoch. Stale when a
+    manifest or a tool configuration changed since the setup commit, or when source files
+    changed and setup ran more than `setupMaxAgeDays` days ago."""
     max_days = settings.setup_max_age_days
-    setup = setup_commit(root)
-    if setup is None:
+    scanned = scanned_commit(root)
+    if scanned is None:
         return Report("missing", max_days)
     head = _head(root)
-    broken = _unusable(root, setup, head)
+    broken = _unusable(root, scanned, head)
     if broken:
-        return Report("stale", max_days, head, setup, SETUP_FILE, stale=(broken,))
-    scan = _last_scan(root, setup, head)
-    used = scan is not None and scan["used"]
-    commit, source = (str(scan["sha"]), LAST_SCAN) if scan and used else (setup, SETUP_FILE)
-    found = changes(root, settings, commit, head)
-    committed = _committed_at(root, commit)
-    age = now - committed
+        return Report("stale", max_days, head, scanned, SETUP_FILE, stale=(broken,))
+    start, record = _start(root, scanned, head)
+    found = changes(root, settings, start.commit, head)
+    age = now - start.at
     stale = tuple(_stale(found, age, max_days))
     return Report(
-        "stale" if stale else "fresh",
-        max_days,
-        head,
-        commit,
-        source,
-        datetime.fromtimestamp(committed, UTC).date().isoformat(),
-        round(age / DAY, 1),
-        stale,
-        tuple(found),
-        scan,
+        state="stale" if stale else "fresh",
+        max_age_days=max_days,
+        head=head,
+        scanned=start.commit if start.source == LAST_SCAN else scanned,
+        source=start.source,
+        commit=start.commit,
+        commit_date=datetime.fromtimestamp(start.at, UTC).date().isoformat(),
+        age_days=round(age / DAY, 1),
+        stale=stale,
+        changed=tuple(found),
+        last_scan=record.as_json() if record else None,
     )
 
 

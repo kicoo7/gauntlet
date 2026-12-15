@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -36,17 +37,23 @@ def commit_at(repo: Repo, message: str, when: str) -> str:
 
 
 def record_setup(repo: Repo, sha: str | None = None) -> str:
-    """Commit a setup file whose line 1 names `sha`, by default the commit HEAD is on."""
+    """Commit a setup file whose line 1 names `sha`, by default the commit HEAD is on, and
+    return the commit it names. The setup commit gets the time of the commit HEAD is on: setup
+    ran right after it."""
+    when = repo.git("show", "--no-patch", "--format=%ct", "HEAD")
     sha = sha or repo.head()
     repo.write(SETUP, f"<!-- scanned: {sha} -->\n# Setup\n\n- memory/orders.md\n")
-    repo.commit("Add the setup notes")
+    commit_at(repo, "Add the setup notes", f"{when} +0000")
     return sha
 
 
-def record_last_scan(repo: Repo, text: str) -> Path:
+def record_last_scan(repo: Repo, text: str, days: float = 0) -> Path:
+    """Write the local scan record as if `days` days ago."""
     path = git_ops.common_dir(repo.root) / "gauntlet" / "last_scan"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+    written = time.time() - days * DAY
+    os.utime(path, (written, written))
     return path
 
 
@@ -81,6 +88,7 @@ def test_setup_from_5_days_ago_with_8_changed_source_files_is_stale_and_git_stat
     js_repo.write(".gauntlet.json", '{"setupMaxAgeDays": 3}')
     scanned = commit_days_ago(js_repo, "Configure Gauntlet", days=5)
     record_setup(js_repo)
+    recorded = js_repo.head()
     head = change(js_repo, *SOURCES)
 
     result = run_cli("check-freshness", "--json", cwd=js_repo.root)
@@ -89,7 +97,8 @@ def test_setup_from_5_days_ago_with_8_changed_source_files_is_stale_and_git_stat
     assert result.code == 0
     assert found["state"] == "stale"
     assert found["head"] == head
-    assert found["setupCommit"] == scanned
+    assert found["scannedCommit"] == scanned
+    assert found["setupCommit"] == recorded
     assert found["setupSource"] == SETUP
     assert found["setupCommitDate"] == js_repo.git("show", "--no-patch", "--format=%cs", scanned)
     assert found["ageDays"] == 5.0
@@ -155,6 +164,7 @@ def test_a_repository_without_a_setup_file_is_missing_and_points_to_the_setup_sk
     assert json.loads(result.out) == {
         "state": "missing",
         "head": None,
+        "scannedCommit": None,
         "setupCommit": None,
         "setupSource": None,
         "setupCommitDate": None,
@@ -286,6 +296,165 @@ def test_one_day_and_one_file_are_counted_in_the_singular(js_repo: Repo) -> None
     assert found.next_step.endswith("pass the 1 changed file to the Planner")
 
 
+def test_the_age_is_counted_from_the_setup_commit_and_not_from_the_commit_it_scanned(
+    js_repo: Repo,
+) -> None:
+    scanned = commit_days_ago(js_repo, "Tidy up", days=10)
+    js_repo.write(SETUP, f"<!-- scanned: {scanned} -->\n# Setup\n")
+    recorded = js_repo.commit("Add the setup notes")
+    made = int(js_repo.git("show", "--no-patch", "--format=%ct", recorded))
+    change(js_repo, "src/orders.ts", "src/refunds.ts")
+
+    found = freshness.check(js_repo.root, config.load(js_repo.root), made + DAY)
+
+    assert (found.state, found.age_days) == ("fresh", 1.0)
+    assert (found.scanned, found.commit) == (scanned, recorded)
+    assert [entry.path for entry in found.changed or ()] == ["src/orders.ts", "src/refunds.ts"]
+
+
+def test_a_later_edit_of_the_setup_notes_that_keeps_line_1_does_not_make_setup_younger(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    scanned = commit_days_ago(js_repo, "Tidy up", days=9)
+    record_setup(js_repo)
+    recorded = js_repo.head()
+    js_repo.write(SETUP, f"<!-- scanned: {scanned} -->\n# Setup\n\n- memory/refunds.md\n")
+    js_repo.commit("Correct the setup notes")
+    change(js_repo, "src/orders.ts")
+
+    found = report(run_cli, js_repo)
+
+    assert (found["setupCommit"], found["ageDays"], found["state"]) == (recorded, 9.0, "stale")
+    assert paths(found) == ["src/orders.ts"]
+
+
+def test_setup_notes_that_are_not_committed_yet_count_from_the_time_they_were_written(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    commit_days_ago(js_repo, "Tidy up", days=30)
+    record_setup(js_repo)
+    scanned = change(js_repo, "src/orders.ts")
+    written = time.time() - 4 * DAY
+
+    js_repo.write(SETUP, f"<!-- scanned: {scanned} -->\n# Setup\n")
+    os.utime(js_repo.root / SETUP, (written, written))
+    changed_notes = report(run_cli, js_repo)
+    js_repo.git("rm", "--cached", "--quiet", SETUP)
+    js_repo.git("commit", "--message", "Forget the setup notes")
+    new_notes = report(run_cli, js_repo)
+
+    for found in (changed_notes, new_notes):
+        assert (found["scannedCommit"], found["setupCommit"]) == (scanned, scanned)
+        assert (found["state"], found["ageDays"]) == ("fresh", 4.0)
+        assert found["setupCommitDate"] == time.strftime("%Y-%m-%d", time.gmtime(written))
+    assert (paths(changed_notes), paths(new_notes)) == ([], [])
+
+
+def test_setup_notes_that_only_a_merge_gave_their_line_1_count_from_that_merge(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    first = js_repo.head()
+    js_repo.git("switch", "--create", "feat/setup")
+    record_setup(js_repo)
+    js_repo.git("switch", "main")
+    second = change(js_repo, "src/orders.ts")
+    js_repo.git("merge", "--no-ff", "--no-commit", "feat/setup")
+    js_repo.write(SETUP, f"<!-- scanned: {second} -->\n# Setup\n")
+    merged = js_repo.commit("Merge the setup notes")
+    change(js_repo, "src/refunds.ts")
+
+    found = report(run_cli, js_repo)
+
+    assert first != second
+    assert (found["scannedCommit"], found["setupCommit"]) == (second, merged)
+    assert paths(found) == ["src/refunds.ts"]
+
+
+SETUP_PACKAGE = {
+    "name": "shop",
+    "scripts": {"test": "vitest run", "prepare": "husky"},
+    "devDependencies": {"lint-staged": "^15.0.0"},
+    "lint-staged": {"*.ts": "oxlint"},
+}
+SETUP_PYPROJECT = """\
+[project]
+name = "shop-tools"
+dependencies = ["httpx>=0.27"]
+
+[tool.ruff.lint]
+select = ["B006"]
+"""
+
+
+def test_what_the_setup_commit_itself_writes_leaves_setup_fresh_and_a_new_dependency_does_not(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.write(
+        "pyproject.toml", '[project]\nname = "shop-tools"\ndependencies = ["httpx>=0.27"]\n'
+    )
+    scanned = js_repo.commit("Add the tools")
+    js_repo.write(SETUP, f"<!-- scanned: {scanned} -->\n# Setup\n")
+    js_repo.write(".gauntlet.json", '{"commands": {"test": "npm test"}}')
+    js_repo.write("pyproject.toml", SETUP_PYPROJECT)
+    js_repo.write("package.json", json.dumps(SETUP_PACKAGE))
+    js_repo.commit("Set up Gauntlet")
+
+    after_setup = report(run_cli, js_repo)
+    js_repo.write("package.json", json.dumps({**SETUP_PACKAGE, "dependencies": {"zod": "^3"}}))
+    js_repo.commit("Add zod")
+    after_a_dependency = report(run_cli, js_repo)
+
+    assert (after_setup["state"], after_setup["changed"]) == ("fresh", [])
+    assert after_a_dependency["state"] == "stale"
+    assert after_a_dependency["stale"][0]["files"] == ["package.json"]
+
+
+def test_a_manifest_that_changed_after_setup_only_in_what_setup_writes_is_no_change(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.write("pyproject.toml", SETUP_PYPROJECT)
+    js_repo.write("package.json", json.dumps(SETUP_PACKAGE))
+    js_repo.commit("Add the tools")
+    record_setup(js_repo)
+    js_repo.write("pyproject.toml", SETUP_PYPROJECT.replace('"B006"', '"B006", "B904"'))
+    learned = {**SETUP_PACKAGE, "lint-staged": {"*.ts": "oxlint --deny-warnings"}}
+    js_repo.write("package.json", json.dumps(learned))
+    js_repo.commit("Learn a rule")
+
+    after_a_rule = report(run_cli, js_repo)
+    js_repo.write("pyproject.toml", SETUP_PYPROJECT.replace("0.27", "0.28"))
+    js_repo.commit("Raise httpx")
+    after_a_dependency = report(run_cli, js_repo)
+
+    assert (after_a_rule["state"], after_a_rule["changed"]) == ("fresh", [])
+    assert after_a_dependency["state"] == "stale"
+    assert paths(after_a_dependency) == ["pyproject.toml"]
+
+
+@pytest.mark.parametrize("name", ["package.json", "pyproject.toml"])
+def test_a_manifest_that_is_new_removed_or_renamed_since_setup_is_a_change(
+    js_repo: Repo, run_cli: RunCli, name: str
+) -> None:
+    text = '{{"name": "{}"}}\n' if name == "package.json" else '[project]\nname = "{}"\n'
+    js_repo.write(f"tools/{name}", text.format("tools"))
+    js_repo.write(f"apps/web/{name}", text.format("web"))
+    js_repo.commit("Add two packages")
+    record_setup(js_repo)
+    js_repo.write(f"services/api/{name}", text.format("api"))
+    js_repo.git("rm", "--quiet", f"tools/{name}")
+    js_repo.git("mv", "apps/web", "apps/shop")
+    js_repo.commit("Move the packages")
+
+    found = report(run_cli, js_repo)
+
+    assert found["state"] == "stale"
+    assert [(entry["path"], entry["status"]) for entry in found["changed"]] == [
+        (f"apps/shop/{name}", "renamed"),
+        (f"services/api/{name}", "added"),
+        (f"tools/{name}", "deleted"),
+    ]
+
+
 def test_run_reads_the_time_from_the_clock_it_is_given(
     js_repo: Repo, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -305,14 +474,14 @@ def test_a_newer_last_scan_replaces_the_setup_commit(js_repo: Repo, run_cli: Run
     commit_days_ago(js_repo, "Tidy up", days=9)
     record_setup(js_repo)
     change(js_repo, "src/orders.ts", "package.json")
-    rescanned = commit_days_ago(js_repo, "Scan again", days=1)
-    record_last_scan(js_repo, f"{rescanned}\n")
+    rescanned = commit_days_ago(js_repo, "Scan again", days=3)
+    record_last_scan(js_repo, f"{rescanned}\n", days=1)
     change(js_repo, "src/refunds.ts")
 
     found = report(run_cli, js_repo)
 
     assert found["state"] == "fresh"
-    assert found["setupCommit"] == rescanned
+    assert found["scannedCommit"] == found["setupCommit"] == rescanned
     assert found["setupSource"] == "last_scan"
     assert found["ageDays"] == 1.0
     assert paths(found) == ["src/refunds.ts"]
@@ -334,23 +503,92 @@ def test_a_last_scan_from_a_linked_worktree_is_read_from_the_shared_git_folder(
     assert (found["setupCommit"], found["changed"]) == (rescanned, [])
 
 
-def test_a_last_scan_of_the_setup_commit_itself_or_of_an_older_commit_is_not_used(
+def test_a_last_scan_of_the_setup_commit_itself_gives_the_time_of_the_later_scan(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    commit_days_ago(js_repo, "Tidy up", days=9)
+    record_setup(js_repo)
+    recorded = js_repo.head()
+    record_last_scan(js_repo, recorded, days=2)
+    change(js_repo, "src/orders.ts")
+
+    found = report(run_cli, js_repo)
+
+    assert (found["state"], found["ageDays"]) == ("fresh", 2.0)
+    assert (found["setupCommit"], found["setupSource"]) == (recorded, "last_scan")
+    assert found["lastScan"] == {"sha": recorded, "used": True, "reason": None}
+
+
+def test_the_time_of_a_last_scan_is_the_iso_time_after_its_sha(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    commit_days_ago(js_repo, "Tidy up", days=9)
+    record_setup(js_repo)
+    recorded = js_repo.head()
+    two_days_ago = datetime.fromtimestamp(time.time() - 2 * DAY, UTC)
+    change(js_repo, "src/orders.ts")
+
+    record_last_scan(js_repo, f"{recorded} {two_days_ago.isoformat()}\n", days=8)
+    with_a_zone = report(run_cli, js_repo)
+    record_last_scan(js_repo, f"{recorded} {two_days_ago.replace(tzinfo=None).isoformat()}\n")
+    without_a_zone = report(run_cli, js_repo)
+
+    assert (with_a_zone["ageDays"], with_a_zone["setupCommitDate"]) == (
+        2.0,
+        two_days_ago.date().isoformat(),
+    )
+    assert (without_a_zone["ageDays"], without_a_zone["state"]) == (2.0, "fresh")
+
+
+def test_a_last_scan_with_an_older_time_than_the_setup_commit_does_not_make_setup_older(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    commit_days_ago(js_repo, "Tidy up", days=2)
+    record_setup(js_repo)
+    record_last_scan(js_repo, js_repo.head(), days=30)
+    change(js_repo, "src/orders.ts")
+
+    found = report(run_cli, js_repo)
+
+    assert (found["state"], found["ageDays"], found["setupSource"]) == ("fresh", 2.0, "last_scan")
+
+
+def test_a_last_scan_whose_second_word_is_no_time_is_not_used(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    commit_days_ago(js_repo, "Tidy up", days=9)
+    record_setup(js_repo)
+    recorded = js_repo.head()
+    record_last_scan(js_repo, f"{recorded} yesterday\n")
+
+    found = report(run_cli, js_repo)
+
+    assert (found["setupSource"], found["ageDays"]) == (SETUP, 9.0)
+    assert found["lastScan"] == {
+        "sha": recorded,
+        "used": False,
+        "reason": "the time after its SHA, yesterday, is no ISO 8601 time",
+    }
+
+
+def test_a_last_scan_of_a_commit_before_the_setup_commit_is_not_used(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     older = js_repo.head()
     scanned = change(js_repo, "src/orders.ts")
     record_setup(js_repo)
-    refused = "its commit does not come after the commit .gauntlet/setup.md names"
+    recorded = js_repo.head()
+    refused = "its commit is neither the setup commit nor one after it"
 
     record_last_scan(js_repo, older)
     with_older = report(run_cli, js_repo)
     record_last_scan(js_repo, scanned)
-    with_the_same = report(run_cli, js_repo)
+    with_the_scanned_one = report(run_cli, js_repo)
 
-    assert with_older["setupCommit"] == with_the_same["setupCommit"] == scanned
+    assert with_older["setupCommit"] == with_the_scanned_one["setupCommit"] == recorded
     assert with_older["setupSource"] == SETUP
     assert with_older["lastScan"] == {"sha": older, "used": False, "reason": refused}
-    assert with_the_same["lastScan"] == {"sha": scanned, "used": False, "reason": refused}
+    assert with_the_scanned_one["lastScan"] == {"sha": scanned, "used": False, "reason": refused}
 
 
 def test_a_last_scan_on_another_line_of_history_is_not_used(js_repo: Repo, run_cli: RunCli) -> None:
@@ -363,7 +601,7 @@ def test_a_last_scan_on_another_line_of_history_is_not_used(js_repo: Repo, run_c
 
     found = report(run_cli, js_repo)
 
-    assert found["setupCommit"] == scanned
+    assert found["scannedCommit"] == scanned
     assert paths(found) == ["src/orders.ts"]
     assert found["lastScan"] == {
         "sha": unrelated,
@@ -389,7 +627,7 @@ def test_a_last_scan_that_names_no_commit_of_the_repository_is_not_used(
 
     found = report(run_cli, js_repo)
 
-    assert found["setupCommit"] == scanned
+    assert (found["scannedCommit"], found["setupSource"]) == (scanned, SETUP)
     assert found["lastScan"] == {"sha": sha, "used": False, "reason": reason}
 
 
@@ -402,7 +640,7 @@ def test_a_last_scan_that_cannot_be_read_is_not_used_and_says_so(
     found = report(run_cli, js_repo)
 
     last_scan = found["lastScan"]
-    assert found["setupCommit"] == scanned
+    assert (found["scannedCommit"], found["setupSource"]) == (scanned, SETUP)
     assert (last_scan["sha"], last_scan["used"]) == (None, False)
     assert last_scan["reason"].startswith("it cannot be read: ")
 
@@ -446,7 +684,7 @@ def test_a_setup_commit_that_is_not_in_the_repository_makes_setup_stale(
     found = json.loads(result.out)
     assert result.code == 0
     assert found["state"] == "stale"
-    assert found["setupCommit"] == UNKNOWN
+    assert (found["scannedCommit"], found["setupCommit"]) == (UNKNOWN, None)
     assert [entry["rule"] for entry in found["stale"]] == ["setup-commit-unknown"]
     assert (
         f"the commit {UNKNOWN} that .gauntlet/setup.md names is not in this repository"
@@ -685,7 +923,8 @@ def test_line_1_names_the_commit_in_a_comment_or_as_its_first_word(
 
     found = report(run_cli, js_repo)
 
-    assert (found["state"], found["setupCommit"]) == ("fresh", scanned)
+    assert (found["state"], found["scannedCommit"]) == ("fresh", scanned)
+    assert found["setupCommit"] == js_repo.head()
 
 
 @pytest.mark.parametrize(
@@ -716,9 +955,54 @@ def test_a_line_1_without_a_full_commit_sha_exits_2_and_says_how_to_write_it(
     assert f"line 1 of .gauntlet/setup.md names no commit, it reads: {written}" in result.err
     assert result.next_lines == [
         "next: make line 1 of .gauntlet/setup.md read <!-- scanned: <full commit SHA> --> with "
-        "the 40-character SHA of the commit that setup scanned (the gauntlet-setup skill writes "
-        "it), then run the same command again"
+        "the full SHA of the commit that setup scanned (the gauntlet-setup skill writes it), "
+        "then run the same command again"
     ]
+
+
+def test_a_64_character_id_on_line_1_is_read_as_a_commit(js_repo: Repo, run_cli: RunCli) -> None:
+    long_id = UNKNOWN + "0" * 24
+    js_repo.write(SETUP, f"<!-- scanned: {long_id.upper()} -->\n")
+
+    found = report(run_cli, js_repo)
+
+    assert (found["state"], found["scannedCommit"]) == ("stale", long_id)
+    assert [entry["rule"] for entry in found["stale"]] == ["setup-commit-unknown"]
+
+
+@pytest.mark.parametrize("length", [39, 41, 63, 65])
+def test_an_id_of_another_length_on_line_1_exits_2(
+    js_repo: Repo, run_cli: RunCli, length: int
+) -> None:
+    js_repo.write(SETUP, f"<!-- scanned: {'a' * length} -->\n")
+
+    assert run_cli("check-freshness", cwd=js_repo.root).code == 2
+
+
+def test_in_a_sha_256_repository_setup_is_read_like_in_any_other(
+    tmp_path: Path, run_cli: RunCli
+) -> None:
+    root = tmp_path.resolve() / "long"
+    root.mkdir()
+    run_git(root, "init", "--object-format=sha256", "--initial-branch=main")
+    (root / "cart.ts").write_text("export const cart = [];\n", encoding="utf-8")
+    run_git(root, "add", "--all")
+    run_git(root, "commit", "--message", "Start")
+    scanned = run_git(root, "rev-parse", "HEAD")
+    (root / ".gauntlet").mkdir()
+    (root / SETUP).write_text(f"<!-- scanned: {scanned} -->\n", encoding="utf-8")
+    run_git(root, "add", "--all")
+    run_git(root, "commit", "--message", "Add the setup notes")
+    record = git_ops.common_dir(root) / "gauntlet" / "last_scan"
+    record.parent.mkdir()
+    record.write_text(run_git(root, "rev-parse", "HEAD"), encoding="utf-8")
+
+    result = run_cli("check-freshness", "--json", cwd=root)
+
+    found = json.loads(result.out)
+    assert len(scanned) == 64
+    assert (found["state"], found["changed"]) == ("fresh", [])
+    assert (found["setupSource"], found["lastScan"]["used"]) == ("last_scan", True)
 
 
 def test_an_empty_setup_file_exits_2(js_repo: Repo, run_cli: RunCli) -> None:
@@ -799,10 +1083,10 @@ def test_without_json_the_check_prints_the_state_the_reasons_and_one_line_per_fi
     result = run_cli("check-freshness", cwd=js_repo.root)
 
     assert result.out.splitlines() == [
-        f"stale: setup scanned {scanned} from {day}, 5 days ago, and 2 files changed since",
+        f"stale: setup scanned {scanned} on {day}, 5 days ago, and 2 files changed since",
         "stale by config-changed: a manifest or a tool configuration changed since setup, "
         "in 1 file",
-        "stale by sources-changed-past-max-age: 1 source file changed and the setup commit is "
+        "stale by sources-changed-past-max-age: 1 source file changed and setup is "
         "5.0 days old, more than setupMaxAgeDays (3)",
         "modified package.json (config)",
         "renamed src/cart.ts -> src/basket.ts (source)",
