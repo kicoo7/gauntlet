@@ -1,0 +1,141 @@
+import json
+from collections.abc import Mapping
+from pathlib import Path
+
+import pytest
+
+from gauntlet.scan_commands import Candidate, loaded, package_commands, script_kind
+
+
+def _write(root: Path, files: Mapping[str, str]) -> set[str]:
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return set(files)
+
+
+def _package(scripts: Mapping[str, str]) -> str:
+    return json.dumps({"name": "shop", "scripts": scripts})
+
+
+@pytest.mark.parametrize(
+    ("name", "kind"),
+    [
+        ("test", "test"),
+        ("test:unit", "test"),
+        ("lint", "lint"),
+        ("lint:css", "lint"),
+        ("typecheck", "types"),
+        ("check-types", "types"),
+        ("tsc", "types"),
+        ("Types", "types"),
+        ("coverage", "coverage"),
+        ("test:coverage", "coverage"),
+        ("bench", "bench"),
+        ("benchmark", "bench"),
+        ("test:bench", "bench"),
+        ("lint:types", "types"),
+        ("test:lint", "lint"),
+        ("lint:fix", None),
+        ("format", None),
+        ("test:watch", None),
+        ("dev", None),
+        ("build", None),
+    ],
+)
+def test_script_kind_reads_the_name(name: str, kind: str | None) -> None:
+    assert script_kind(name) == kind
+
+
+@pytest.mark.parametrize(
+    ("lock", "runner"),
+    [
+        ("pnpm-lock.yaml", "pnpm"),
+        ("yarn.lock", "yarn"),
+        ("bun.lock", "bun"),
+        ("package-lock.json", "npm"),
+    ],
+)
+def test_package_commands_run_with_the_root_lock_files_runner(
+    tmp_path: Path, lock: str, runner: str
+) -> None:
+    tracked = _write(tmp_path, {"package.json": _package({"test": "vitest"}), lock: ""})
+
+    assert package_commands(tmp_path, tracked) == (
+        Candidate("test", f"{runner} run test", "package.json script test"),
+    )
+
+
+def test_a_lock_file_in_a_folder_does_not_choose_the_runner(tmp_path: Path) -> None:
+    tracked = _write(
+        tmp_path, {"package.json": _package({"lint": "eslint"}), "web/pnpm-lock.yaml": ""}
+    )
+
+    assert package_commands(tmp_path, tracked)[0].command == "npm run lint"
+
+
+def test_a_nested_package_json_runs_from_its_folder_after_the_root(tmp_path: Path) -> None:
+    tracked = _write(
+        tmp_path,
+        {
+            "apps/web/package.json": _package({"test": "jest", "bench": "vitest bench"}),
+            "package.json": _package({"lint": "eslint ."}),
+            "packages/my ui/package.json": _package({"test:coverage": "jest --coverage"}),
+            "src/notpackage.json": _package({"test": "jest"}),
+        },
+    )
+
+    assert package_commands(tmp_path, tracked) == (
+        Candidate("lint", "npm run lint", "package.json script lint"),
+        Candidate("test", "cd apps/web && npm run test", "apps/web/package.json script test"),
+        Candidate("bench", "cd apps/web && npm run bench", "apps/web/package.json script bench"),
+        Candidate(
+            "coverage",
+            "cd 'packages/my ui' && npm run test:coverage",
+            "packages/my ui/package.json script test:coverage",
+        ),
+    )
+
+
+def test_a_script_name_with_a_space_is_quoted(tmp_path: Path) -> None:
+    tracked = _write(tmp_path, {"package.json": _package({"test all": "jest"})})
+
+    assert package_commands(tmp_path, tracked)[0].command == "npm run 'test all'"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{not json",
+        "[1, 2]",
+        '{"scripts": ["test"]}',
+        '{"name": "shop"}',
+    ],
+)
+def test_a_package_json_without_readable_scripts_gives_none(tmp_path: Path, text: str) -> None:
+    tracked = _write(tmp_path, {"package.json": text})
+
+    assert package_commands(tmp_path, tracked) == ()
+
+
+def test_an_untracked_package_json_and_a_missing_one_give_none(tmp_path: Path) -> None:
+    _write(tmp_path, {"package.json": _package({"test": "jest"})})
+
+    assert package_commands(tmp_path, set()) == ()
+    assert package_commands(tmp_path, {"web/package.json"}) == ()
+
+
+def test_loaded_skips_a_byte_order_mark(tmp_path: Path) -> None:
+    path = tmp_path / "package.json"
+    path.write_text('﻿{"name": "shop"}', encoding="utf-8")
+
+    assert loaded(path, json.loads) == {"name": "shop"}
+
+
+def test_loaded_gives_an_empty_object_for_a_file_that_is_not_one(tmp_path: Path) -> None:
+    path = tmp_path / "package.json"
+    path.write_text("[1]", encoding="utf-8")
+
+    assert loaded(path, json.loads) == {}
+    assert loaded(tmp_path / "missing.json", json.loads) == {}
