@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from tree_sitter import Node
 
@@ -81,6 +81,7 @@ class Function:
     start_line: int
     end_line: int
     complexity: int
+    statement_line: int = field(default=0, compare=False)
 
 
 def is_function(parsed: Parsed, node: Node) -> bool:
@@ -203,6 +204,16 @@ def _name(parsed: Parsed, node: Node) -> str:
     return f"{owner}.{name}" if owner else name
 
 
+_BLOCKS = frozenset({"module", "program", "block", "statement_block"})
+
+
+def _statement_line(node: Node) -> int:
+    cur = node
+    while cur.parent is not None and cur.parent.type not in _BLOCKS:
+        cur = cur.parent
+    return first_line(cur)
+
+
 def functions(path: StrPath, source: str) -> list[Function]:
     """Every function in the source, in the order they start, with its McCabe complexity: 1,
     plus one for each `if`, `elif`, conditional expression, loop, `case` with a body, `catch` or
@@ -214,7 +225,13 @@ def functions(path: StrPath, source: str) -> list[Function]:
     grammar fits the file's extension."""
     parsed = parse(path, source)
     return [
-        Function(_name(parsed, node), first_line(node), last_line(node), _complexity(parsed, node))
+        Function(
+            _name(parsed, node),
+            first_line(node),
+            last_line(node),
+            _complexity(parsed, node),
+            _statement_line(node),
+        )
         for node in walk(parsed.root)
         if is_function(parsed, node)
     ]

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="2" skipped="1" tests="7" time="0.029" timestamp="2026-12-14T08:23:56.848607+01:00" hostname="ci"><testcase classname="tests.test_cart.TestCart" name="test_adds" time="0.000" /><testcase classname="tests.test_cart.TestCart" name="test_fails" time="0.000"><failure message="assert (1 + 1) == 3">self = &lt;test_cart.TestCart object at 0x1&gt;
+
+    def test_fails(self) -&gt; None:
+&gt;       assert 1 + 1 == 3
+E       assert (1 + 1) == 3
+
+tests/test_cart.py:9: AssertionError</failure></testcase><testcase classname="tests.test_cart" name="test_plain" time="0.000" /><testcase classname="tests.test_cart" name="test_skipped" time="0.000"><skipped type="pytest.skip" message="later">/work/shop/tests/test_cart.py:16: later</skipped></testcase><testcase classname="tests.test_cart" name="test_many[1]" time="0.000" /><testcase classname="tests.test_cart" name="test_many[2]" time="0.000"><failure message="assert 2 == 1">n = 2
+
+    @pytest.mark.parametrize("n", [1, 2])
+    def test_many(n: int) -&gt; None:
+&gt;       assert n == 1
+E       assert 2 == 1
+
+tests/test_cart.py:23: AssertionError</failure></testcase><testcase classname="tests.test_total" name="test_total" time="0.000" /></testsuite></testsuites>

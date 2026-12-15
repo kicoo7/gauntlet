@@ -58,6 +58,7 @@ def test_a_story_that_keeps_every_test_passes_both_checks(js_repo: Repo, run_cli
         "baseline": {"sha": fork, "cached": True},
         "checks": [{"name": COUNT, "status": "pass", "detail": "3 tests, 3 on the base commit"}],
         "approvalsUsed": [],
+        "envScrubbed": 0,
     }
     assert json.loads(assertions.out)["baseline"] == {"sha": fork, "cached": True}
     assert checks(assertions)[KEPT] == {

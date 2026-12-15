@@ -106,6 +106,7 @@ def test_a_story_that_changes_only_other_files_passes(js_repo: Repo, run_cli: Ru
             }
         ],
         "approvalsUsed": [],
+        "envScrubbed": 0,
     }
 
 

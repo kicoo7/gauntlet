@@ -988,6 +988,7 @@ def test_json_names_the_rules_check_with_its_hits_as_output(js_repo: Repo, run_c
             }
         ],
         "approvalsUsed": [],
+        "envScrubbed": 0,
     }
 
 
@@ -1016,12 +1017,16 @@ def test_rules_runs_right_after_lint_and_its_failure_skips_the_scenarios(
         "FAIL rules: 1 files, 0 existing hits kept, 1 new: "
         "src/tax.ts: 1 hit of no-debugger (eslint), 0 on the base commit"
     ]
-    assert [line.split(":")[0] for line in check_lines(result)[-6:]] == [
+    assert [line.split(":")[0] for line in check_lines(result)[-10:]] == [
         "SKIP lint",
         "FAIL rules",
         "src/tax.ts",
         "SKIP types",
+        "PASS deps",
+        "PASS deps-audit",
         "SKIP test",
+        "SKIP coverage",
+        "SKIP crap",
         "SKIP scenarios",
     ]
     assert result.out.splitlines()[-1] == "SKIP scenarios: earlier checks failed"
@@ -1084,11 +1089,15 @@ def test_real_ruff_passes_a_whole_gate_when_a_story_removes_a_hit(
     result = run_cli("gate", cwd=python_repo.root)
 
     assert result.code == 0
-    assert check_lines(result)[-5:] == [
+    assert check_lines(result)[-9:] == [
         "SKIP lint: no command configured",
         "PASS rules: 1 files, 1 existing hits kept, 0 new",
         "SKIP types: no command configured",
+        "PASS deps: 1 import, no new cycle or forbidden import",
+        "PASS deps-audit: no dependency changed",
         "SKIP test: no command configured",
+        "SKIP coverage: no coverage command configured",
+        "SKIP crap: no coverage command configured",
         "SKIP scenarios: no .gauntlet/plan.md",
     ]
 

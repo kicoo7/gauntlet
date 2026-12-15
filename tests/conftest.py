@@ -10,7 +10,7 @@ from typing import NamedTuple, Protocol
 
 import pytest
 
-from gauntlet import cli, git_ops
+from gauntlet import cli, gate_checks, git_ops
 
 GIT_OPTIONS = ("-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false")
 
@@ -140,6 +140,14 @@ def isolated_git(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def isolated_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Take the developer's own credentials out of the environment, so that a test decides
+    which variables the gate has to keep from the commands it runs."""
+    for name in gate_checks.scrubbed(os.environ, ()):
+        monkeypatch.delenv(name)
 
 
 @pytest.fixture(autouse=True)

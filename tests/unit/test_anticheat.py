@@ -112,7 +112,11 @@ def test_the_anti_cheat_checks_are_named_in_the_order_the_gate_runs_them() -> No
         "lint",
         "rules",
         "types",
+        "deps",
+        "deps-audit",
         "test",
+        "coverage",
+        "crap",
         "scenarios",
     ]
 
@@ -146,7 +150,11 @@ def test_a_failed_anti_cheat_check_does_not_stop_the_later_checks_but_skips_the_
         "PASS lint",
         "SKIP rules",
         "SKIP types",
+        "PASS deps",
+        "PASS deps-audit",
         "SKIP test",
+        "SKIP coverage",
+        "SKIP crap",
         "SKIP scenarios",
     ]
     assert check_lines(result)[-1] == "SKIP scenarios: earlier checks failed"

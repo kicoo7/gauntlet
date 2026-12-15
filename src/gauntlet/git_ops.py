@@ -30,7 +30,7 @@ SCRUBBED_GIT_ENV = (
 )
 
 _TREE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _ESCAPE = re.compile(rb"\\([0-7]{3}|.)")
 _ESCAPED = {
     b"a": b"\a",
@@ -178,6 +178,12 @@ def _untracked(root: Path) -> list[str]:
     return [name for name in out.split("\0") if name and not name.endswith("/")]
 
 
+def present_files(root: Path) -> list[str]:
+    """The files of the checkout that git tracks, and the untracked ones it does not ignore."""
+    out = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", cwd=root)
+    return list(dict.fromkeys(name for name in out.split("\0") if name))
+
+
 @contextmanager
 def _index_with(root: Path, untracked: Sequence[str]) -> Generator[dict[str, str]]:
     # `git diff` reads only files the index knows. The untracked ones go into a throwaway copy of
@@ -273,8 +279,26 @@ def _hunk_span(line: str) -> tuple[int, int] | None:
     found = _HUNK.match(line)
     if not found:
         return None
-    start, count = int(found[1]), int(found[2] or "1")
+    start, count = int(found[3]), int(found[4] or "1")
     return (start, start + count - 1) if count else None
+
+
+def diff_hunks(
+    root: Path, base: str, files: Sequence[str]
+) -> dict[str, list[tuple[int, int, int, int]]]:
+    """{file: [(old_start, old_count, new_start, new_count), ...]} for `files` against `base`."""
+    wanted = set(files)
+    hunks: dict[str, list[tuple[int, int, int, int]]] = {}
+    current: str | None = None
+    for line in _worktree_diff(root, base, _PATCH).split("\n"):
+        if line.startswith("+++ "):
+            name = _new_name(line[4:])
+            current = name if name in wanted else None
+        elif current and line.startswith("@@ ") and (found := _HUNK.match(line)):
+            hunks.setdefault(current, []).append(
+                (int(found[1]), int(found[2] or "1"), int(found[3]), int(found[4] or "1"))
+            )
+    return hunks
 
 
 def changed_lines(

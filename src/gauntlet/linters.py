@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath
 from typing import NamedTuple, cast
 
 from gauntlet import git_ops
-from gauntlet.gate_checks import Context, Result, run_shell, run_shell_apart, tail
+from gauntlet.gate_checks import Context, Result, child_env, run_shell, run_shell_apart, tail
 
 NAME = "rules"
 SHOWN_HITS = 10
@@ -168,7 +168,9 @@ _PARSERS: dict[str, Callable[[object, Path], list[Hit]]] = {
 }
 
 
-def _json(text: str) -> object:
+def json_in(text: str) -> object:
+    """The first JSON object or list that starts a line of `text`. Raises ValueError when there
+    is none."""
     # A tool may print a notice before its JSON, as oxlint does when it finds no file.
     decoder = json.JSONDecoder()
     for start in _JSON_START.finditer(text):
@@ -182,13 +184,14 @@ def _json(text: str) -> object:
 def parse(tool: str, text: str, cwd: Path) -> list[Hit]:
     """The diagnostics in the JSON `tool` printed when it ran in the folder `cwd`. Raises
     ValueError when `text` does not hold JSON of that tool's shape."""
-    return _PARSERS[tool](_json(text), cwd)
+    return _PARSERS[tool](json_in(text), cwd)
 
 
 def _is_ast_grep(program: str) -> bool:
     try:
         done = subprocess.run(
             [program, "--version"],
+            env=child_env(()),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=10,
@@ -232,12 +235,13 @@ class _Crashed(Exception):
 @dataclass(frozen=True)
 class _Job:
     """One configured tool with the changed files it handles. `missing` names the program its
-    command line needs and this machine lacks."""
+    command line needs and this machine lacks, and `keep` is the `envKeep` setting."""
 
     tool: Tool
     line: str
     files: tuple[str, ...]
     missing: str | None
+    keep: tuple[str, ...]
 
 
 class _New(NamedTuple):
@@ -274,7 +278,7 @@ def _program(line: str) -> list[str]:
 
 
 def _resolves(program: str, root: Path) -> bool:
-    return run_shell(f"command -v {shlex.quote(program)}", root).code == 0
+    return run_shell(f"command -v {shlex.quote(program)}", root, ()).code == 0
 
 
 def _in_node_modules(program: str, root: Path) -> bool:
@@ -318,7 +322,8 @@ def _job(tool: Tool, context: Context) -> _Job:
     extensions = context.settings.source_exts if tool.extensions is None else tool.extensions
     files = tuple(name for name in context.changed if _measured(tool.name, name, extensions))
     line = context.settings.linters[tool.name] or _default_line(tool, context.root)
-    return _Job(tool, line, files, _missing(tool, line, context.root) if files else None)
+    missing = _missing(tool, line, context.root) if files else None
+    return _Job(tool, line, files, missing, context.settings.env_keep)
 
 
 def _argument(name: str) -> str:
@@ -326,7 +331,8 @@ def _argument(name: str) -> str:
 
 
 def _measure(job: _Job, files: Sequence[str], cwd: Path, side: str) -> list[Hit]:
-    ran = run_shell_apart(f"{job.line} {shlex.join(_argument(name) for name in files)}", cwd)
+    line = f"{job.line} {shlex.join(_argument(name) for name in files)}"
+    ran = run_shell_apart(line, cwd, job.keep)
     try:
         hits = parse(job.tool.name, ran.stdout, cwd)
     except ValueError as error:

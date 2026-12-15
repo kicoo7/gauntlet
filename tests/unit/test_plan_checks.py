@@ -888,6 +888,7 @@ def test_json_holds_each_plan_check_with_its_status(js_repo: Repo, run_cli: RunC
             {"name": "plan-drift", "status": "fail", "detail": found["plan-drift"]["detail"]}
         ],
         "approvalsUsed": [],
+        "envScrubbed": 0,
     }
 
 
@@ -902,11 +903,15 @@ def test_a_failed_plan_check_does_not_stop_the_later_checks_but_skips_the_scenar
     shown = check_lines(result)
     assert result.code == 1
     assert [name.split(":")[0] for name in failed(shown)] == ["FAIL plan-drift"]
-    assert [name.split(":")[0] for name in shown[-5:]] == [
+    assert [name.split(":")[0] for name in shown[-9:]] == [
         "PASS lint",
         "SKIP rules",
         "SKIP types",
+        "PASS deps",
+        "PASS deps-audit",
         "SKIP test",
+        "SKIP coverage",
+        "SKIP crap",
         "SKIP scenarios",
     ]
     assert shown[-1] == "SKIP scenarios: earlier checks failed"

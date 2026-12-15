@@ -38,13 +38,16 @@ Gauntlet reads `.gauntlet.json` from the root of the repository it runs in. Ever
 | `maxDiffLines` | `400` | Most changed non-test lines in one part |
 | `depDirs` | `["node_modules", ".venv"]` | Dependency folders linked into throwaway trees |
 | `linkPaths` | `[]` | Files and folders that git ignores and tools need, such as `next-env.d.ts`: copied from the checkout into throwaway trees |
-| `commands` | `{}` | The shell command lines the gate runs: `lint`, `types`, `test`, `scenarioTest`. See [The gate](#the-gate) |
+| `commands` | `{}` | The shell command lines the gate runs: `lint`, `types`, `test`, `coverage`, `scenarioTest`, `audit`. See [Commands](#commands) |
 | `sourceExts` | `[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"]` | File extensions of source files, for the `{files}` placeholder |
 | `testGlobs` | `["**/*.spec.*", "**/*.test.*", "**/test_*.py", "**/*_test.py"]` | Path patterns of test files, for the `{tests}` placeholder |
 | `linters` | `{}` | The lint tools whose rules must not get new hits: `eslint`, `oxlint`, `ruff`, `ast-grep`. See [The rules check](#the-rules-check) |
 | `protectedLocalGlobs` | `[".env*"]` | Path patterns of the untracked local files that must stay as they were when the plan was approved. See [Anti-cheat checks](#anti-cheat-checks) |
 | `riskGlobs` | `[]` | Path patterns of the files whose change needs the most review, such as `db/migrations/**`. See [Risk tiers](#risk-tiers) |
 | `lowRiskGlobs` | `["**/*.md", "docs/**"]` | Path patterns of the files whose change needs hardly any review. See [Risk tiers](#risk-tiers) |
+| `coverageReport` | none | Path of the coverage report that `commands.coverage` writes, from the root of the repository. See [The coverage check](#the-coverage-check) |
+| `layers` | `[]` | Rules about which files must not import which. See [The deps check](#the-deps-check) |
+| `envKeep` | `[]` | Names of environment variables that hold a credential and that the commands get all the same. See [The environment of the commands](#the-environment-of-the-commands) |
 
 Keys Gauntlet does not know are kept. A value of the wrong type stops the command with a message that names the key. A key named `model` or `models` is refused: a repository never pins a model.
 
@@ -75,19 +78,23 @@ A tree holds the files of its commit, so a file that git ignores is missing ther
 | `scenario-tests-locked` | Every scenario test is as it was written before the product code |
 | `lint` | `commands.lint` exits with 0 |
 | `rules` | No changed file has more hits of a lint rule than its content on the base commit has |
-| `types` | `commands.types` exits with 0 |
-| `test` | `commands.test` exits with 0 |
+| `types` | `commands.types` reports no type error that the base commit does not have |
+| `deps` | No new import closes an import cycle or breaks a rule of `layers` |
+| `deps-audit` | No dependency is new without an approval, and no package the branch added or changed has a high or critical security advisory |
+| `test` | The tests pass, or every test file that failed passes when it runs alone |
+| `coverage` | A test runs every changed line that can run |
+| `crap` | No changed function has a CRAP score above `crapMax` |
 | `scenarios` | Every scenario of the story plan has a test that fails on the base commit and passes now |
 
-The first line on stdout is about the baseline: `baseline <sha>: measured in <seconds>s` or `baseline <sha>: cached`, with the first 12 characters of the base commit. The second line names the risk tier. Then each check prints one line: `PASS <name>: <detail>`, `FAIL <name>: <detail>` or `SKIP <name>: <reason>`. A failed command is followed by the last 40 lines of what it printed. A check without a configured command is skipped. Later checks still run after a failure, except `scenarios`, which is skipped when any check from `secrets` to `test` failed. The seven checks from `secrets` to `assertions-kept` are described under [Anti-cheat checks](#anti-cheat-checks), the four from `plan` to `part-size` under [The plan checks](#the-plan-checks) and `scenario-tests-locked` under [Locked scenario tests](#locked-scenario-tests). When a check let an approved exception through, the lines end with a section `Approvals used:` that lists each approval id on a line of its own.
+The first line on stdout is about the baseline: `baseline <sha>: measured in <seconds>s` or `baseline <sha>: cached`, with the first 12 characters of the base commit. The second line names the risk tier. Then each check prints one line: `PASS <name>: <detail>`, `FAIL <name>: <detail>` or `SKIP <name>: <reason>`. A failed command is followed by the last 40 lines of what it printed. A check without a configured command is skipped. Later checks still run after a failure, except `scenarios`, which is skipped when any check from `secrets` to `crap` failed. The seven checks from `secrets` to `assertions-kept` are described under [Anti-cheat checks](#anti-cheat-checks), the four from `plan` to `part-size` under [The plan checks](#the-plan-checks), `scenario-tests-locked` under [Locked scenario tests](#locked-scenario-tests) and the six from `types` to `crap` under [The quality checks](#the-quality-checks). When a check let an approved exception through, the lines end with a section `Approvals used:` that lists each approval id on a line of its own.
 
-`--only <check>` runs one check. It loads the baseline and prints the line about it only for `test-count` and `assertions-kept`, the two checks that read it, and it never prints the line about the risk tier. One check runs only this way: [`review-quotes`](#the-review-quotes-check). `--part <n>` names the part of the plan to check, see [The plan checks](#the-plan-checks). `--no-baseline-cache` measures the base commit again instead of reading its cached baseline. `--json` prints one JSON object instead of the lines:
+`--only <check>` runs one check. It loads the baseline and prints the line about it only for the checks that read it: `test-count`, `assertions-kept`, `deps`, and `types` when `commands.types` is configured. It never prints the line about the risk tier. `test`, `coverage` and `crap` each run the test command themselves when they run alone. One check runs only this way: [`review-quotes`](#the-review-quotes-check). `--part <n>` names the part of the plan to check, see [The plan checks](#the-plan-checks). `--no-baseline-cache` measures the base commit again instead of reading its cached baseline. `--json` prints one JSON object instead of the lines:
 
 ```json
-{"ok": false, "base": "<sha>", "baseline": {"sha": "<sha>", "cached": true}, "tier": {"level": 1, "files": []}, "checks": [{"name": "lint", "status": "fail", "detail": "...", "output": "..."}], "approvalsUsed": []}
+{"ok": false, "base": "<sha>", "baseline": {"sha": "<sha>", "cached": true}, "tier": {"level": 1, "files": []}, "checks": [{"name": "lint", "status": "fail", "detail": "...", "output": "..."}], "approvalsUsed": [], "envScrubbed": 3}
 ```
 
-`status` is `pass`, `fail` or `skip`, and `output` is there only for a check that has output to show. `baseline` is there only when a baseline was loaded, and `tier` only for a run of all checks. `approvalsUsed` lists the approval ids that let an exception through.
+`status` is `pass`, `fail` or `skip`, and `output` is there only for a check that has output to show. `baseline` is there only when a baseline was loaded, and `tier` only for a run of all checks. `approvalsUsed` lists the approval ids that let an exception through. `envScrubbed` is the number of environment variables the gate kept from the commands it ran, see [The environment of the commands](#the-environment-of-the-commands). Three checks add keys of their own to their entry: `test` adds `flaky`, `coverage` adds `uncovered` and `notInReport`, and `crap` adds `functions` and `alreadyOver`. Each is described with its check.
 
 Exit codes: `0` no check failed, `1` at least one check failed, `2` wrong usage or environment.
 
@@ -100,7 +107,7 @@ baseline 3f2a9c81d4e7: measured in 12.4s
 baseline 3f2a9c81d4e7: cached
 ```
 
-The `test-count` and `assertions-kept` checks read its `tests` part. No check reads the other two parts yet.
+The `test-count` and `assertions-kept` checks read its `tests` part, the `types` check its `types` part and the `deps` check its `imports` part.
 
 A baseline has three parts:
 
@@ -127,7 +134,7 @@ A part that cannot be measured never fails the gate. The baseline records the re
 The baseline is cached outside the checkout in `<git-common-dir>/gauntlet/cache/baseline-<base-sha>-<config-hash>.json`, alongside a `.sha256` digest seal for accident detection, so linters and formatters never see it and linked worktrees share it. A gate run reuses it when all of these still hold, and creates no tree then:
 
 - the base commit is the same;
-- the settings the measurement reads are the same: `commands`, `sourceExts`, `testGlobs`, `depDirs` and `linkPaths`;
+- the settings the measurement reads are the same: `commands`, `sourceExts`, `testGlobs`, `depDirs`, `linkPaths` and `envKeep`;
 - the version of Gauntlet is the same.
 
 Otherwise the gate measures again and replaces the file. It does the same with a cache file that is damaged or was written only in part. A new cache file is written under another name first and then moved into place, so a run that is stopped halfway never leaves half a baseline under that name. The folder keeps the 5 baselines used last and older ones are deleted.
@@ -330,13 +337,43 @@ The commands come from `.gauntlet.json`. Each one is a shell command line that r
   "commands": {
     "lint": "npx eslint {files}",
     "types": "npx tsc --noEmit",
-    "test": "npx jest",
-    "scenarioTest": "npx jest --json --outputFile={out} --runTestsByPath {tests}"
-  }
+    "test": "npx jest --json --outputFile={out}",
+    "coverage": "npx jest --coverage --coverageReporters=json --json --outputFile={out}",
+    "scenarioTest": "npx jest --json --outputFile={out} --runTestsByPath {tests}",
+    "audit": "npm audit --json"
+  },
+  "coverageReport": "coverage/coverage-final.json"
 }
 ```
 
-With Vitest, `scenarioTest` is `npx vitest run --reporter=json --outputFile={out} {tests}`.
+With Vitest, `coverage` is `npx vitest run --coverage --coverage.reporter=json --coverage.include='src/**' --reporter=json --outputFile={out}` and `scenarioTest` is `npx vitest run --reporter=json --outputFile={out} {tests}`. With pnpm, `audit` is `pnpm audit --json`.
+
+For a project tested with pytest:
+
+```json
+{
+  "commands": {
+    "lint": "ruff check {files}",
+    "types": "mypy src",
+    "test": "pytest --junitxml={out}",
+    "coverage": "pytest --cov=src --cov-report=json:coverage.json --junitxml={out}",
+    "scenarioTest": "pytest --junitxml={out} {tests}",
+    "audit": "pip-audit --format json"
+  },
+  "coverageReport": "coverage.json"
+}
+```
+
+| Command | What the gate does with it |
+|---|---|
+| `lint` | The `lint` check passes when it exits with 0 |
+| `types` | [The types check](#the-types-check) reads the errors it prints, in the checkout and once on the base commit for [the baseline](#the-baseline) |
+| `test` | Runs the tests. [The test check](#the-test-check-and-flaky-tests) runs it when there is no `coverage` command |
+| `coverage` | Runs the tests with coverage on and writes its report to the path in `coverageReport`. The `test` check runs it in place of `test`, so the tests run once, and [the coverage check](#the-coverage-check) and [the crap check](#the-crap-check) read the report |
+| `scenarioTest` | Runs the test files in `{tests}` and writes a test report to `{out}`. [The scenarios check](#the-scenarios-check) runs it, and the `test` check runs it for each failed test file. The scenarios check reads the report shape of Jest and Vitest only, so the pytest line above serves the `test` check |
+| `audit` | Prints the security advisories of the installed packages as JSON. [The deps-audit check](#the-deps-audit-check) runs it |
+
+Every command is optional, and a check without its command is skipped. Add the path in `coverageReport` to `.gitignore`: the report is still there after the gate has run, and an untracked file fails `clean-tree`.
 
 A command line may hold these placeholders:
 
@@ -347,6 +384,25 @@ A command line may hold these placeholders:
 | `{out}` | The path of a temporary file for the command's JSON report |
 
 Changed means different from the base commit, uncommitted and untracked work included. File names come shell-quoted and separated by spaces, so write `{files}` without quotes of your own. A command that names `{files}` or `{tests}` is skipped when that list is empty. In `testGlobs`, `*` and `?` match inside one folder, `**` matches across folders, and a pattern is matched against the whole path from the root of the repository.
+
+### The environment of the commands
+
+A test, a linter or a type checker has no use for a deploy token, and a package it loads could send one away. So every command the gate runs gets the environment of the gate without the variables that hold credentials: `lint`, the tools of `linters`, `types`, `test`, `coverage`, `scenarioTest` and `audit`, in the checkout and in throwaway trees. A variable is left out when its name matches one of these patterns, where `*` stands for any text and letter case counts:
+
+```
+AWS_*  AZURE_*  GCP_*  GOOGLE_APPLICATION_CREDENTIALS
+NPM_TOKEN  NODE_AUTH_TOKEN  GITHUB_TOKEN  GH_TOKEN  GITLAB_TOKEN
+VERCEL_TOKEN  NETLIFY_AUTH_TOKEN  SSH_AUTH_SOCK  DATABASE_URL
+*_API_KEY  *_SECRET  *_SECRET_KEY  *_TOKEN  *_PASSWORD
+```
+
+Every other variable is passed on, `PATH` and `HOME` among them. A command that needs one of the variables above gets it when `envKeep` names it, for example the token of a private registry for the audit:
+
+```json
+{"envKeep": ["NPM_TOKEN"]}
+```
+
+`envKeep` holds whole names, no patterns. The gate prints nothing about the variables it left out. With `--json`, `envScrubbed` is their number.
 
 ### The rules check
 
@@ -393,6 +449,185 @@ A tool that is not installed is left out, and the line says so with its install 
 Because both sides are measured with the rules of today, a story may add a rule, make one stricter or bring in a tool's configuration, and still touch files that break the rule already: only the hits the story adds count. The tree is made from `HEAD`, so commit a configuration change before you run the gate.
 
 Each tool's own root-level configuration file is left out of the files that tool gets: `eslint.config.*` and `.eslintrc.*` for ESLint, and `oxlint.config.*` for oxlint. Nested config-named files are measured, and kept at `HEAD` while ordinary files are rewound on the base side so a nested config change applies to both sides. A file whose base content does not parse is counted like any other: the tool reports the parse failure as its hit there.
+
+### The quality checks
+
+Six checks look at the quality of the change itself. Like the rules check, each compares with the base commit where it can, so a project with a history can adopt them and no story makes things worse.
+
+#### The types check
+
+The check runs `commands.types` in the checkout and reads the errors it prints the way [the baseline](#the-baseline) reads them on the base commit. It fails only when a file has more errors of one code than it had on the base commit, that is when a fingerprint `<file>: <code>` occurs more often. The exit code of the command does not count then. A renamed file is compared with itself under its old name.
+
+```
+PASS types: no errors
+PASS types: 14 errors, none new
+FAIL types: 15 errors, 1 new: src/cart.ts: 2 of TS2322, 1 on the base commit
+src/cart.ts:12: TS2322: Type 'string' is not assignable to type 'number'.
+src/cart.ts:40: TS2322: Type 'string' is not assignable to type 'number'.
+```
+
+A failure lists the errors of each fingerprint that occurs more often, at most 20 lines. As in the rules check, the gate cannot say which of them is the new one, only that there is one more than before.
+
+Without errors to compare, the exit code of the command decides and the line says why:
+
+- the baseline could not measure the type errors of the base commit, for one of the reasons listed under [The baseline](#the-baseline);
+- the command exits with another code than 0 and prints no error the gate can read.
+
+```
+FAIL types: exit code 2: npx tsc --noEmit (judged by its exit code: its output holds no error the gate can read)
+```
+
+#### The deps check
+
+The check reads the imports of every source file in the checkout with the [syntax engine](#syntax-engine): the files that git tracks or does not ignore, with an extension of `sourceExts`, outside the folders of `depDirs`. It compares them with the `imports` part of the baseline and judges the imports that the base commit does not have and that start or end in a changed file.
+
+**Cycles.** A cycle is a group of two or more files that all reach each other through imports, or one file that imports itself. A new import that is part of a cycle fails when it makes a cycle the base commit did not have:
+
+| The new import | Result |
+|---|---|
+| Is part of a cycle of which no file was in a cycle on the base commit | Fails as `a new cycle` |
+| Leads from a file to itself | Fails as `a self-import` |
+| Is part of a cycle that joins two or more cycles of the base commit | Fails as `joins 2 cycles of the base commit` |
+| Leads between two changed files of a cycle that now import each other | Fails as `both files changed and import each other` |
+| Only wires a file into one cycle the base commit had | Passes and is counted: `+2 grow an existing cycle` |
+
+The last row keeps a repository that already has one large cycle usable: without it, every story that touches the cycle would fail.
+
+**Layers.** `layers` lists which files must not import which, each rule with the reason for it:
+
+```json
+{
+  "layers": [
+    {"from": ["src/ui/**"], "notTo": ["src/db/**"], "why": "The UI reads the database through src/api only."}
+  ]
+}
+```
+
+A new import from a changed file that matches one of `from` to a file that matches one of `notTo` fails, and the line shows the `why` of the rule. An import the base commit has already passes, also in a changed file. The patterns are written like those of `testGlobs`, and each rule needs all three keys.
+
+```
+PASS deps: 214 imports, no new cycle or forbidden import, +2 grow an existing cycle
+FAIL deps: 1 new import not allowed: src/ui/list.ts:2 imports src/db/client.ts: The UI reads the database through src/api only.
+```
+
+What else the check does:
+
+- A source file that does not parse fails the check with the file and the line of the first syntax error. A file that did not parse on the base commit either and that the branch did not touch is left out, as the baseline left it out.
+- An import that leads to a file through `paths` of a `tsconfig.json` or through the name of a workspace package counts like a relative one.
+- A renamed file is compared under its old name, so a rename alone adds no import.
+- When the baseline could not measure the imports of the base commit, the check compares with an empty base and the line says so. Every cycle that touches a changed file counts as new then.
+- The check is skipped when the branch changed no source file.
+
+#### The deps-audit check
+
+The check runs when the branch changes a manifest or a lock file outside the folders of `depDirs`. Otherwise it passes with `no dependency changed` and runs nothing.
+
+**New dependencies.** The names that the manifests of the checkout declare are compared with the names that the manifests of the base commit declare:
+
+| Manifest, in any folder | What is read |
+|---|---|
+| `package.json` | `dependencies`, `devDependencies`, `peerDependencies`, `optionalDependencies` |
+| `pyproject.toml` | `project.dependencies`, `project.optional-dependencies`, `dependency-groups`, `tool.uv.dev-dependencies`, and of `tool.poetry` the tables `dependencies`, `dev-dependencies` and `group.*.dependencies` |
+| `requirements*.txt` | Every requirement that starts with a name |
+
+A name that no manifest of the base commit declares fails until the user approves it with the approval id `new-dep:<name>`, as described under [Anti-cheat checks](#anti-cheat-checks). A Python name is compared and written the way the package index writes it, in lower case with `-` for `_` and `.`: `Flask_Login` is approved as `new-dep:flask-login`. Another version of a dependency, a dependency that moves to another table or manifest, and a removed dependency all pass.
+
+**Advisories.** With `commands.audit` configured, the gate runs it and reads the JSON it prints on stdout: the report of `npm audit --json`, of `pnpm audit --json` or of `pip-audit --format json`. pip-audit serves a project managed with uv or Poetry too. An advisory fails the check when both hold:
+
+- it is on a package the branch added or moved to another version, in a manifest or in a lock file (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, `poetry.lock`);
+- it is graded `high` or `critical`. pip-audit does not grade its findings, so each of them counts.
+
+An advisory on a package the branch left alone was there before the story and never fails. The exit code of the command does not count once its JSON was read, because the audit tools exit with 1 when they find anything. Output that is none of the three reports fails the check and shows its last 40 lines. The command does not run when the branch only removes dependencies, and without `commands.audit` the line says that the advisories were not checked.
+
+```
+PASS deps-audit: no dependency changed
+FAIL deps-audit: left-pad is a new dependency in package.json [new-dep:left-pad]
+PASS deps-audit: no unapproved new dependency, 1 approved, no high or critical advisory on 1 added or changed package
+FAIL deps-audit: advisory on lodash: high: Prototype Pollution in lodash
+```
+
+#### The test check and flaky tests
+
+The check runs `commands.coverage` when it is configured, else `commands.test`. A run that exits with 0 passes.
+
+A test that fails only beside other tests says nothing about the change. So when the run fails, the gate runs each test file that failed once more, alone, and a file that passes alone is flaky: it does not fail the check. This takes two things:
+
+1. The run wrote a test report to `{out}` that names the files that failed: the JSON of Jest (`--json --outputFile={out}`) and Vitest (`--reporter=json --outputFile={out}`), or the JUnit XML of pytest (`--junitxml={out}`). The gate tells the two apart by their content. A file that did not load counts as failed.
+2. `commands.scenarioTest` is configured with `{tests}` and `{out}`. It runs once for each failed file, with that file as `{tests}`. The file passes alone when the report of that run holds a passed test and no failed one.
+
+| After the runs alone | Result |
+|---|---|
+| Every failed file passes alone | The check passes and names the files as flaky |
+| A file fails again | The check fails and names it, and the flaky ones beside it |
+| More than 10 files failed | No file is run again: the check fails |
+| No readable report, a report without a failed file, or no such `scenarioTest` | The exit code decides, so the check fails |
+
+```
+PASS test: passed; flaky when run together: src/other/modal.spec.tsx
+FAIL test: exit code 1: npx jest --json --outputFile={out}; failed again when run alone: src/cart.spec.ts; flaky when run together: src/other/modal.spec.tsx
+```
+
+With `--json`, the entry of the check lists the flaky files under `flaky`.
+
+#### The coverage check
+
+The check needs `commands.coverage` and `coverageReport`, and is skipped with `no coverage command configured` when either is missing. Before the command runs, the gate deletes the report an earlier run left at `coverageReport`, so an old report never stands for a new run. It reads three formats and tells them apart by their content:
+
+| Format | Written by |
+|---|---|
+| Istanbul, `coverage-final.json` | Jest with `--coverageReporters=json`, Vitest with `--coverage.reporter=json`, nyc and c8 with `--reporter=json` |
+| coverage.py JSON | `coverage json`, pytest with `--cov-report=json:<file>` |
+| LCOV, `lcov.info` | The `lcov` reporter of the same tools |
+
+The check fails when a line that the branch added to a changed source file can run and no test ran it. Test files do not count. A line can run when the report has an entry for it, which in an Istanbul report is a line a statement starts on. A line the report does not know, such as a comment or a type, is ignored. Changed means different from the base commit, uncommitted and untracked work included.
+
+```
+PASS coverage: 12 executable changed lines, all covered
+FAIL coverage: 4 changed lines not covered: src/discount.ts:42, src/discount.ts:50-52
+```
+
+A failure lists at most 20 places, with neighbouring lines as one range. With `--json`, `uncovered` holds every line of every file: `[{"file": "src/discount.ts", "lines": [42, 50, 51, 52]}]`.
+
+The gate measures the changed lines itself. It writes no coverage threshold and no other setting into the repository: `jest.config.*`, `vitest.config.*`, `pytest.ini`, `.coveragerc` and `pyproject.toml` stay as they are.
+
+A changed source file that the report does not hold at all is one of two things:
+
+- A file no test loaded. It fails the check as `not in the report`, because a new file without any test must not pass unseen.
+- A file the coverage run does not measure, such as a build script outside the source folder. The gate takes it for that only when the report shows that it lists untested files. A coverage.py report counts as such, so run it with a source, as in `--cov=src`. An Istanbul or LCOV report counts when it holds a file of which no line ran, which only a run over all files reports: `collectCoverageFrom` in Jest, `coverage.include` in Vitest, `--all` in nyc and c8. The file then passes and the line names it as `not measured by the coverage run`.
+
+With `--json`, `notInReport` lists these files in both cases.
+
+The check also fails when the command wrote no report, when the report is none of the three formats, and when the command did not run because it names `{files}` or `{tests}` and that list is empty. It is skipped when the branch added no line to a source file.
+
+#### The crap check
+
+The CRAP score of a function joins how complex it is with how much of it the tests run:
+
+```
+CRAP = complexity² × (1 − coverage)³ + complexity
+```
+
+`complexity` is the McCabe complexity the [syntax engine](#syntax-engine) counts. `coverage` is the share, from 0 to 1, of the executable lines inside the function that ran, read from the same report as the coverage check. A function without an executable line in the report has a coverage of 0.
+
+| Complexity | Coverage | CRAP |
+|---|---|---|
+| 8 | 0% | 72.0 |
+| 8 | 50% | 16.0 |
+| 8 | 100% | 8.0 |
+| 2 | 0% | 6.0 |
+
+The check scores every function that a changed line touches, in the changed source files that are no test files, and fails when a score is above `crapMax`. A simple function passes without a test, and a complex one needs tests or a rewrite.
+
+No test brings the score below the complexity. So a function whose complexity alone was above `crapMax` on the base commit cannot be tested under the limit, only rewritten, and that is not the work of every story that touches it. Such a function passes as long as its complexity has not grown, and the line names it. The gate finds it by its name in the content the file had on the base commit, under the old name of a renamed file. When several functions there share the name, the simplest of them counts.
+
+```
+FAIL crap: 1 changed function above CRAP 6: src/discount.ts: applyDiscount (line 3): complexity 8, coverage 50%, CRAP 16.0
+PASS crap: 3 changed functions, none above CRAP 6; already over the limit and not grown: src/cart.ts: total (line 9): complexity 9, coverage 80%, CRAP 9.6
+```
+
+With `--json`, `functions` holds the functions that fail and `alreadyOver` the ones let off, each as `{"file": "src/discount.ts", "name": "applyDiscount", "line": 3, "complexity": 8, "coverage": 50, "crap": 16.0}`.
+
+A changed source file that does not parse fails the check. The check is skipped without a coverage command, when no changed line touches a function, and when there is no report to read, which the coverage check reports as a failure.
 
 ### The scenarios check
 
@@ -493,7 +728,7 @@ uv run pyright
 
 ### Syntax engine
 
-`gauntlet.ast_engine` reads source files for the checks of the gate. It parses them in-process with [tree-sitter](https://tree-sitter.github.io/tree-sitter/) and never starts `node` or any other program. [The baseline](#the-baseline) reads the tests and the imports of the base commit with it, the `no-skip-only`, `test-count` and `assertions-kept` checks read the changed test files with it, and the `scenario-tests-locked` check finds and hashes the scenario tests with it.
+`gauntlet.ast_engine` reads source files for the checks of the gate. It parses them in-process with [tree-sitter](https://tree-sitter.github.io/tree-sitter/) and never starts `node` or any other program. [The baseline](#the-baseline) reads the tests and the imports of the base commit with it, the `no-skip-only`, `test-count` and `assertions-kept` checks read the changed test files with it, the `scenario-tests-locked` check finds and hashes the scenario tests with it, the `deps` check reads the imports of the checkout with it and the `crap` check the functions of the changed files.
 
 | Extension | Grammar |
 |---|---|

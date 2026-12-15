@@ -197,7 +197,13 @@ def test_only_loads_no_baseline(repo: Repo, run_cli: RunCli, created: list[str])
     )
 
     assert lines.out == "PASS clean-tree: nothing uncommitted or untracked\n"
-    assert sorted(json.loads(as_json.out)) == ["approvalsUsed", "base", "checks", "ok"]
+    assert sorted(json.loads(as_json.out)) == [
+        "approvalsUsed",
+        "base",
+        "checks",
+        "envScrubbed",
+        "ok",
+    ]
     assert (created, cache(repo)) == ([], [])
 
 
@@ -216,6 +222,7 @@ def test_json_names_the_baseline_and_whether_it_was_cached(repo: Repo, run_cli: 
         "tier",
         "checks",
         "approvalsUsed",
+        "envScrubbed",
     ]
     assert (len(first.out.splitlines()), len(second.out.splitlines())) == (1, 1)
 
@@ -267,12 +274,13 @@ def test_a_part_that_cannot_be_measured_does_not_fail_the_gate(
 
     result = run_cli("gate", cwd=js_repo.root)
 
+    unmeasured = "commands.types printed no error the gate can read and exited with code 127"
     assert result.code == 0
-    assert f"PASS types: {on_story_only}" in check_lines(result)
-    assert stored(js_repo, base)["types"] == {
-        "unmeasured": "commands.types printed no error the gate can read and exited with code 127",
-        "output": "tsc: not found",
-    }
+    assert (
+        f"PASS types: {on_story_only} (judged by its exit code: the type errors of the base "
+        f"commit could not be measured, {unmeasured})"
+    ) in check_lines(result)
+    assert stored(js_repo, base)["types"] == {"unmeasured": unmeasured, "output": "tsc: not found"}
 
 
 def test_the_tests_of_a_javascript_base_commit_are_counted_per_file(js_repo: Repo) -> None:
@@ -495,7 +503,7 @@ def test_a_types_command_gets_a_path_for_out(repo: Repo) -> None:
 def test_a_shell_that_cannot_start_is_recorded_for_the_types(
     repo: Repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def no_shell(line: str, cwd: Path) -> object:
+    def no_shell(line: str, cwd: Path, keep: Sequence[str]) -> object:
         raise UsageError(f"the shell could not start in {cwd}: no shell")
 
     monkeypatch.setattr(baseline.gate_checks, "run_shell", no_shell)
