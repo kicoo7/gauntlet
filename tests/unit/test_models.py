@@ -685,6 +685,8 @@ def test_a_role_that_keeps_the_session_model_sets_no_model_on_the_host(run: Mode
     assert joined.out == (
         "code: model=inherit effort=medium source=inherit | antigravity: nothing to set\n"
     )
+    as_json = run("--family", "mistral", "--host", "antigravity", "--role", "code", "--json")
+    assert roles(as_json)["code"]["host"] == {}
 
 
 def test_an_override_reaches_the_form_of_the_host(run: Models, home: Path) -> None:
@@ -864,6 +866,20 @@ def test_check_hides_a_credential_in_what_the_list_command_printed(
     assert result.code == 1
     assert result.out.splitlines() == [
         "FAIL antigravity: 'agy models' exited with 3: Error: refused, token=[redacted]"
+    ]
+
+
+def test_check_shows_the_error_of_a_list_command_that_fails_after_it_printed_models(
+    run: Models, home: Path, bin_dir: Path
+) -> None:
+    add_script(bin_dir, "other-host", "echo 'quota used up' >&2\necho 'own-model Own'\nexit 5")
+    own(home, '[hosts.other]\nmodels_command = ["other-host", "--list"]\n')
+
+    result = run("--check", "--host", "other")
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        "FAIL other: 'other-host --list' exited with 5: quota used up"
     ]
 
 
