@@ -21,15 +21,29 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next approve <id>`, `approve plan`, `approve extend-caps [--part <n>]` | Records an approval of the user for the branch, with the commit HEAD is on. See [Approvals](#approvals). |
 | `gauntlet-next attempt <step> [--part <n>]` | Records a return to the Coder from `gate`, `review`, `qa` or `ci`, and stops the story at its cap. See [Caps on the Coder](#caps-on-the-coder). |
 | `gauntlet-next clock resume\|pause [--tokens <n>]\|status [--part <n>]` | Counts the Coder's working time and tokens, and stops the story at their caps. See [Caps on the Coder](#caps-on-the-coder). |
+| `gauntlet-next models [--family <family>] [--model <id>] [--host <host>] [--json] [--check]` | Prints the model and effort of the roles `plan`, `code` and `review` for the model family of the session. See [Models for each role](#models-for-each-role). |
 | `gauntlet-next exclude-local` | Adds Gauntlet's local `.gauntlet/` paths to the clone's `.git/info/exclude` so git keeps them untracked. |
 | `gauntlet-next rule verify <id>` | Checks a custom lint rule: its reason, its replacement and its test cases. See [Custom rules](#custom-rules). |
 | `gauntlet-next rule retire <id>` | Deletes a custom lint rule and its test file. |
 | `gauntlet-next hook-api` | Prints the hook API version. |
 | `gauntlet-next version` | Prints the version. |
 
-The other commands (`init-scan`, `check-freshness`, `checks`, `guard`, `stats`, `models`) are routed and answer "not built yet".
+The other commands (`init-scan`, `check-freshness`, `checks`, `guard`, `stats`) are routed and answer "not built yet".
 
 Every command ends with one line on stderr that starts with `next: ` and tells the agent what to do next. Exit codes: `0` success, `1` a check failed, `2` wrong usage or environment, `3` stop and ask the user, `129`/`130`/`143` interrupted by `SIGHUP`/`SIGINT`/`SIGTERM` (after cleaning up throwaway trees and child process groups).
+
+## Models for each role
+
+`gauntlet-next models --model <the session's model id>` prints which model and effort the roles `plan`, `code` and `review` should run on, taken from the family the id starts with (`claude`, `gpt` or `gemini`). `--family <name>` names the family directly. A model id of no known family prints `family none`, and every role prints `inherit`: it keeps the session's model and only the effort differs. With neither option the command exits with 2 and asks for the session's model id.
+
+`--host claude-code|codex|gemini-cli|antigravity` adds each role's values under that host's own setting names, and `--json` prints them as one JSON object for the skills. `--check` runs each host's model list (`agy models` for antigravity) and confirms every default is listed: it prints `PASS`, `FAIL` or `SKIP` for each host and exits with 1 when a host failed. A host without a list, or whose program is not installed, is skipped.
+
+The packaged defaults can be overridden value by value in `~/.gauntlet/models.toml`, with the same tables as the packaged `models.toml`. A role that takes a value from this file is printed with `(user)`:
+
+```toml
+[families.claude.code]
+effort = "high"
+```
 
 ## Configuration
 
