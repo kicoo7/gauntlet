@@ -250,7 +250,7 @@ def _steps(data: Table) -> Iterator[tuple[str, str]]:
         name = step.get("name")
         where = f"{trail}: {name}" if isinstance(name, str) else trail
         for key in _STEP_KEYS:
-            if _step_text(step.get(key)):
+            if key in step:
                 yield where, _step_text(step[key])
 
 

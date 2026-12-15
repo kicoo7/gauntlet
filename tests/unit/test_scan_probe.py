@@ -257,13 +257,17 @@ def test_a_file_that_is_not_utf_8_is_counted_as_not_parsed_and_the_other_files_a
     publish(repo, {"src/fine.ts": "debugger;\n", "src/fine.py": "def f(a=[]): ...\n"})
     (repo.root / "src/latin.ts").write_bytes(b"const caf\xe9 = 1;\ndebugger;\n")
     (repo.root / "src/latin: 1.py").write_bytes(b"caf\xe9 = []\n")
+    (repo.root / "src/naive.py").write_bytes(b"# na\xefve\n")
     repo.commit("Add files in Latin-1")
 
     found = probes(run_cli, repo)
 
     assert found["oxlint"]["status"] == found["ruff"]["status"] == "ok"
     assert found["oxlint"]["notParsed"] == {"files": 1, "first": ["src/latin.ts"]}
-    assert found["ruff"]["notParsed"] == {"files": 1, "first": ["src/latin: 1.py"]}
+    assert found["ruff"]["notParsed"] == {
+        "files": 2,
+        "first": ["src/latin: 1.py", "src/naive.py"],
+    }
     assert counts(found["oxlint"]) == {"eslint/no-debugger": (1, 1)}
     assert counts(found["ruff"]) == {"B006": (1, 1)}
 

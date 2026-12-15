@@ -504,6 +504,24 @@ def test_a_step_that_two_jobs_take_from_one_anchor_is_listed_for_each_job(
     assert [script["name"] for script in found["test"]] == [".tests", "unit", "nightly"]
 
 
+@pytest.mark.parametrize(
+    ("name", "kind"),
+    [
+        ("type-check", "types"),
+        ("check-types", "types"),
+        ("Type-Check", "types"),
+        ("Test", "test"),
+        ("LINT:CSS", "lint"),
+    ],
+)
+def test_a_script_name_is_read_whatever_its_case_and_with_a_hyphen_in_it(
+    js_repo: Repo, run_cli: RunCli, name: str, kind: str
+) -> None:
+    found = scripts(run_cli, js_repo, {"package.json": package(**{name: "node scripts/run.js"})})
+
+    assert [script["name"] for script in found[kind]] == [name]
+
+
 def test_the_scripts_that_start_the_app_are_candidates_of_their_own_kind(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
@@ -660,10 +678,12 @@ def test_a_kind_with_exactly_20_candidates_leaves_none_out(js_repo: Repo, run_cl
 def test_the_next_step_says_so_when_no_test_command_was_found(repo: Repo, run_cli: RunCli) -> None:
     result = run_cli("init-scan", "--json", cwd=repo.root)
 
-    said = (
-        "; no test command was found in a script, a tool table or a CI step: "
-        in (result.next_lines[0])
+    notice = (
+        "; no test command was found in a script, a tool table or a CI step: look for the "
+        "tests another way, and when there are none tell the user that this repository has no "
+        "test suite and set up the other checks without one"
     )
+    said = notice in result.next_lines[0]
     assert result.code == 0
     assert said == (json.loads(result.out)["scripts"]["test"] == [])
     assert said == (repo.source.endswith(".py"))

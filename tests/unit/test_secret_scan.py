@@ -303,6 +303,8 @@ def test_redact_hides_a_secret_once() -> None:
         "psql postgres://shop:${DB_PASSWORD}@db/shop",
         'curl --password="$DB_PASSWORD" https://shop.test',
         "jest --passWithNoTests",
+        "CACHE_DIR=/tmp/build-3f2a9c1e7b4d5a6f8e0c1b2d3a4f5e6d jest",
+        "RELEASE=3f2a9c1e7b4d5a6f8e0c-rc1 make",
         "nothing to hide",
         "",
     ],
@@ -329,6 +331,12 @@ def test_redact_secrets_keeps_a_command_that_holds_no_secret(command: str) -> No
             "curl -H 'Authorization: Bearer [redacted]'",
         ),
         ("SENTRY=a8f3k2j9d0s8f7g6h5j4 jest", "SENTRY=[redacted] jest"),
+        (
+            "SIGNING_SALT=dGhpcyBpcyBhIHNlY3JldCB2YWx1ZQ== node sign.js",
+            "SIGNING_SALT=[redacted] node sign.js",
+        ),
+        ('db_pwd="open sesame" make', "db_pwd=[redacted] make"),
+        ("db_pwd='open sesame' make", "db_pwd=[redacted] make"),
         ('SENTRY="a8f3k2j9d0s8f7g6h5j4" jest', "SENTRY=[redacted] jest"),
         ("-----BEGIN RSA PRIVATE KEY-----", "[redacted]"),
         ("aws s3 ls --key AKIAIOSFODNN7EXAMPLE", "aws s3 ls --key [redacted]"),
@@ -337,6 +345,28 @@ def test_redact_secrets_keeps_a_command_that_holds_no_secret(command: str) -> No
 def test_redact_secrets_hides_a_secret_and_keeps_the_rest(text: str, shown: str) -> None:
     assert redact_secrets(text) == shown
     assert redact_secrets(shown) == shown
+
+
+@pytest.mark.parametrize("hide", [redact, redact_secrets])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "db_passwd",
+        "db_password",
+        "db_pwd",
+        "client-secret",
+        "npm_token",
+        "api_key",
+        "api-key",
+        "apikey",
+        "aws.credential",
+    ],
+)
+def test_the_value_after_a_name_that_says_secret_is_hidden(
+    hide: Callable[[str], str], name: str
+) -> None:
+    assert hide(f"{name}=hunter2 make") == f"{name}=[redacted] make"
+    assert hide(f"{name}: hunter2") == f"{name}: [redacted]"
 
 
 def test_a_random_value_is_20_or_more_letters_and_digits_with_both_among_them() -> None:
