@@ -47,7 +47,9 @@ _NEVER = frozenset({"ambient_declaration", "decorator"})
 class Mutant:
     """One small change to the source. `line` is the line of the changed code, `kind` the
     operator that made it (`comparison`, `boolean`, `arithmetic`, `literal`, `negation` or
-    `return`), and `start` and `end` are the character offsets of `original` in the source."""
+    `return`), and `start` and `end` are the character offsets of `original` in the source.
+    `expression` is the code the change is made in: the whole comparison, sum or condition for
+    an operator, and `original` itself for the other kinds."""
 
     line: int
     kind: str
@@ -56,6 +58,7 @@ class Mutant:
     start: int
     end: int
     source: str = field(repr=False)
+    expression: str = field(repr=False)
 
     def apply(self) -> str:
         """The whole source with this one change made."""
@@ -68,6 +71,7 @@ class _Site(NamedTuple):
     line: int
     kind: str
     replacement: str
+    within: Node
 
 
 @cache
@@ -98,7 +102,10 @@ def _operators(parsed: Parsed, node: Node) -> Iterator[_Site]:
     for token in tokens:
         text = parsed.text(token)
         if text in _SWAPS and not _joins_text(parsed, node):
-            yield _Site(token.start_byte, token.end_byte, first_line(token), *_SWAPS[text])
+            kind, replacement = _SWAPS[text]
+            yield _Site(
+                token.start_byte, token.end_byte, first_line(token), kind, replacement, node
+            )
 
 
 def _negates(parsed: Parsed, node: Node) -> bool:
@@ -134,12 +141,12 @@ def _negation(parsed: Parsed, node: Node) -> Iterator[_Site]:
     before = parsed.data[max(node.start_byte - 1, 0) : node.start_byte]
     glue = " " if before.isalnum() or before in (b"_", b"$") else ""
     kept = glue + parsed.text(argument)
-    yield _Site(node.start_byte, node.end_byte, first_line(node), "negation", kept)
+    yield _Site(node.start_byte, node.end_byte, first_line(node), "negation", kept, node)
 
 
 def _literal(parsed: Parsed, node: Node) -> Iterator[_Site]:
     flipped = _LITERALS[parsed.text(node)]
-    yield _Site(node.start_byte, node.end_byte, first_line(node), "literal", flipped)
+    yield _Site(node.start_byte, node.end_byte, first_line(node), "literal", flipped, node)
 
 
 def _return(parsed: Parsed, node: Node) -> Iterator[_Site]:
@@ -148,7 +155,8 @@ def _return(parsed: Parsed, node: Node) -> Iterator[_Site]:
     if value is not None and parsed.text(value) != nothing:
         before = parsed.data[max(value.start_byte - 1, 0) : value.start_byte]
         glue = " " if before.isalnum() or before in (b"_", b"$") else ""
-        yield _Site(value.start_byte, value.end_byte, first_line(node), "return", glue + nothing)
+        line = first_line(node)
+        yield _Site(value.start_byte, value.end_byte, line, "return", glue + nothing, value)
 
 
 _FINDERS: dict[str, Callable[[Parsed, Node], Iterator[_Site]]] = {
@@ -176,7 +184,7 @@ def _sites(parsed: Parsed, lines: frozenset[int]) -> list[_Site]:
         finder = _FINDERS.get(node.type)
         if finder is not None:
             found += [site for site in finder(parsed, node) if site.line in lines]
-    return sorted(found)
+    return sorted(found, key=lambda site: site[:5])
 
 
 def _mutant(parsed: Parsed, source: str, site: _Site) -> Mutant:
@@ -188,6 +196,7 @@ def _mutant(parsed: Parsed, source: str, site: _Site) -> Mutant:
         start=parsed.offset(site.start_byte),
         end=parsed.offset(site.end_byte),
         source=source,
+        expression=parsed.between(site.within.start_byte, site.within.end_byte),
     )
 
 

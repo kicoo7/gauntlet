@@ -109,7 +109,7 @@ def test_scenario_a_surviving_mutant_is_reported_with_its_file_line_and_change_i
     result = run_cli("gate", "--json", cwd=js_repo.root)
 
     found = checks(result)
-    identity = "mutant:src/discount.ts:24:>=->>"
+    identity = "mutant:src/discount.ts:24:total >= 100#1:>=->>"
     assert result.code == 1
     assert [name for name, check in found.items() if check["status"] == "fail"] == ["mutation"]
     assert found["mutation"] == {
@@ -118,7 +118,9 @@ def test_scenario_a_surviving_mutant_is_reported_with_its_file_line_and_change_i
         "detail": f"1 of 1 mutant not killed: {DISCOUNT}:24: >= -> > [{identity}]",
         "total": 1,
         "killed": 0,
+        "timedOut": 0,
         "untested": 0,
+        "unconfirmed": 0,
         "mutants": [
             {
                 "file": DISCOUNT,
@@ -272,6 +274,6 @@ def test_every_slow_command_runs_without_the_credentials(
 
     found = [json.loads(line) for line in lines(log)]
     assert {entry["tag"] for entry in found} == {"test", "bench"}
-    assert len(found) == 2 + 3 + 1
+    assert len(found) == 3 + 3 + 1
     assert all("SHOP_API_KEY" not in entry["env"] for entry in found)
     assert all(entry["env"]["SHOP_COLOUR"] == "blue" for entry in found)

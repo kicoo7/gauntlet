@@ -12,6 +12,7 @@ from gauntlet.tiers import Tier
 MUTATION = mutation_check.NAME
 UNIT_REPEAT = unit_repeat.NAME
 BENCH = bench.NAME
+MUTATION_IN_TREE = mutation_check.IN_TREE
 
 _CHECKS: dict[str, Callable[[Session], Result]] = {
     MUTATION: lambda session: mutation_check.check(session.scope, session.lines),

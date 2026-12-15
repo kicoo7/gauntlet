@@ -5,26 +5,28 @@ line does not test it."""
 
 import secrets
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from queue import Queue
 from typing import NamedTuple
 
-from gauntlet import ast_engine, dep_checks, git_ops, related, test_reports, workers
+from gauntlet import ast_engine, dep_checks, mutation_trees, related, test_reports, workers
 from gauntlet.anticheat import Scope, many
 from gauntlet.ast_engine import Mutant
 from gauntlet.errors import UsageError
 from gauntlet.gate_checks import (
     Context,
+    Groups,
     Result,
     Timed,
     expand,
     matches_any,
     placeholders,
     run_shell_timed,
+    tail,
 )
 from gauntlet.test_reports import Report
 
@@ -32,19 +34,29 @@ NAME = "mutation"
 SHOWN = 20
 MIN_TIMEOUT = 30.0
 TIMEOUT_FACTOR = 3
+GRACE = 2.0
 KILLED = "killed"
 SURVIVED = "survived"
 TIMED_OUT = "timed out"
 NO_REPORT = "no report"
 NOT_STARTED = "not started"
 UNTESTED = "untested"
+UNCONFIRMED = "unconfirmed"
+_KILLS = (KILLED, TIMED_OUT)
 _NOTES = {
     SURVIVED: "",
-    TIMED_OUT: " (its test run timed out)",
     NO_REPORT: " (its test run wrote no readable report)",
     NOT_STARTED: " (its test run could not start)",
 }
 NO_COMMAND = "no commands.scenarioTest with {tests} and {out} configured"
+NO_TESTS = "no test file is about it"
+STALE = "its tests would import the checkout's copy of it through"
+IN_TREE = "in a throwaway tree of HEAD"
+SETUP_NOTE = (
+    "a throwaway tree holds what HEAD tracks and the linkPaths of .gauntlet.json, so a file the "
+    "tests need that git ignores, such as generated code, is missing there unless linkPaths "
+    "lists it"
+)
 # A source changed within the same second as its cached bytecode, and to the same size, would
 # run as the cached version.
 _ENV = {"PYTHONDONTWRITEBYTECODE": "1"}
@@ -54,42 +66,59 @@ type Lines = Mapping[str, Sequence[tuple[int, int]]]
 
 @dataclass(frozen=True)
 class Target:
-    """One changed file to mutate: its text in the checkout, the tests about it and its
-    mutants."""
+    """One changed file to mutate: its text in the checkout, the tests about it, its mutants
+    and the approval id of each mutant."""
 
     file: str
     text: str
     tests: tuple[str, ...]
     mutants: tuple[Mutant, ...]
+    ids: tuple[str, ...]
 
 
 class Outcome(NamedTuple):
-    """What became of one mutant: `status` is one of `killed`, `survived`, `timed out`,
-    `no report`, `not started` and `untested`."""
+    """What became of one mutant: `status` is one of `killed`, `timed out` (which kills it
+    too), `survived`, `no report`, `not started`, `untested` and `unconfirmed`. `tree` is
+    the tree its test run took place in."""
 
     file: str
     mutant: Mutant
     status: str
+    approval: str
+    tree: Path | None = None
 
 
 class Baseline(NamedTuple):
-    """The run of a target's tests without a mutant: how long it took, and why those tests
-    cannot judge a mutant, `untested` when the time ran out first."""
+    """A run of a target's tests without a mutant: how long it took, why those tests cannot
+    judge a mutant, `untested` when the time ran out first, and what the run printed."""
 
     seconds: float
     problem: str | None = None
+    output: str = ""
+
+
+class Findings(NamedTuple):
+    """What `run` found: the outcome of each mutant tried, the run of each target's tests
+    without a mutant, and the files whose tests no longer pass without a mutant in a tree
+    once its mutants ran there, with that run."""
+
+    outcomes: list[Outcome]
+    baselines: dict[str, Baseline]
+    rechecks: dict[str, Baseline]
 
 
 @dataclass(frozen=True)
 class Trees:
     """The throwaway trees the test runs share, each used by one run at a time, the command
-    line and environment of a run and the moment the check runs out of time."""
+    line and environment of a run, the moment the check runs out of time and the process
+    groups of the runs going on."""
 
     context: Context
     line: str
     env: Mapping[str, str]
     free: Queue[Path]
     deadline: float
+    groups: Groups
 
     def left(self) -> float:
         return self.deadline - time.monotonic()
@@ -101,6 +130,13 @@ class Ran(NamedTuple):
 
     timed: Timed | None
     report: Report | None
+
+
+class Job(NamedTuple):
+    target: Target
+    mutant: Mutant
+    approval: str
+    most: float
 
 
 def scenario_line(context: Context) -> str | None:
@@ -116,9 +152,18 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
-def approval(file: str, mutant: Mutant) -> str:
-    """The id that approves a mutant the user accepts as one no test can catch."""
-    return f"mutant:{file}:{mutant.line}:{_flat(mutant.original)}->{_flat(mutant.replacement)}"
+def approvals(file: str, mutants: Sequence[Mutant]) -> list[str]:
+    """The id of each mutant that approves it as one the user accepts no test can catch: the
+    file, the line, the code the change is made in, which occurrence of that same change in
+    that same code on that line it is, counted from 1, and the change."""
+    seen: Counter[str] = Counter()
+    ids: list[str] = []
+    for mutant in mutants:
+        place = f"mutant:{file}:{mutant.line}:{_flat(mutant.expression)}"
+        change = f"{_flat(mutant.original)}->{_flat(mutant.replacement)}"
+        seen[f"{place}:{change}"] += 1
+        ids.append(f"{place}#{seen[f'{place}:{change}']}:{change}")
+    return ids
 
 
 def _numbers(ranges: Sequence[tuple[int, int]]) -> list[int]:
@@ -151,24 +196,18 @@ def targets(context: Context, lines: Lines) -> list[Target]:
     made: list[Target] = []
     for file, (text, mutants) in found.items():
         tests = related.related_specs(context.root, file, files, is_test, graph) or context.tests
-        made.append(Target(file, text, tuple(tests), tuple(mutants)))
+        ids = tuple(approvals(file, mutants))
+        made.append(Target(file, text, tuple(tests), tuple(mutants), ids))
     return made
-
-
-def _write(tree: Path, file: str, text: str) -> None:
-    path = tree / file
-    if not git_ops.existing_parent(path.parent).resolve().is_relative_to(tree.resolve()):
-        raise UsageError(f"{file} leads out of the throwaway tree {tree}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
 
 
 def _report(trees: Trees, tree: Path, tests: Sequence[str], timeout: float) -> Ran:
     context = trees.context
     out = context.scratch / f"{NAME}-{secrets.token_hex(4)}.json"
     expanded = expand(trees.line, replace(context, tests=tuple(tests)), out)
+    keep = context.settings.env_keep
     try:
-        timed = run_shell_timed(expanded, tree, context.settings.env_keep, timeout, trees.env)
+        timed = run_shell_timed(expanded, tree, keep, timeout, trees.env, trees.groups)
     except UsageError:
         return Ran(None, None)
     try:
@@ -177,16 +216,32 @@ def _report(trees: Trees, tree: Path, tests: Sequence[str], timeout: float) -> R
         return Ran(timed, None)
 
 
-def _run_in(trees: Trees, target: Target, text: str, timeout: float) -> Ran:
-    """Run the target's tests in a free tree with the target file holding `text`, and give the
-    tree back with the file as it was."""
-    tree = trees.free.get()
+def _reset(trees: Trees, tree: Path, target: Target) -> None:
+    with trees.groups.held() as going:
+        if going:
+            mutation_trees.write(tree, target.file, target.text)
+            mutation_trees.clean(tree, trees.context.settings)
+
+
+def run_at(trees: Trees, tree: Path, target: Target, text: str, timeout: float) -> Ran:
+    """Run the target's tests in `tree` with the target file holding `text`, and leave the
+    tree with the file as it was and nothing git does not track that the run made. Once the
+    runs are stopped, the tree is no longer touched: it is being removed."""
+    with trees.groups.held() as going:
+        if not going:
+            return Ran(None, None)
+        mutation_trees.write(tree, target.file, text)
     try:
-        _write(tree, target.file, text)
         return _report(trees, tree, target.tests, timeout)
     finally:
-        with suppress(OSError, UsageError):
-            _write(tree, target.file, target.text)
+        _reset(trees, tree, target)
+
+
+def _run_in(trees: Trees, target: Target, text: str, timeout: float) -> tuple[Ran, Path]:
+    tree = trees.free.get()
+    try:
+        return run_at(trees, tree, target, text, timeout), tree
+    finally:
         trees.free.put(tree)
 
 
@@ -194,33 +249,46 @@ def _failed(report: Report) -> bool:
     return bool(report.load_errors) or any(test.status == "failed" for test in report.tests)
 
 
-def _judged(ran: Ran) -> str | None:
-    """Why an unchanged run cannot judge a mutant, None when it can: its tests pass."""
-    if ran.timed is None:
-        return "its tests could not start"
-    if ran.report is None:
+def _judged(report: Report | None) -> str | None:
+    """Why a run without a mutant cannot judge one, None when it can: its tests pass."""
+    if report is None:
         return "its tests wrote no readable report"
-    if _failed(ran.report):
+    if _failed(report):
         return "its tests fail without a mutant"
-    if not any(test.status == "passed" for test in ran.report.tests):
+    if not any(test.status == "passed" for test in report.tests):
         return "its tests ran no test"
     return None
 
 
-def _baseline(trees: Trees, target: Target) -> Baseline:
+def _measured(ran: Ran, cut_short: bool) -> Baseline:
+    """What a run without a mutant says: `untested` when it ran out of the check's time."""
+    if ran.timed is None:
+        return Baseline(0.0, "its tests could not start")
+    seconds, output = ran.timed.seconds, ran.timed.output
+    if ran.timed.code is None:
+        problem = UNTESTED if cut_short else "its tests run past their time limit without a mutant"
+        return Baseline(seconds, problem, output)
+    return Baseline(seconds, _judged(ran.report), output)
+
+
+def _stale(link: str) -> str:
+    return f"{STALE} {link}, not the one"
+
+
+def _baseline(trees: Trees, target: Target, link: str | None) -> Baseline:
     if not target.tests:
-        return Baseline(0.0, "no test file is about it")
+        return Baseline(0.0, NO_TESTS)
+    if link is not None:
+        return Baseline(0.0, _stale(link))
     if trees.left() <= 0:
         return Baseline(0.0, UNTESTED)
-    ran = _run_in(trees, target, target.text, trees.left())
-    if ran.timed is not None and ran.timed.code is None:
-        return Baseline(ran.timed.seconds, UNTESTED)
-    return Baseline(ran.timed.seconds if ran.timed else 0.0, _judged(ran))
+    ran, _ = _run_in(trees, target, target.text, trees.left())
+    return _measured(ran, cut_short=True)
 
 
 def status(ran: Ran) -> str:
-    """What a test run on a mutant says of it. Only a readable report with a failed test, or a
-    test file that did not load, kills it."""
+    """What a test run on a mutant says of it. A readable report with a failed test, a test
+    file that did not load, or a run past its time limit, kills it."""
     if ran.timed is None:
         return NOT_STARTED
     if ran.timed.code is None:
@@ -230,13 +298,15 @@ def status(ran: Ran) -> str:
     return KILLED if _failed(ran.report) else SURVIVED
 
 
-def _try(trees: Trees, target: Target, mutant: Mutant, most: float) -> Outcome:
+def _try(trees: Trees, job: Job) -> Outcome:
+    target, mutant, approval, most = job
     left = trees.left()
     if left <= 0:
-        return Outcome(target.file, mutant, UNTESTED)
-    found = status(_run_in(trees, target, mutant.apply(), min(most, left)))
+        return Outcome(target.file, mutant, UNTESTED, approval)
+    ran, tree = _run_in(trees, target, mutant.apply(), min(most, left))
+    found = status(ran)
     cut_short = found == TIMED_OUT and left < most
-    return Outcome(target.file, mutant, UNTESTED if cut_short else found)
+    return Outcome(target.file, mutant, UNTESTED if cut_short else found, approval, tree)
 
 
 def limit(found: Baseline) -> float:
@@ -246,58 +316,109 @@ def limit(found: Baseline) -> float:
 
 
 def _each[T, R](trees: Trees, items: Sequence[T], work: Callable[[T], R]) -> list[R]:
+    """`work` on each item, in as many threads as there are trees. When anything stops this
+    thread, every test run is stopped before the exception goes on, and no thread is waited
+    for."""
     pool = ThreadPoolExecutor(max_workers=trees.free.qsize(), thread_name_prefix=NAME)
     try:
-        return list(pool.map(work, items))
+        futures = [pool.submit(work, item) for item in items]
+        return [future.result() for future in futures]
+    except BaseException:
+        trees.groups.stop(GRACE)
+        raise
     finally:
-        pool.shutdown(wait=True, cancel_futures=True)
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
-def mutate(trees: Trees, found: Sequence[Target]) -> tuple[list[Outcome], dict[str, Baseline]]:
+def recheck(
+    trees: Trees, tree: Path, checked: Sequence[Target], baselines: Mapping[str, Baseline]
+) -> dict[str, Baseline]:
+    """Run the tests of each target without a mutant in `tree` once its mutants ran there,
+    and return the runs that do not pass by file."""
+    failed: dict[str, Baseline] = {}
+    for target in checked:
+        most, left = limit(baselines[target.file]), trees.left()
+        ran = run_at(trees, tree, target, target.text, min(most, left)) if left > 0 else None
+        found = _measured(ran, left < most) if ran is not None else Baseline(0.0, UNTESTED)
+        if found.problem is not None:
+            failed[target.file] = found
+    return failed
+
+
+def _dropped(outcome: Outcome, failed: Mapping[Path, Mapping[str, Baseline]]) -> Outcome:
+    found = failed.get(outcome.tree) if outcome.tree else None
+    if outcome.status not in _KILLS or not found or outcome.file not in found:
+        return outcome
+    cut = found[outcome.file].problem == UNTESTED
+    return outcome._replace(status=UNTESTED if cut else UNCONFIRMED)
+
+
+def _confirmed(
+    trees: Trees, found: Sequence[Target], outcomes: list[Outcome], baselines: dict[str, Baseline]
+) -> Findings:
+    """Drop the kills of a tree whose tests no longer pass without a mutant once the mutants
+    ran there: a test that fails on what earlier runs left behind kills every mutant."""
+    killed: dict[Path, list[Target]] = {}
+    for target in found:
+        for tree in dict.fromkeys(
+            o.tree for o in outcomes if o.file == target.file and o.status in _KILLS
+        ):
+            if tree is not None:
+                killed.setdefault(tree, []).append(target)
+    checks = _each(trees, list(killed.items()), lambda pair: recheck(trees, *pair, baselines))
+    failed = dict(zip(killed, checks, strict=True))
+    rechecks = {
+        file: run for runs in checks for file, run in runs.items() if run.problem != UNTESTED
+    }
+    return Findings([_dropped(o, failed) for o in outcomes], baselines, rechecks)
+
+
+def mutate(trees: Trees, found: Sequence[Target], stale: Mapping[str, str]) -> Findings:
     """Run the tests of each target once without a mutant, then on each mutant of the targets
-    whose tests pass without one."""
-    measured = _each(trees, found, lambda target: _baseline(trees, target))
+    whose tests pass without one, then once more without a mutant in each tree a mutant was
+    killed in."""
+    measured = _each(trees, found, lambda target: _baseline(trees, target, stale.get(target.file)))
     baselines = {target.file: one for target, one in zip(found, measured, strict=True)}
-    jobs = [(t, m, limit(baselines[t.file])) for t in found for m in t.mutants]
-    ready = [job for job in jobs if baselines[job[0].file].problem is None]
-    return _each(trees, ready, lambda job: _try(trees, *job)), baselines
+    jobs = [
+        Job(target, mutant, approval, limit(baselines[target.file]))
+        for target in found
+        if baselines[target.file].problem is None
+        for mutant, approval in zip(target.mutants, target.ids, strict=True)
+    ]
+    outcomes = _each(trees, jobs, lambda job: _try(trees, job))
+    return _confirmed(trees, found, outcomes, baselines)
 
 
-def _open(context: Context, found: Sequence[Target], count: int, names: list[str]) -> Queue[Path]:
-    settings = context.settings
-    head = git_ops.git("rev-parse", "HEAD", cwd=context.root).strip()
-    free: Queue[Path] = Queue()
-    for number in range(1, count + 1):
-        name = f"gate-mutant-{number}-{secrets.token_hex(3)}"
-        tree = git_ops.create_tree(context.root, head, name, settings.dep_dirs, settings.link_paths)
-        names.append(name)
-        for target in found:
-            _write(tree, target.file, target.text)
-        free.put(tree)
-    return free
-
-
-def run(
-    context: Context, line: str, found: Sequence[Target]
-) -> tuple[list[Outcome], dict[str, Baseline]]:
+def run(context: Context, line: str, found: Sequence[Target]) -> Findings:
     """Test every mutant of `found` in a pool of throwaway trees of HEAD: at most
     `mutation.workers` trees and no more than the usable CPUs, each test run held to its share
     of the CPUs. The tests of each target first run once without a mutant, which sets the time
-    limit of its mutants. Every tree is removed afterwards, also when a run breaks off."""
+    limit of its mutants. Every tree is removed afterwards, also when an exception breaks the
+    run off: every test run is stopped first."""
     settings = context.settings
     total = sum(len(target.mutants) for target in found)
     cpus = workers.usable_cpus()
     count = max(1, min(cpus, settings.mutation.workers, total))
     capped, env = workers.capped(line, context.root, max(1, cpus // count))
     deadline = time.monotonic() + settings.mutation.timeout_sec
+    texts = {target.file: target.text for target in found}
     names: list[str] = []
     try:
-        free = _open(context, found, count, names)
-        return mutate(Trees(context, capped, {**env, **_ENV}, free, deadline), found)
+        made = mutation_trees.open_trees(context.root, settings, texts, count, names)
+        stale = _stale_links(context, made[0], found)
+        free: Queue[Path] = Queue()
+        for tree in made:
+            free.put(tree)
+        trees = Trees(context, capped, {**env, **_ENV}, free, deadline, Groups())
+        return mutate(trees, found, stale)
     finally:
-        for name in names:
-            with suppress(UsageError, OSError):
-                git_ops.remove_tree(context.root, name, settings.dep_dirs)
+        mutation_trees.remove_trees(context.root, names, settings.dep_dirs)
+
+
+def _stale_links(context: Context, tree: Path, found: Sequence[Target]) -> dict[str, str]:
+    dep_dirs = context.settings.dep_dirs
+    links = {t.file: mutation_trees.stale_link(context.root, tree, t.file, dep_dirs) for t in found}
+    return {file: link for file, link in links.items() if link is not None}
 
 
 def _listed(entries: Sequence[str]) -> str:
@@ -309,7 +430,7 @@ def _shown(outcome: Outcome) -> str:
     mutant = outcome.mutant
     change = f"{_flat(mutant.original)} -> {_flat(mutant.replacement)}"
     note = _NOTES[outcome.status]
-    return f"{outcome.file}:{mutant.line}: {change}{note} [{approval(outcome.file, mutant)}]"
+    return f"{outcome.file}:{mutant.line}: {change}{note} [{outcome.approval}]"
 
 
 def _fact(outcome: Outcome, approved: frozenset[str]) -> dict[str, object]:
@@ -321,25 +442,61 @@ def _fact(outcome: Outcome, approved: frozenset[str]) -> dict[str, object]:
         "original": mutant.original,
         "replacement": mutant.replacement,
         "status": outcome.status,
-        "approval": approval(outcome.file, mutant),
-        "approved": approval(outcome.file, mutant) in approved,
+        "approval": outcome.approval,
+        "approved": outcome.approval in approved,
     }
 
 
-def _untested(
-    found: Sequence[Target], outcomes: Sequence[Outcome], baselines: Mapping[str, Baseline]
-) -> int:
-    cut = sum(len(t.mutants) for t in found if baselines[t.file].problem == UNTESTED)
-    return cut + sum(outcome.status == UNTESTED for outcome in outcomes)
+def _untested(found: Sequence[Target], findings: Findings) -> int:
+    cut = sum(len(t.mutants) for t in found if findings.baselines[t.file].problem == UNTESTED)
+    return cut + sum(outcome.status == UNTESTED for outcome in findings.outcomes)
 
 
-def _unjudged(found: Sequence[Target], baselines: Mapping[str, Baseline]) -> list[str]:
-    return [
-        f"{many(len(t.mutants), 'mutant')} of {t.file} not tested: {problem}"
-        + (f" ({', '.join(t.tests)})" if t.tests else "")
-        for t in found
-        if (problem := baselines[t.file].problem) not in (None, UNTESTED)
+def _tests(target: Target) -> str:
+    return f" ({', '.join(target.tests)})" if target.tests else ""
+
+
+def _unjudged_line(target: Target, problem: str) -> str:
+    where = "" if problem == NO_TESTS else f" {IN_TREE}"
+    count = many(len(target.mutants), "mutant")
+    return f"{count} of {target.file} not tested: {problem}{where}{_tests(target)}"
+
+
+def _setup(problem: str | None) -> bool:
+    return problem not in (None, UNTESTED, NO_TESTS) and not problem.startswith(STALE)
+
+
+def _unjudged(found: Sequence[Target], findings: Findings) -> list[str]:
+    lines = [
+        _unjudged_line(target, problem)
+        for target in found
+        if (problem := findings.baselines[target.file].problem) not in (None, UNTESTED)
     ]
+    setup = any(_setup(findings.baselines[target.file].problem) for target in found)
+    return [*lines, *([SETUP_NOTE] if setup else [])]
+
+
+def _unconfirmed(found: Sequence[Target], findings: Findings) -> list[str]:
+    lines: list[str] = []
+    for target in found:
+        count = sum(o.status == UNCONFIRMED and o.file == target.file for o in findings.outcomes)
+        if count:
+            problem = findings.rechecks[target.file].problem
+            lines.append(
+                f"{many(count, 'mutant')} of {target.file} not tested: {problem} {IN_TREE} once "
+                f"its mutants ran there, so their kills do not count{_tests(target)}"
+            )
+    return lines
+
+
+def _output(found: Sequence[Target], findings: Findings) -> str | None:
+    runs = [
+        (target.file, run)
+        for target in found
+        for run in (findings.baselines[target.file], findings.rechecks.get(target.file))
+        if run is not None and _setup(run.problem) and run.output.strip()
+    ]
+    return "\n".join(f"{file}:\n{tail(run.output)}" for file, run in runs) or None
 
 
 def _not_killed(failing: Sequence[Outcome], total: int) -> list[str]:
@@ -355,38 +512,45 @@ def _out_of_time(untested: int, timeout: int) -> list[str]:
     return [f"{many(untested, 'mutant')} not tested: mutation.timeoutSec ({timeout}s) ran out"]
 
 
-def verdict(
-    scope: Scope,
-    found: Sequence[Target],
-    outcomes: Sequence[Outcome],
-    baselines: Mapping[str, Baseline],
-) -> Result:
-    """The check's result on the outcomes of `run`: it fails for a mutant no test killed
-    that the user did not approve, for a target whose tests cannot judge a mutant and for
-    mutants the time limit left untested."""
+def _killed(outcomes: Sequence[Outcome]) -> str:
+    killed = sum(outcome.status in _KILLS for outcome in outcomes)
+    timed_out = sum(outcome.status == TIMED_OUT for outcome in outcomes)
+    late = f" ({timed_out} by running past their time limit)" if timed_out else ""
+    return f"{killed} killed{late}"
+
+
+def verdict(scope: Scope, found: Sequence[Target], findings: Findings) -> Result:
+    """The check's result on what `run` found: it fails for a mutant no test killed that the
+    user did not approve, for a target whose tests cannot judge a mutant, for kills a tree's
+    tests cannot confirm and for mutants the time limit left untested. A mutant whose test run
+    goes on past its time limit counts as killed: the change made the code hang."""
+    outcomes = findings.outcomes
     total = sum(len(target.mutants) for target in found)
-    left = [o for o in outcomes if o.status not in (KILLED, UNTESTED)]
-    ids = [approval(o.file, o.mutant) for o in left]
-    used = tuple(dict.fromkeys(a for a in ids if a in scope.approved))
-    failing = [o for o, a in zip(left, ids, strict=True) if a not in scope.approved]
-    untested = _untested(found, outcomes, baselines)
+    left = [o for o in outcomes if o.status not in (*_KILLS, UNTESTED, UNCONFIRMED)]
+    used = tuple(dict.fromkeys(o.approval for o in left if o.approval in scope.approved))
+    failing = [o for o in left if o.approval not in scope.approved]
+    untested = _untested(found, findings)
     timeout = scope.context.settings.mutation.timeout_sec
     problems = [
         *_not_killed(failing, total),
-        *_unjudged(found, baselines),
+        *_unjudged(found, findings),
+        *_unconfirmed(found, findings),
         *_out_of_time(untested, timeout),
     ]
-    killed = sum(outcome.status == KILLED for outcome in outcomes)
     facts = {
         "total": total,
-        "killed": killed,
+        "killed": sum(outcome.status in _KILLS for outcome in outcomes),
+        "timedOut": sum(outcome.status == TIMED_OUT for outcome in outcomes),
         "untested": untested,
+        "unconfirmed": sum(outcome.status == UNCONFIRMED for outcome in outcomes),
         "mutants": [_fact(o, scope.approved) for o in left],
     }
     if problems:
-        return Result(NAME, "fail", "; ".join(problems), approvals=used, facts=facts)
+        output = _output(found, findings)
+        return Result(NAME, "fail", "; ".join(problems), output, used, facts)
     kept = f", {len(used)} approved" if used else ""
-    detail = f"{many(total, 'mutant')} in {many(len(found), 'file')}: {killed} killed{kept}"
+    files = many(len(found), "file")
+    detail = f"{many(total, 'mutant')} in {files}: {_killed(outcomes)}{kept}"
     return Result(NAME, "pass", detail, approvals=used, facts=facts)
 
 
@@ -405,5 +569,4 @@ def check(scope: Scope, lines: Lines) -> Result:
         return ast_engine.failed_check(NAME, error)
     if not found:
         return Result(NAME, "pass", "no code to mutate on the changed lines")
-    outcomes, baselines = run(context, line, found)
-    return verdict(scope, found, outcomes, baselines)
+    return verdict(scope, found, run(context, line, found))

@@ -4,13 +4,16 @@ import selectors
 import shlex
 import signal
 import subprocess
+import tempfile
+import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
-from typing import Literal, NamedTuple
+from subprocess import Popen
+from typing import IO, Literal, NamedTuple
 
 from gauntlet import git_ops
 from gauntlet.config import Config
@@ -376,47 +379,109 @@ def run_shell_apart(
     )
 
 
-def _stop_group(process: subprocess.Popen[bytes]) -> None:
+def _signal_group(group: int, number: signal.Signals) -> None:
     with suppress(OSError):
-        os.killpg(process.pid, signal.SIGKILL)
+        os.killpg(group, number)
 
 
-def _wait(process: subprocess.Popen[bytes], timeout: float) -> tuple[int | None, bytes]:
+def _alive(group: int) -> bool:
     try:
-        out, _ = process.communicate(timeout=max(timeout, 0.0))
-        return process.returncode, out
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+class Groups:
+    """The process groups of the timed runs going on, so that the thread that is interrupted
+    can stop every one of them, also those other threads started. Once stopped, no new run
+    starts."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._running: set[int] = set()
+        self._stopped = False
+
+    def start(self, line: str, cwd: Path, env: Mapping[str, str], out: IO[bytes]) -> Popen[bytes]:
+        with self.held() as going:
+            if not going:
+                raise UsageError("the timed runs were stopped")
+            try:
+                process = subprocess.Popen(
+                    line,
+                    shell=True,
+                    cwd=cwd,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=out,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+            except OSError as error:
+                raise UsageError(f"the shell could not start in {cwd}: {error}") from error
+            self._running.add(process.pid)
+            return process
+
+    def forget(self, group: int) -> None:
+        with self._lock:
+            self._running.discard(group)
+
+    @contextmanager
+    def held(self) -> Generator[bool]:
+        """Hold off `stop` while the block runs, which learns whether the runs still go on."""
+        with self._lock:
+            yield not self._stopped
+
+    def stop(self, grace: float) -> None:
+        """Ask every running group to end, and kill what is left after `grace` seconds."""
+        with self._lock:
+            self._stopped = True
+            running = sorted(self._running)
+        for group in running:
+            _signal_group(group, signal.SIGTERM)
+        ends = time.monotonic() + grace
+        while any(_alive(group) for group in running) and time.monotonic() < ends:
+            time.sleep(0.05)
+        for group in running:
+            _signal_group(group, signal.SIGKILL)
+
+
+def _wait(process: Popen[bytes], timeout: float) -> int | None:
+    try:
+        return process.wait(timeout=max(timeout, 0.0))
     except subprocess.TimeoutExpired:
-        _stop_group(process)
-        out, _ = process.communicate()
-        return None, out
-    except BaseException:
-        _stop_group(process)
-        process.communicate()
-        raise
+        return None
 
 
 def run_shell_timed(
-    line: str, cwd: Path, keep: Sequence[str], timeout: float, extra: Mapping[str, str]
+    line: str,
+    cwd: Path,
+    keep: Sequence[str],
+    timeout: float,
+    extra: Mapping[str, str],
+    groups: Groups | None = None,
 ) -> Timed:
-    """Like `run_shell`, stopped with everything it started when it runs longer than `timeout`
-    seconds or when this process is interrupted. `extra` holds variables to add to the
-    environment. Raises UsageError when the shell cannot start."""
+    """Like `run_shell`, stopped when it runs longer than `timeout` seconds or when this
+    thread is interrupted. Whatever the command left running in its process group is killed
+    when it ends, and its output goes to a file, so a process that leaves its group with the
+    output open cannot hold the run. `extra` holds variables to add to the environment and
+    `groups` tracks the run while it goes on. Raises UsageError when the shell cannot start or
+    `groups` was stopped."""
     started = time.monotonic()
-    try:
-        process = subprocess.Popen(
-            line,
-            shell=True,
-            cwd=cwd,
-            env={**child_env(keep), **extra},
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-    except OSError as error:
-        raise UsageError(f"the shell could not start in {cwd}: {error}") from error
-    code, out = _wait(process, timeout)
-    return Timed(code, out.decode("utf-8", errors="replace"), time.monotonic() - started)
+    with tempfile.TemporaryFile() as out:
+        process = (groups or Groups()).start(line, cwd, {**child_env(keep), **extra}, out)
+        try:
+            code = _wait(process, timeout)
+        finally:
+            _signal_group(process.pid, signal.SIGKILL)
+            process.wait()
+            if groups is not None:
+                groups.forget(process.pid)
+        out.seek(0)
+        output = out.read().decode("utf-8", errors="replace")
+    return Timed(code, output, time.monotonic() - started)
 
 
 def tail(output: str, lines: int = TAIL_LINES) -> str:

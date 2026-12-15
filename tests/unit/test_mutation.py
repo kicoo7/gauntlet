@@ -1,18 +1,22 @@
 import json
 import os
 import shlex
+import signal
 import sys
+import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
+from queue import Queue
 from typing import cast
 
 import pytest
 
-from gauntlet import gate_checks, git_ops, mutation_check, workers
+from gauntlet import ast_engine, git_ops, mutation_check, workers
 from gauntlet.ast_engine import Mutant
+from gauntlet.config import Config
 from gauntlet.errors import UsageError
-from gauntlet.gate_checks import Timed
+from gauntlet.gate_checks import Context, Groups, Timed
 from gauntlet.mutation_check import Ran
 from tests.conftest import Repo, RunCli, trees
 from tests.stories import approve, checks, only, publish, story
@@ -24,11 +28,22 @@ BIG = "export const big = (total: number): boolean => total >= 100;\n"
 STRONG = "// test keeps the boundary | src/discount.ts | total >= 100\n"
 WEAK = "// test names the function | src/discount.ts | export const big\n"
 ALONE = f"{RUNNER} {{out}} {{tests}}"
-ID = "mutant:src/discount.ts:1:>=->>"
+ID = "mutant:src/discount.ts:1:total >= 100#1:>=->>"
 TWO = BIG + "export const large = (total: number): boolean => total >= 200;\n"
 TWO_STRONG = STRONG + "// test keeps the other boundary | src/discount.ts | total >= 200\n"
 MUTATED = "total > "
 NO_COMMAND = "SKIP mutation: no commands.scenarioTest with {tests} and {out} configured"
+IN_TREE = "in a throwaway tree of HEAD"
+SETUP_NOTE = (
+    "a throwaway tree holds what HEAD tracks and the linkPaths of .gauntlet.json, so a file the "
+    "tests need that git ignores, such as generated code, is missing there unless linkPaths "
+    "lists it"
+)
+SETUP_FIX = (
+    "next: make the tests the failing 'mutation' check could not use pass on their own in a "
+    "throwaway tree of HEAD, as its detail says, or stop and ask the user to set that up, then "
+    "run gauntlet-next gate again"
+)
 
 
 def configured(repo: Repo, line: str = ALONE, **more: object) -> None:
@@ -72,7 +87,7 @@ def test_a_strong_boundary_test_kills_the_mutant(
 
     assert result.code == 0
     assert result.out == "PASS mutation: 1 mutant in 1 file: 1 killed\n"
-    assert recorded(runs) == [[SPEC], [SPEC]]
+    assert recorded(runs) == [[SPEC], [SPEC], [SPEC]]
     assert trees(js_repo) == []
     assert js_repo.git("status", "--porcelain") == ""
 
@@ -141,7 +156,7 @@ def test_an_approved_surviving_mutant_passes_and_is_listed(js_repo: Repo, run_cl
 def test_an_approval_of_a_killed_mutant_is_not_used(js_repo: Repo, run_cli: RunCli) -> None:
     configured(js_repo)
     story(js_repo, {DISCOUNT: BIG, SPEC: STRONG})
-    approve(js_repo, items=[ID, "mutant:src/discount.ts:1:>->>="])
+    approve(js_repo, items=[ID, "mutant:src/discount.ts:1:total >= 100#1:>->>="])
 
     result = only(run_cli, js_repo, "mutation", "--json")
 
@@ -161,7 +176,7 @@ def test_an_approval_lets_only_its_own_mutant_through(js_repo: Repo, run_cli: Ru
     assert result.code == 1
     assert result.out.splitlines() == [
         f"FAIL mutation: 1 of 2 mutants not killed: {DISCOUNT}:2: * -> / "
-        "[mutant:src/discount.ts:2:*->/]",
+        "[mutant:src/discount.ts:2:total * 0.5#1:*->/]",
         "Approvals used:",
         f"  {ID}",
     ]
@@ -183,7 +198,9 @@ def test_a_failure_lists_at_most_20_mutants_and_json_lists_all(
     detail = result.out.splitlines()[0]
     assert detail.startswith("FAIL mutation: 22 of 22 mutants not killed: src/discount.ts:1: ")
     assert detail.count("[mutant:") == 20
-    assert detail.endswith(f"{DISCOUNT}:20: >= -> > [mutant:src/discount.ts:20:>=->>], and 2 more")
+    assert detail.endswith(
+        f"{DISCOUNT}:20: >= -> > [mutant:src/discount.ts:20:total >= 19#1:>=->>], and 2 more"
+    )
     assert [entry["line"] for entry in entries(found)] == list(range(1, 23))
 
 
@@ -261,7 +278,7 @@ def test_only_the_tests_about_the_mutated_file_run(
     result = only(run_cli, js_repo, "mutation")
 
     assert result.code == 0
-    assert recorded(runs) == [[SPEC], [SPEC]]
+    assert recorded(runs) == [[SPEC], [SPEC], [SPEC]]
 
 
 def test_without_a_related_test_every_changed_test_file_runs(
@@ -274,7 +291,7 @@ def test_without_a_related_test_every_changed_test_file_runs(
     result = only(run_cli, js_repo, "mutation")
 
     assert result.code == 0
-    assert recorded(runs) == [[unrelated], [unrelated]]
+    assert recorded(runs) == [[unrelated], [unrelated], [unrelated]]
 
 
 def test_a_file_no_test_is_about_fails_without_running_anything(
@@ -292,20 +309,29 @@ def test_a_file_no_test_is_about_fails_without_running_anything(
     assert recorded(runs) == []
 
 
-def test_tests_that_fail_without_a_mutant_cannot_judge_one(
+def test_tests_that_fail_without_a_mutant_cannot_judge_one_and_their_output_is_shown(
     js_repo: Repo, run_cli: RunCli, runs: Path
 ) -> None:
-    configured(js_repo)
+    printing = "; ".join(f"echo line {n}" for n in range(1, 46))
+    configured(js_repo, f"{printing}; {ALONE}")
     story(js_repo, {DISCOUNT: BIG, SPEC: STRONG + "// test is broken | src/nothing.ts | x\n"})
 
     result = only(run_cli, js_repo, "mutation")
+    found = mutation(run_cli, js_repo)
 
     assert result.code == 1
-    assert result.out == (
+    detail, file, *output = result.out.splitlines()
+    assert detail == (
         f"FAIL mutation: 1 mutant of {DISCOUNT} not tested: its tests fail without a mutant "
-        f"({SPEC})\n"
+        f"{IN_TREE} ({SPEC}); {SETUP_NOTE}"
     )
-    assert recorded(runs) == [[SPEC]]
+    assert file == f"{DISCOUNT}:"
+    assert len(output) == 40
+    assert output[0] == "line 7"
+    assert output[-1].startswith("ran 1 test files in ")
+    assert cast(str, found["output"]).splitlines()[:-1] == [file, *output[:-1]]
+    assert result.next_lines == [SETUP_FIX]
+    assert recorded(runs) == [[SPEC], [SPEC]]
 
 
 def test_tests_that_run_no_test_cannot_judge_a_mutant(js_repo: Repo, run_cli: RunCli) -> None:
@@ -314,9 +340,11 @@ def test_tests_that_run_no_test_cannot_judge_a_mutant(js_repo: Repo, run_cli: Ru
 
     result = only(run_cli, js_repo, "mutation")
 
-    assert result.out == (
-        f"FAIL mutation: 1 mutant of {DISCOUNT} not tested: its tests ran no test ({SPEC})\n"
+    assert result.out.splitlines()[0] == (
+        f"FAIL mutation: 1 mutant of {DISCOUNT} not tested: its tests ran no test {IN_TREE} "
+        f"({SPEC}); {SETUP_NOTE}"
     )
+    assert result.next_lines == [SETUP_FIX]
 
 
 def test_tests_that_write_no_report_cannot_judge_a_mutant(js_repo: Repo, run_cli: RunCli) -> None:
@@ -327,7 +355,7 @@ def test_tests_that_write_no_report_cannot_judge_a_mutant(js_repo: Repo, run_cli
 
     assert result.out == (
         f"FAIL mutation: 1 mutant of {DISCOUNT} not tested: its tests wrote no readable report "
-        f"({SPEC})\n"
+        f"{IN_TREE} ({SPEC}); {SETUP_NOTE}\n"
     )
 
 
@@ -344,7 +372,8 @@ def test_a_test_run_that_cannot_start_never_counts_as_a_kill(
     result = only(run_cli, js_repo, "mutation")
 
     assert result.out == (
-        f"FAIL mutation: 1 mutant of {DISCOUNT} not tested: its tests could not start ({SPEC})\n"
+        f"FAIL mutation: 1 mutant of {DISCOUNT} not tested: its tests could not start {IN_TREE} "
+        f"({SPEC}); {SETUP_NOTE}\n"
     )
     assert trees(js_repo) == []
 
@@ -380,7 +409,7 @@ def test_each_file_gets_its_text_back_before_the_next_run_in_the_tree(
 
     assert result.out == (
         "FAIL mutation: 1 of 2 mutants not killed: src/other.ts:1: < -> <= "
-        "[mutant:src/other.ts:1:<-><=]\n"
+        "[mutant:src/other.ts:1:total < 10#1:<-><=]\n"
     )
 
 
@@ -408,22 +437,23 @@ def test_a_runner_that_crashes_on_the_mutant_does_not_kill_it(
     assert [entry["status"] for entry in entries(found)] == ["no report"]
 
 
-def test_a_mutant_that_runs_past_its_time_limit_is_not_killed(
+def test_a_mutant_that_makes_its_tests_hang_is_killed_and_the_detail_says_so(
     js_repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(mutation_check, "MIN_TIMEOUT", 0.5)
     configured(js_repo, when_mutated("sleep 20"))
-    story(js_repo, {DISCOUNT: BIG, SPEC: STRONG})
+    story(js_repo, {DISCOUNT: BIG, SPEC: WEAK})
 
     started = time.monotonic()
     result = only(run_cli, js_repo, "mutation")
+    found = mutation(run_cli, js_repo)
 
-    assert time.monotonic() - started < 10
-    assert result.code == 1
+    assert time.monotonic() - started < 15
+    assert result.code == 0
     assert result.out == (
-        f"FAIL mutation: 1 of 1 mutant not killed: {DISCOUNT}:1: >= -> > (its test run timed "
-        f"out) [{ID}]\n"
+        "PASS mutation: 1 mutant in 1 file: 1 killed (1 by running past their time limit)\n"
     )
+    assert (found["killed"], found["timedOut"], found["mutants"]) == (1, 1, [])
     assert trees(js_repo) == []
 
 
@@ -492,7 +522,7 @@ def test_mutants_run_in_a_pool_of_trees_that_are_reused_and_removed(
 
     folders = set(lines(places))
     assert result.out == "PASS mutation: 5 mutants in 1 file: 5 killed\n"
-    assert len(lines(places)) == 6
+    assert len(lines(places)) == 8
     assert len(folders) == 2
     assert all(Path(folder).parent == git_ops.trees_dir(js_repo.root) for folder in folders)
     assert trees(js_repo) == []
@@ -509,7 +539,7 @@ def test_one_worker_runs_every_mutant_in_one_tree(
 
     only(run_cli, js_repo, "mutation")
 
-    assert len(lines(places)) == 3
+    assert len(lines(places)) == 4
     assert len(set(lines(places))) == 1
 
 
@@ -562,7 +592,7 @@ def test_each_test_run_gets_its_share_of_the_cpus(
 
     assert result.code == 0
     found = [json.loads(line) for line in lines(log)]
-    assert len(found) == 3
+    assert len(found) == 5
     assert all(args[-1] == "--maxWorkers=3" and threads == "3" for args, threads, _ in found)
     assert {dont for _, _, dont in found} == {"1"}
 
@@ -623,9 +653,13 @@ def test_the_mutant_runs_on_the_checkout_text_and_the_tree_gets_it_back(
     only(run_cli, js_repo, "mutation")
 
     texts = lines(seen)
-    assert len(texts) == 6
     big, large = TWO.splitlines()
-    assert texts == [big, large, big.replace(">=", ">"), large, big, large.replace(">=", ">")]
+    assert texts == [
+        *(big, large),
+        *(big.replace(">=", ">"), large),
+        *(big, large.replace(">=", ">")),
+        *(big, large),
+    ]
 
 
 def test_python_mutants_are_judged_from_junit_reports(python_repo: Repo, run_cli: RunCli) -> None:
@@ -643,7 +677,8 @@ def test_python_mutants_are_judged_from_junit_reports(python_repo: Repo, run_cli
     assert found["status"] == "fail"
     assert (found["total"], found["killed"]) == (2, 1)
     assert found["detail"] == (
-        "1 of 2 mutants not killed: src/shop/cart.py:6: >= -> > [mutant:src/shop/cart.py:6:>=->>]"
+        "1 of 2 mutants not killed: src/shop/cart.py:6: >= -> > "
+        "[mutant:src/shop/cart.py:6:total >= 100#1:>=->>]"
     )
 
 
@@ -683,7 +718,7 @@ def test_real_pytest_a_weak_test_lets_the_boundary_mutant_survive(
     assert result.code == 1
     assert result.out == (
         "FAIL mutation: 1 of 2 mutants not killed: src/shop/cart.py:6: >= -> > "
-        "[mutant:src/shop/cart.py:6:>=->>]\n"
+        "[mutant:src/shop/cart.py:6:total >= 100#1:>=->>]\n"
     )
     assert trees(python_repo) == []
 
@@ -705,37 +740,361 @@ def test_real_pytest_a_boundary_test_kills_the_mutant_and_the_gate_passes(
     assert python_repo.git("status", "--porcelain") == ""
 
 
-def test_the_approval_id_holds_the_change_on_one_line() -> None:
-    mutant = Mutant(3, "return", "compute(\n    a,\n    b)", "null", 0, 0, "")
-    assert mutation_check.approval("src/a.ts", mutant) == "mutant:src/a.ts:3:compute( a, b)->null"
+def test_the_approval_id_holds_the_code_and_the_change_on_one_line() -> None:
+    code = "compute(\n    a,\n    b)"
+    mutant = Mutant(3, "return", code, "null", 0, 0, "", code)
+    assert mutation_check.approvals("src/a.ts", [mutant]) == [
+        "mutant:src/a.ts:3:compute( a, b)#1:compute( a, b)->null"
+    ]
 
 
-def test_a_timed_run_stops_everything_it_started(tmp_path: Path) -> None:
-    pid_file = tmp_path / "pid"
-    line = f"sleep 30 & echo $! > {shlex.quote(str(pid_file))}; wait"
-
-    timed = gate_checks.run_shell_timed(line, tmp_path, (), 0.5, {})
-
-    assert timed.code is None
-    assert 0.4 < timed.seconds < 10
-    pid = int(pid_file.read_text(encoding="utf-8"))
-    time.sleep(0.2)
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+BOTH = "export const valid = (len: number, total: number): boolean => len >= 0 && total >= 100;\n"
+EITHER = "export const either = (total: number): boolean => total >= 100 || total >= 100;\n"
+NAMES_IT = "// test names it | src/discount.ts | export const\n"
 
 
-def test_a_timed_run_gets_the_scrubbed_environment_and_the_extra_variables(
+def test_two_mutants_on_one_line_are_approved_one_at_a_time(js_repo: Repo, run_cli: RunCli) -> None:
+    configured(js_repo)
+    story(js_repo, {DISCOUNT: BOTH, SPEC: NAMES_IT})
+    equivalent = "mutant:src/discount.ts:1:len >= 0#1:>=->>"
+    approve(js_repo, items=[equivalent])
+
+    result = only(run_cli, js_repo, "mutation")
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        f"FAIL mutation: 2 of 3 mutants not killed: {DISCOUNT}:1: && -> || "
+        "[mutant:src/discount.ts:1:len >= 0 && total >= 100#1:&&->||], "
+        f"{DISCOUNT}:1: >= -> > [mutant:src/discount.ts:1:total >= 100#1:>=->>]",
+        "Approvals used:",
+        f"  {equivalent}",
+    ]
+
+
+def test_the_same_change_twice_in_the_same_code_on_one_line_has_two_ids(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    found = ast_engine.mutants(DISCOUNT, EITHER, [1])
+    first = "mutant:src/discount.ts:1:total >= 100#1:>=->>"
+    second = "mutant:src/discount.ts:1:total >= 100#2:>=->>"
+    assert mutation_check.approvals(DISCOUNT, found) == [
+        first,
+        "mutant:src/discount.ts:1:total >= 100 || total >= 100#1:||->&&",
+        second,
+    ]
+    configured(js_repo)
+    story(js_repo, {DISCOUNT: EITHER, SPEC: NAMES_IT})
+    approve(
+        js_repo, items=[first, "mutant:src/discount.ts:1:total >= 100 || total >= 100#1:||->&&"]
+    )
+
+    result = only(run_cli, js_repo, "mutation")
+
+    assert result.code == 1
+    assert result.out.splitlines()[0] == (
+        f"FAIL mutation: 1 of 3 mutants not killed: {DISCOUNT}:1: >= -> > [{second}]"
+    )
+
+
+def interrupt_once(folder: Path, count: int, number: signal.Signals) -> threading.Thread:
+    """Send this process the signal `number`, as Ctrl-C or a stop request from outside would,
+    once `count` test runs wrote their process group into `folder`."""
+
+    def send() -> None:
+        ends = time.monotonic() + 30
+        while len(list(folder.glob("*.pid"))) < count and time.monotonic() < ends:
+            time.sleep(0.02)
+        time.sleep(0.3)
+        os.kill(os.getpid(), number)
+
+    thread = threading.Thread(target=send)
+    thread.start()
+    return thread
+
+
+def gone(group: int) -> bool:
+    ends = time.monotonic() + 5
+    while time.monotonic() < ends:
+        try:
+            os.killpg(group, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def stop_request(number: int, frame: object) -> None:
+    raise SystemExit(128 + number)
+
+
+@pytest.fixture
+def stop_signals() -> Iterator[None]:
+    """Ctrl-C raises KeyboardInterrupt and SIGTERM raises SystemExit, as a command line tool
+    that turns a stop request into an exception has them."""
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    previous = signal.signal(signal.SIGTERM, stop_request)
+    yield
+    signal.signal(signal.SIGINT, before)
+    signal.signal(signal.SIGTERM, previous)
+
+
+@pytest.mark.usefixtures("stop_signals")
+@pytest.mark.parametrize(
+    ("number", "raised"),
+    [(signal.SIGINT, KeyboardInterrupt), (signal.SIGTERM, SystemExit)],
+)
+def test_an_interruption_stops_every_test_run_and_removes_the_trees(
+    js_repo: Repo,
+    run_cli: RunCli,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    number: signal.Signals,
+    raised: type[BaseException],
+) -> None:
+    monkeypatch.setattr(workers, "usable_cpus", lambda: 8)
+    folder = tmp_path_factory.mktemp("groups")
+    line = f"echo $$ > {shlex.quote(str(folder))}/$$.pid; sleep 30; {ALONE}"
+    configured(js_repo, line, mutation={"workers": 2})
+    other = {"src/other.ts": BIG, "src/other.spec.ts": STRONG}
+    story(js_repo, {DISCOUNT: TWO, SPEC: TWO_STRONG, **other})
+    sender = interrupt_once(folder, 2, number)
+    started = time.monotonic()
+    try:
+        with pytest.raises(raised):
+            only(run_cli, js_repo, "mutation")
+    finally:
+        sender.join()
+
+    assert time.monotonic() - started < 20
+    groups = [int(path.stem) for path in folder.glob("*.pid")]
+    assert len(groups) == 2
+    assert all(gone(group) for group in groups)
+    assert trees(js_repo) == []
+
+
+def test_an_interruption_while_a_tree_is_made_leaves_no_tree(
+    js_repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured(js_repo)
+    story(js_repo, {DISCOUNT: BIG, SPEC: STRONG})
+    create = git_ops.create_tree
+
+    def interrupted(
+        root: Path, commit: str, name: str, dep_dirs: Sequence[str], link_paths: Sequence[str]
+    ) -> Path:
+        create(root, commit, name, dep_dirs, link_paths)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(git_ops, "create_tree", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        only(run_cli, js_repo, "mutation")
+
+    assert trees(js_repo) == []
+
+
+def test_kills_do_not_count_when_the_tests_fail_without_a_mutant_once_its_mutants_ran(
+    js_repo: Repo, run_cli: RunCli, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    state = tmp_path_factory.mktemp("state") / "state.txt"
+    state.write_text("clean\n", encoding="utf-8")
+    configured(js_repo, when_mutated(f"echo dirty > {shlex.quote(str(state))}"))
+    story(js_repo, {DISCOUNT: BIG, SPEC: WEAK + f"// test starts clean | {state} | clean\n"})
+
+    result = only(run_cli, js_repo, "mutation", "--json")
+
+    found = checks(result)["mutation"]
+    assert result.code == 1
+    assert found["detail"] == (
+        f"1 mutant of {DISCOUNT} not tested: its tests fail without a mutant {IN_TREE} once its "
+        f"mutants ran there, so their kills do not count ({SPEC})"
+    )
+    assert found["output"].startswith(f"{DISCOUNT}:\nran 1 test files in ")
+    assert (found["killed"], found["unconfirmed"], found["mutants"]) == (0, 1, [])
+    assert result.next_lines == [SETUP_FIX]
+
+
+def test_a_kill_by_a_hang_counts_only_when_the_tests_still_pass_in_that_tree(
+    js_repo: Repo,
+    run_cli: RunCli,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mutation_check, "MIN_TIMEOUT", 0.5)
+    state = tmp_path_factory.mktemp("state") / "state.txt"
+    state.write_text("clean\n", encoding="utf-8")
+    configured(js_repo, when_mutated(f"echo dirty > {shlex.quote(str(state))}; sleep 20"))
+    story(js_repo, {DISCOUNT: BIG, SPEC: WEAK + f"// test starts clean | {state} | clean\n"})
+
+    result = only(run_cli, js_repo, "mutation", "--json")
+
+    found = checks(result)["mutation"]
+    assert result.code == 1
+    assert (found["killed"], found["timedOut"], found["unconfirmed"]) == (0, 0, 1)
+
+
+def test_files_a_test_run_leaves_are_gone_before_the_next_run(
+    js_repo: Repo, run_cli: RunCli, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    seen = tmp_path_factory.mktemp("seen") / "seen.txt"
+    left = "left.txt run.log made/deep.txt"
+    kept = "node_modules/left-pad/index.js .env.local"
+    line = (
+        f"for f in {left}; do [ -e $f ] && echo $f >> {shlex.quote(str(seen))}; done; "
+        f"for f in {kept}; do [ -e $f ] || echo $f >> {shlex.quote(str(seen))}; done; "
+        f"mkdir -p made; touch {left}; {ALONE}"
+    )
+    configured(js_repo, line, mutation={"workers": 1}, linkPaths=[".env.local"])
+    js_repo.write(".env.local", "SHOP=1\n")
+    story(
+        js_repo, {".gitignore": "node_modules/\n*.log\n*.local\n", DISCOUNT: TWO, SPEC: TWO_STRONG}
+    )
+
+    result = only(run_cli, js_repo, "mutation")
+
+    assert result.out == "PASS mutation: 2 mutants in 1 file: 2 killed\n"
+    assert not seen.exists()
+
+
+def test_a_test_run_cannot_tell_the_mutant_from_git(
+    js_repo: Repo, run_cli: RunCli, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    seen = tmp_path_factory.mktemp("seen") / "seen.txt"
+    asks = f"git diff --quiet HEAD || echo changed >> {shlex.quote(str(seen))}"
+    lists = f"git status --porcelain >> {shlex.quote(str(seen))}"
+    configured(js_repo, when_mutated(f"{asks}; {lists}"))
+    story(js_repo, {DISCOUNT: BIG, SPEC: STRONG})
+
+    result = only(run_cli, js_repo, "mutation")
+
+    assert result.out == "PASS mutation: 1 mutant in 1 file: 1 killed\n"
+    assert seen.read_text(encoding="utf-8") == ""
+
+
+CACHES = (".vite/vitest", ".vitest", ".cache/babel")
+
+
+def test_caches_a_test_run_writes_below_node_modules_stay_out_of_the_checkout(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    olds = [js_repo.root / f"node_modules/{cache}/old.json" for cache in CACHES]
+    for old in olds:
+        old.parent.mkdir(parents=True)
+        old.write_text('{"old": true}\n', encoding="utf-8")
+    folders = " ".join(f"node_modules/{cache}" for cache in CACHES)
+    line = (
+        f"test -e node_modules/left-pad/index.js && for f in {folders}; do test ! -e $f/old.json "
+        f"&& mkdir -p $f && touch $f/new.json || exit 1; done && {ALONE}"
+    )
+    configured(js_repo, line)
+    story(js_repo, {DISCOUNT: BIG, SPEC: STRONG})
+
+    result = only(run_cli, js_repo, "mutation")
+
+    assert result.out == "PASS mutation: 1 mutant in 1 file: 1 killed\n"
+    assert sorted(path.name for path in (js_repo.root / "node_modules").iterdir()) == [
+        ".cache",
+        ".vite",
+        ".vitest",
+        "left-pad",
+    ]
+    assert [[path.name for path in old.parent.iterdir()] for old in olds] == [["old.json"]] * 3
+
+
+def test_a_workspace_package_the_checkout_links_in_is_the_trees_copy(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    core = "packages/core/src/discount.ts"
+    spec = "packages/web/src/checkout.spec.ts"
+    linked = js_repo.root / "node_modules/@shop/core"
+    linked.parent.mkdir(parents=True)
+    linked.symlink_to("../../packages/core")
+    through_link = (
+        "// test keeps the boundary | node_modules/@shop/core/src/discount.ts | total >= 100\n"
+    )
+    configured(js_repo)
+    story(
+        js_repo,
+        {"packages/core/package.json": '{"name": "@shop/core"}\n', core: BIG, spec: through_link},
+    )
+
+    result = only(run_cli, js_repo, "mutation")
+
+    assert result.out == "PASS mutation: 1 mutant in 1 file: 1 killed\n"
+    assert os.readlink(linked) == "../../packages/core"
+    assert trees(js_repo) == []
+
+
+def test_a_file_an_editable_install_imports_from_the_checkout_is_not_tested(
+    python_repo: Repo, run_cli: RunCli, runs: Path
+) -> None:
+    site = python_repo.root / ".venv/lib/python3.12/site-packages"
+    site.mkdir(parents=True)
+    (site / "_shop.pth").write_text(f"{python_repo.root / 'src'}\n", encoding="utf-8")
+    configured(python_repo, f"{RUNNER} --junit {{out}} {{tests}}")
+    test = "# test returns | src/shop/cart.py | return total >= 100\n"
+    story(python_repo, {"src/shop/cart.py": SHIPPING, "tests/test_cart.py": test})
+
+    result = only(run_cli, python_repo, "mutation")
+
+    assert result.code == 1
+    assert result.out == (
+        "FAIL mutation: 2 mutants of src/shop/cart.py not tested: its tests would import the "
+        "checkout's copy of it through .venv/lib/python3.12/site-packages/_shop.pth, not the one "
+        f"{IN_TREE} (tests/test_cart.py)\n"
+    )
+    assert result.next_lines == [SETUP_FIX]
+    assert recorded(runs) == []
+    assert trees(python_repo) == []
+
+
+def one_tree(tmp_path: Path, deadline: float = 60) -> tuple[mutation_check.Trees, Path]:
+    tree = tmp_path / "tree"
+    (tree / "src").mkdir(parents=True)
+    (tree / DISCOUNT).write_text(BIG, encoding="utf-8")
+    context = Context(tmp_path, Config(), "HEAD", (DISCOUNT,), (DISCOUNT,), (SPEC,), tmp_path)
+    free: Queue[Path] = Queue()
+    free.put(tree)
+    line = f"touch ran; {ALONE}"
+    return mutation_check.Trees(
+        context, line, {}, free, time.monotonic() + deadline, Groups()
+    ), tree
+
+
+TARGET = mutation_check.Target(DISCOUNT, BIG, (SPEC,), (), ())
+
+
+def test_a_tree_is_left_alone_once_the_runs_are_stopped(tmp_path: Path) -> None:
+    trees, tree = one_tree(tmp_path)
+    trees.groups.stop(0.1)
+
+    ran = mutation_check.run_at(trees, tree, TARGET, BIG.replace(">=", ">"), 10)
+
+    assert ran == Ran(None, None)
+    assert (tree / DISCOUNT).read_text(encoding="utf-8") == BIG
+    assert not (tree / "ran").exists()
+
+
+def test_a_tree_the_runs_were_stopped_in_meanwhile_is_not_restored(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("SHOP_TOKEN", "t0k3n")
-    monkeypatch.setenv("SHOP_COLOUR", "blue")
-    line = 'echo "${SHOP_TOKEN:-none} $SHOP_COLOUR $EXTRA"; exit 4'
+    trees, tree = one_tree(tmp_path)
 
-    timed = gate_checks.run_shell_timed(line, tmp_path, (), 10, {"EXTRA": "more"})
+    def stopped_meanwhile(*args: object) -> Ran:
+        trees.groups.stop(0.1)
+        return Ran(None, None)
 
-    assert (timed.code, timed.output) == (4, "none blue more\n")
+    monkeypatch.setattr(mutation_check, "_report", stopped_meanwhile)
+    mutation_check.run_at(trees, tree, TARGET, BIG.replace(">=", ">"), 10)
+
+    assert (tree / DISCOUNT).read_text(encoding="utf-8") == BIG.replace(">=", ">")
 
 
-def test_a_timed_run_that_cannot_start_is_a_usage_error(tmp_path: Path) -> None:
-    with pytest.raises(UsageError, match="the shell could not start"):
-        gate_checks.run_shell_timed("true", tmp_path / "missing", (), 10, {})
+def test_a_tree_whose_confirming_run_the_time_limit_cuts_off_confirms_nothing(
+    tmp_path: Path,
+) -> None:
+    trees, tree = one_tree(tmp_path, deadline=-1)
+
+    failed = mutation_check.recheck(trees, tree, [TARGET], {DISCOUNT: mutation_check.Baseline(1.0)})
+
+    assert failed == {DISCOUNT: mutation_check.Baseline(0.0, "untested")}
+    assert not (tree / "ran").exists()
