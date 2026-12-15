@@ -99,6 +99,7 @@ class Config:
     max_total_returns: int = 6
     coder_timebox_min: int = 60
     coder_token_cap: int = 1_000_000
+    setup_max_age_days: int = 3
     extra: Mapping[str, Json] = field(default_factory=dict[str, Json])
 
 
@@ -344,6 +345,7 @@ _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "maxTotalReturns": ("max_total_returns", _whole_number),
     "coderTimeboxMin": ("coder_timebox_min", _whole_number),
     "coderTokenCap": ("coder_token_cap", _whole_number),
+    "setupMaxAgeDays": ("setup_max_age_days", _whole_number),
 }
 
 
