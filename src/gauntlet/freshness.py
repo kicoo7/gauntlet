@@ -96,17 +96,25 @@ def _changed_paths(root: Path, since: str) -> list[tuple[str, str]]:
         "HEAD",
         cwd=root,
     )
+    return [kept for pair in _diff_pairs(out) if (kept := _outside_local(pair))]
+
+
+def _diff_pairs(out: str) -> list[tuple[str, str]]:
+    """(old path, new path) of each entry `git diff --name-status -z` printed."""
     fields = iter(out.split("\0"))
-    entries: list[tuple[str, str]] = []
+    pairs: list[tuple[str, str]] = []
     for status in fields:
         if not status:
             continue
         old = next(fields, "")
-        new = next(fields, "") if status[0] in "RC" else old
-        kept = [path for path in (old, new) if not path.startswith(LOCAL_FOLDER)]
-        if kept:
-            entries.append((kept[0], kept[-1]))
-    return entries
+        pairs.append((old, next(fields, "") if status[0] in "RC" else old))
+    return pairs
+
+
+def _outside_local(pair: tuple[str, str]) -> tuple[str, str] | None:
+    """The pair with a path under `.gauntlet/` replaced by the other path, None when both are."""
+    kept = [path for path in pair if not path.startswith(LOCAL_FOLDER)]
+    return (kept[0], kept[-1]) if kept else None
 
 
 def _config_files(root: Path, entries: list[tuple[str, str]]) -> list[str]:
