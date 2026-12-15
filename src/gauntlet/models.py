@@ -278,7 +278,22 @@ def _named(family: str | None) -> str:
     return family
 
 
+def _refuse_unusable(table: Table, options: Options) -> None:
+    if options.family is not None and not _is_name(options.family):
+        raise UsageError(
+            f"--family {_shown(options.family)} is not the name of a model family",
+            f"run {_AGAIN} with --family and one of {', '.join(_with_defaults(table))}, or with "
+            "--model <the model ID of your session>",
+        )
+    if options.model is not None and not options.model.strip():
+        raise UsageError(
+            "--model is empty: it takes the model ID of the session",
+            f"run {_AGAIN} --model <the model ID of your session>, with the options you gave",
+        )
+
+
 def _family(table: Table, options: Options) -> str | None:
+    _refuse_unusable(table, options)
     if options.model is None:
         return _named(options.family)
     inferred = _by_prefix(table, options.model)

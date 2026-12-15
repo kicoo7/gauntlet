@@ -257,6 +257,39 @@ def test_without_a_family_and_a_model_it_exits_2_and_asks_for_the_session_model(
     ]
 
 
+@pytest.mark.parametrize(
+    ("family", "shown"),
+    [("", '""'), ("two words", '"two words"'), ("ghp_" + "a1B2" * 9, '"[redacted]"')],
+)
+def test_a_family_that_is_no_name_exits_2_and_lists_the_families(
+    run: Models, family: str, shown: str
+) -> None:
+    result = run("--family", family, "--json")
+
+    assert result.code == 2
+    assert result.out == ""
+    assert result.err.splitlines() == [
+        f"gauntlet-next: --family {shown} is not the name of a model family",
+        f"next: run gauntlet-next models with --family and one of {', '.join(FAMILIES)}, or with "
+        "--model <the model ID of your session>",
+    ]
+
+
+@pytest.mark.parametrize("arguments", [["--model", ""], ["--model", " ", "--family", "gemini"]])
+def test_an_empty_model_id_exits_2_and_asks_for_the_session_model(
+    run: Models, arguments: list[str]
+) -> None:
+    result = run(*arguments, "--json")
+
+    assert result.code == 2
+    assert result.out == ""
+    assert result.err.splitlines() == [
+        "gauntlet-next: --model is empty: it takes the model ID of the session",
+        "next: run gauntlet-next models --model <the model ID of your session>, with the options "
+        "you gave",
+    ]
+
+
 def test_a_family_and_a_model_of_another_family_exit_2(run: Models) -> None:
     result = run("--family", "gpt", "--model", "claude-anything", "--json")
 
@@ -780,6 +813,23 @@ def test_check_fails_when_the_list_command_fails(
     ]
 
 
+def test_check_fails_when_the_host_is_not_signed_in(run: Models, bin_dir: Path) -> None:
+    add_program(bin_dir, "agy", f"{tool('fake_agy.py')} signed-out")
+
+    result = run("--check", "--host", "antigravity")
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        "FAIL antigravity: 'agy models' exited with 1: Error: Please sign in to view available "
+        "models. Launch the CLI without arguments to sign in."
+    ]
+    assert result.err.splitlines() == [
+        "next: make the command that prints the models of antigravity work (sign in to the host "
+        "if it asks); then run gauntlet-next models --check again (hosts checked: 0 of 1, "
+        "skipped: 0)"
+    ]
+
+
 def test_check_fails_when_the_list_is_empty(run: Models, bin_dir: Path, tmp_path: Path) -> None:
     install_agy(bin_dir, tmp_path, "")
 
@@ -1008,34 +1058,37 @@ def test_no_other_file_of_the_tool_or_its_skills_names_a_default_model() -> None
     assert naming == []
 
 
-def test_the_wheel_holds_the_models_file_and_the_package_reads_it_from_there(
-    tmp_path: Path,
+def uv(*command: str) -> None:
+    subprocess.run(command, env=OUTER_ENV, check=True, capture_output=True)
+
+
+def test_the_wheel_holds_the_models_file_and_the_installed_command_reads_it(
+    tmp_path: Path, home: Path
 ) -> None:
     if UV is None:
         pytest.skip("uv is not installed, so no wheel was built")
-    subprocess.run(
-        [UV, "build", "--wheel", "--out-dir", str(tmp_path), str(ROOT)],
-        env=OUTER_ENV,
-        check=True,
-        capture_output=True,
-    )
+    site = tmp_path / "site"
+    uv(UV, "build", "--wheel", "--out-dir", str(tmp_path), str(ROOT))
     (wheel,) = tmp_path.glob("gauntlet-*.whl")
-    read = (
-        "import sys; sys.path.insert(0, sys.argv[1]); from gauntlet import models; "
-        "table = models.load(); print(models.__file__); print(table.text(*sys.argv[2:]))"
+    target = ["--python", sys.executable, "--target", str(site)]
+    uv(UV, "pip", "install", "--no-deps", *target, str(wheel))
+    command = (
+        "import sys; sys.path.insert(0, sys.argv[1]); from gauntlet import cli, models; "
+        "print(models.__file__, flush=True); sys.exit(cli.main(sys.argv[2:]))"
     )
 
     done = subprocess.run(
-        [sys.executable, "-I", "-c", read, str(wheel), "families", "gemini", "code", "model"],
+        [sys.executable, "-I", "-c", command, str(site), "models", "--family", "gemini", "--json"],
+        env={**OUTER_ENV, "HOME": str(home)},
         capture_output=True,
         text=True,
-        check=True,
         cwd=tmp_path,
     )
 
     with zipfile.ZipFile(wheel) as packed:
         assert packed.read("gauntlet/models.toml").decode("utf-8") == PACKAGED
-    assert done.stdout.splitlines() == [
-        f"{wheel}/gauntlet/models.py",
-        FAMILIES["gemini"]["code"]["model"],
-    ]
+    assert (site / "gauntlet" / "models.toml").read_text(encoding="utf-8") == PACKAGED
+    assert done.returncode == 0, done.stderr
+    used, printed = done.stdout.splitlines()
+    assert used == str(site / "gauntlet" / "models.py")
+    assert json.loads(printed)["roles"] == {role: default("gemini", role) for role in ROLES}
