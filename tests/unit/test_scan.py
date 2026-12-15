@@ -1,0 +1,120 @@
+from collections.abc import Mapping
+from pathlib import Path
+
+import pytest
+
+from gauntlet import scan
+from gauntlet.scan import Language, Workspace
+from tests.conftest import run_git
+
+
+def _checkout(folder: Path, files: Mapping[str, str]) -> Path:
+    """A checkout made with git init that tracks exactly `files`."""
+    root = folder.resolve() / "checkout"
+    run_git(folder, "init", str(root))
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    if files:
+        run_git(root, "add", "--all")
+    return root
+
+
+def test_tracked_paths_leaves_out_untracked_files(tmp_path: Path) -> None:
+    root = _checkout(tmp_path, {"src/app.py": "", "a b.py": ""})
+    (root / "notes.py").write_text("", encoding="utf-8")
+
+    assert scan.tracked_paths(root) == ["a b.py", "src/app.py"]
+
+
+def test_tracked_paths_of_an_empty_repository_is_empty(tmp_path: Path) -> None:
+    assert scan.tracked_paths(_checkout(tmp_path, {})) == []
+
+
+def test_languages_are_counted_most_used_first_then_by_name() -> None:
+    paths = ["b.rs", "a.go", "x.py", "y.PY", "z.pyi", "web/app.tsx", "README.md", "Makefile"]
+
+    assert scan.languages(paths) == (
+        Language("Python", 3),
+        Language("Go", 1),
+        Language("Rust", 1),
+        Language("TypeScript", 1),
+    )
+
+
+def test_languages_of_no_source_file_are_none() -> None:
+    assert scan.languages(["README.md", "LICENSE"]) == ()
+
+
+def test_manifests_are_the_tracked_manifest_files_sorted() -> None:
+    paths = ["pyproject.toml", "src/app.py", "packages/ui/package.json", "package.json"]
+
+    assert scan.manifest_paths(paths) == (
+        "package.json",
+        "packages/ui/package.json",
+        "pyproject.toml",
+    )
+
+
+_SOURCES = {
+    "package.json": "package.json workspaces",
+    "pnpm-workspace.yaml": "pnpm-workspace.yaml packages",
+    "pyproject.toml": "pyproject.toml [tool.uv.workspace]",
+}
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "expected"),
+    [
+        ("package.json", '{"workspaces": ["apps/*", 3, "libs/*"]}', ["apps/*", "libs/*"]),
+        ("package.json", '{"workspaces": {"packages": ["apps/*"]}}', ["apps/*"]),
+        ("package.json", '{"workspaces": "apps/*"}', []),
+        ("package.json", '{"name": "shop"}', []),
+        ("package.json", "[1, 2]", []),
+        ("package.json", "{broken", []),
+        ("pnpm-workspace.yaml", "packages:\n  - 'apps/*'\n  - libs/*\n", ["apps/*", "libs/*"]),
+        ("pnpm-workspace.yaml", "packages: [unclosed\n", []),
+        ("pyproject.toml", '[tool.uv.workspace]\nmembers = ["libs/*"]\n', ["libs/*"]),
+        ("pyproject.toml", '[tool.uv]\nworkspace = "libs"\n', []),
+        ("pyproject.toml", "[tool\n", []),
+    ],
+)
+def test_workspaces_are_read_from_each_root_file(
+    tmp_path: Path, name: str, text: str, expected: list[str]
+) -> None:
+    root = _checkout(tmp_path, {name: text})
+
+    found = scan.workspaces(root, {name})
+
+    assert found == tuple(Workspace(pattern, _SOURCES[name]) for pattern in expected)
+
+
+def test_workspaces_come_in_the_order_of_their_files(tmp_path: Path) -> None:
+    files = {
+        "pyproject.toml": '[tool.uv.workspace]\nmembers = ["py/*"]\n',
+        "pnpm-workspace.yaml": "packages: [pnpm/*]\n",
+        "package.json": '{"workspaces": ["npm/*"]}',
+    }
+    root = _checkout(tmp_path, files)
+
+    found = scan.workspaces(root, set(files))
+
+    assert found == (
+        Workspace("npm/*", "package.json workspaces"),
+        Workspace("pnpm/*", "pnpm-workspace.yaml packages"),
+        Workspace("py/*", "pyproject.toml [tool.uv.workspace]"),
+    )
+
+
+def test_workspaces_of_an_untracked_or_missing_file_are_none(tmp_path: Path) -> None:
+    root = _checkout(tmp_path, {"package.json": '{"workspaces": ["apps/*"]}'})
+
+    assert scan.workspaces(root, set()) == ()
+    assert scan.workspaces(root, {"pyproject.toml"}) == ()
+
+
+def test_workspaces_of_a_nested_file_do_not_count(tmp_path: Path) -> None:
+    root = _checkout(tmp_path, {"apps/web/package.json": '{"workspaces": ["apps/*"]}'})
+
+    assert scan.workspaces(root, {"apps/web/package.json"}) == ()
