@@ -19,6 +19,7 @@ from gauntlet import (
     plan_checks,
     quality,
     review_quotes,
+    sabotage,
     scenarios,
     tiers,
 )
@@ -171,14 +172,25 @@ class _Shown(NamedTuple):
     limits: GateCaps
     stop: Sequence[str]
     reached: str | None = None
+    proof: sabotage.Proof | None = None
 
 
 def _as_json(context: Context, shown: _Shown, done: Sequence[Result]) -> dict[str, object]:
-    measured, tier = shown.measured, shown.tier
+    measured, tier, proof = shown.measured, shown.tier, shown.proof
     found: dict[str, object] = {
         "ok": all(result.status != "fail" for result in done),
         "base": context.base,
         "baseline": {"sha": measured.sha, "cached": measured.cached} if measured else None,
+        "sabotage": (
+            {
+                "cached": proof.cached,
+                "proved": list(proof.proved),
+                "unproved": dict(sorted(proof.unproved.items())),
+                "notCovered": list(proof.not_covered),
+            }
+            if proof is not None
+            else None
+        ),
         "tier": {"level": tier.level, "files": list(tier.files)} if tier else None,
         "checks": [_entry(result) for result in done],
         "approvalsUsed": [_used_entry(given) for given in shown.used],
@@ -340,13 +352,14 @@ def _shown(
     tier: Tier | None,
     used: Sequence[Given],
     limits: GateCaps,
+    proof: sabotage.Proof | None = None,
 ) -> _Shown:
     """What the run prints after its checks. The Coder's caps stop only a run where a check
     failed: a passing gate ends the loop of returns that the caps are there to stop."""
     if any(result.status == "fail" for result in done):
-        return _Shown(measured, tier, used, limits, limits.over)
+        return _Shown(measured, tier, used, limits, limits.over, proof=proof)
     reached = f"{'; '.join(limits.over)}, but every check passed" if limits.over else None
-    return _Shown(measured, tier, used, limits, (), reached)
+    return _Shown(measured, tier, used, limits, (), reached, proof)
 
 
 def _show_end(shown: _Shown) -> None:
@@ -355,6 +368,15 @@ def _show_end(shown: _Shown) -> None:
         print(f"note: {shown.reached}", flush=True)
     if shown.stop:
         print(f"STOP: {'; '.join(shown.stop)}", flush=True)
+
+
+def _ensure_sabotage(root: Path, settings: Config, options: Options) -> sabotage.Proof | None:
+    if options.only:
+        return None
+    proof = sabotage.prove(root, settings, include_slow=False)
+    if not options.as_json:
+        print(sabotage.summary_line(proof), flush=True)
+    return proof
 
 
 def run(root: Path, settings: Config, options: Options) -> Verdict:
@@ -376,6 +398,18 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
         story = Story(scope, plan, branch, options.part, approved.plan_hash)
         tier = _tier(scope, options)
         limits = _limits(root, branch, options)
+        proof = _ensure_sabotage(root, settings, options)
+        if proof is not None and not proof.ok:
+            missed = ", ".join(proof.failed)
+            if options.as_json:
+                print(json.dumps({"ok": False, "sabotage": {"failed": list(proof.failed)}}))
+            else:
+                print(f"FAIL sabotage: planted violations were not caught: {missed}", flush=True)
+            return Verdict(
+                False,
+                f"fix why the gate missed the planted violation for {missed}, "
+                f"then run {_AGAIN} again",
+            )
         run = _Run(story, Session(scope, measured), options.fast, tier)
         for name in [options.only] if options.only else CHECKS:
             done.append(_check(name, run, done))
@@ -383,7 +417,7 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
                 _show(done[-1])
     # A check can record a test correction on an approval, so the approvals are read again.
     used = _approvals_used(done, approvals.load(root, branch), limits.extensions)
-    shown = _shown(done, measured, tier, used, limits)
+    shown = _shown(done, measured, tier, used, limits, proof)
     if options.as_json:
         print(json.dumps(_as_json(context, shown, done)))
     else:

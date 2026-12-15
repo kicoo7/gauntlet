@@ -19,6 +19,7 @@ from gauntlet import (
     locks,
     plan_checks,
     rules,
+    sabotage,
     state,
 )
 from gauntlet import plan as plan_file
@@ -28,9 +29,8 @@ from gauntlet.errors import EXIT_ASK_USER, EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAG
 from gauntlet.plan import Absent
 
 PROG = "gauntlet-next"
-HOOK_API = 1
+HOOK_API = 2
 NOT_BUILT = (
-    "sabotage",
     "init-scan",
     "check-freshness",
     "checks",
@@ -52,6 +52,19 @@ def _not_built(command: str) -> Outcome:
 
 def _gate(args: argparse.Namespace) -> Outcome:
     root = config.repo_root()
+    if args.hook:
+        if any((args.only, args.part, args.base, args.fast, args.no_baseline_cache)):
+            raise UsageError(
+                "--hook cannot be combined with full-gate options",
+                f"run {PROG} gate --hook on its own",
+            )
+        try:
+            settings = config.load(root)
+        except UsageError as error:
+            print(f"{PROG}: warning: {error}; skipping pre-commit hook", file=sys.stderr)
+            return Outcome(EXIT_OK, "fix .gauntlet.json before running the full gate")
+        verdict = sabotage.run_hook(root, settings, as_json=args.json)
+        return Outcome(EXIT_OK if verdict.ok else EXIT_CHECK_FAILED, verdict.next_step)
     settings = config.load(root)
     if git_ops.current_branch(root) == settings.default_branch:
         raise UsageError(
@@ -234,6 +247,13 @@ def _exclude_local(_args: argparse.Namespace) -> Outcome:
     )
 
 
+def _sabotage(args: argparse.Namespace) -> Outcome:
+    root = config.repo_root()
+    settings = config.load(root)
+    verdict = sabotage.run_sabotage(root, settings, force=args.force, as_json=args.json)
+    return Outcome(EXIT_OK if verdict.ok else EXIT_CHECK_FAILED, verdict.next_step)
+
+
 def _hook_api(args: argparse.Namespace) -> Outcome:
     print(HOOK_API)
     return Outcome(EXIT_OK, f"install only hooks written for hook API {HOOK_API}")
@@ -252,6 +272,7 @@ _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "approve": _approve,
     "attempt": _attempt,
     "clock": _clock,
+    "sabotage": _sabotage,
     "exclude-local": _exclude_local,
     "hook-api": _hook_api,
     "version": _version,
@@ -355,6 +376,22 @@ def _add_gate_options(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="measure the base commit again instead of reading its cached baseline",
     )
+    parser.add_argument(
+        "--hook",
+        action="store_true",
+        help="fast pre-commit check of staged files against HEAD",
+    )
+
+
+def _add_sabotage_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--json", action="store_true", help="print one JSON object instead of a line per check"
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="run every sabotage probe again instead of reading the cached proof",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -373,6 +410,11 @@ def build_parser() -> argparse.ArgumentParser:
     _add_approve(commands.add_parser("approve", help="record an approval of the user"))
     _add_attempt(commands.add_parser("attempt", help="record a return to the Coder"))
     _add_clock_actions(commands.add_parser("clock", help="count the Coder's working time"))
+    _add_sabotage_options(
+        commands.add_parser(
+            "sabotage", help="prove each gate check catches a planted violation in a throwaway tree"
+        )
+    )
     commands.add_parser(
         "exclude-local", help="add Gauntlet's local .gauntlet/ paths to git's info/exclude"
     )

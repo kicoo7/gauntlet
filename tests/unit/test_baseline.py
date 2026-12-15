@@ -150,7 +150,8 @@ def created(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     def counted(
         root: Path, commit: str, name: str, dep_dirs: Sequence[str], link_paths: Sequence[str]
     ) -> Path:
-        names.append(name)
+        if name.startswith("baseline-"):
+            names.append(name)
         return create(root, commit, name, dep_dirs, link_paths)
 
     monkeypatch.setattr(git_ops, "create_tree", counted)
@@ -220,6 +221,7 @@ def test_json_names_the_baseline_and_whether_it_was_cached(repo: Repo, run_cli: 
         "ok",
         "base",
         "baseline",
+        "sabotage",
         "tier",
         "checks",
         "approvalsUsed",

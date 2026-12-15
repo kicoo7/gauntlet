@@ -290,10 +290,11 @@ def test_the_configured_extensions_and_globs_decide_what_files_and_tests_hold(
         js_repo.write(name, "changed\n")
     js_repo.commit("Add files")
 
-    found = checks(run_cli("gate", "--json", cwd=js_repo.root))
+    lint = checks(run_cli("gate", "--only", "lint", "--json", cwd=js_repo.root))
+    test = checks(run_cli("gate", "--only", "test", "--json", cwd=js_repo.root))
 
-    assert found["lint"]["output"] == "src/Cart.vue"
-    assert found["test"]["output"] == "a.check.ts checks/deep/cart.js"
+    assert lint["lint"]["output"] == "src/Cart.vue"
+    assert test["test"]["output"] == "a.check.ts checks/deep/cart.js"
 
 
 def test_a_command_with_an_empty_list_is_skipped_with_the_reason(
@@ -386,7 +387,20 @@ def test_json_prints_one_object_and_keeps_the_next_line_on_stderr(
     result = run_cli("gate", "--json", cwd=js_repo.root)
 
     assert result.code == 1
-    assert json.loads(result.out) == {
+    payload = json.loads(result.out)
+    sabotage_info = payload.pop("sabotage")
+    assert sabotage_info["cached"] is False
+    assert set(sabotage_info["proved"]) >= {
+        "clean-tree",
+        "secrets",
+        "no-skip-only",
+        "no-suppressions",
+        "checks-unchanged",
+        "plan",
+        "plan-drift",
+        "part-size",
+    }
+    assert payload == {
         "ok": False,
         "base": fork,
         "baseline": {"sha": fork, "cached": False},
