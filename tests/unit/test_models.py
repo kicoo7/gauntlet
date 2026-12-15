@@ -1,0 +1,1041 @@
+import importlib.resources
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import tomllib
+import zipfile
+from pathlib import Path
+from typing import Any, Protocol
+
+import pytest
+
+from gauntlet import models
+from tests.conftest import Repo, Result, RunCli, add_program, add_script
+from tests.tools import tool
+
+ROOT = Path(__file__).parents[2]
+AGY_LIST = (Path(__file__).parents[1] / "samples" / "hosts" / "agy-models.txt").read_text(
+    encoding="utf-8"
+)
+PACKAGED = importlib.resources.files("gauntlet").joinpath("models.toml").read_text(encoding="utf-8")
+BUILT_IN: dict[str, Any] = tomllib.loads(PACKAGED)
+FAMILIES: dict[str, Any] = BUILT_IN["families"]
+ROLES = ("plan", "code", "review")
+USER_FILE = "~/.gauntlet/models.toml"
+OUTER_ENV = dict(os.environ)
+UV = shutil.which("uv")
+GIVE = (
+    "next: give each subagent the model and the effort of its role; where the host cannot set "
+    "them, keep the session model and say so"
+)
+NO_LIST = "it has no command that prints its models, so nothing was compared"
+SKIPPED = [f"SKIP {host}: {NO_LIST}" for host in ("claude-code", "codex", "gemini-cli")]
+
+
+class Models(Protocol):
+    def __call__(self, *args: str) -> Result: ...
+
+
+@pytest.fixture(autouse=True)
+def home(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """An empty home folder, so that no test reads the developer's own models file."""
+    folder = tmp_path_factory.mktemp("home").resolve()
+    monkeypatch.setenv("HOME", str(folder))
+    return folder
+
+
+@pytest.fixture(autouse=True)
+def no_real_host(bin_dir: Path) -> None:
+    """Keep every host's own command off PATH, so that a test decides what a host prints."""
+
+
+@pytest.fixture
+def run(run_cli: RunCli, tmp_path: Path) -> Models:
+    def run(*args: str) -> Result:
+        return run_cli("models", *args, cwd=tmp_path)
+
+    return run
+
+
+def own(home: Path, text: str) -> None:
+    """Write the developer's own models file."""
+    path = home / ".gauntlet" / "models.toml"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def roles(result: Result) -> dict[str, dict[str, Any]]:
+    return json.loads(result.out)["roles"]
+
+
+def default(family: str, role: str) -> dict[str, str]:
+    cell = FAMILIES[family][role]
+    return {"model": cell["model"], "effort": cell["effort"], "source": "default"}
+
+
+def agy_id(family: str, role: str) -> str:
+    """The ID Antigravity lists the role's default model under: the effort is its suffix."""
+    return f"{FAMILIES[family][role]['model']}-{FAMILIES[family][role]['effort']}"
+
+
+def install_agy(bin_dir: Path, tmp_path: Path, listed: str | None) -> None:
+    """Put an `agy` on PATH that lists these models, or that fails when `listed` is None."""
+    file = tmp_path / "agy-list.txt"
+    if listed is not None:
+        file.write_text(listed, encoding="utf-8")
+    add_program(bin_dir, "agy", f"{tool('fake_agy.py')} {shlex.quote(str(file))}")
+
+
+def without(listed: str, model_id: str) -> str:
+    kept = [line for line in listed.splitlines() if line.split("\t")[0] != model_id]
+    assert len(kept) == len(listed.splitlines()) - 1
+    return "".join(f"{line}\n" for line in kept)
+
+
+def test_a_gemini_session_gets_the_gemini_defaults(run: Models, home: Path) -> None:
+    result = run("--family", "gemini", "--json")
+
+    assert not (home / ".gauntlet").exists()
+    assert result.code == 0
+    assert json.loads(result.out) == {
+        "family": "gemini",
+        "roles": {
+            "plan": {"model": "gemini-4-carbon", "effort": "high", "source": "default"},
+            "code": {"model": "gemini-4-neon", "effort": "medium", "source": "default"},
+            "review": {"model": "gemini-4-carbon", "effort": "high", "source": "default"},
+        },
+        "notes": [],
+    }
+    assert result.out.count("\n") == 1
+    assert result.err.splitlines() == [GIVE]
+
+
+def test_an_override_of_one_model_changes_that_role_only(run: Models, home: Path) -> None:
+    own(home, '[families.claude.review]\nmodel = "claude-fable-5-2"\n')
+
+    result = run("--family", "claude", "--json")
+
+    assert result.code == 0
+    assert roles(result) == {
+        "plan": default("claude", "plan"),
+        "code": default("claude", "code"),
+        "review": {
+            "model": "claude-fable-5-2",
+            "effort": FAMILIES["claude"]["review"]["effort"],
+            "source": "user",
+        },
+    }
+
+
+def test_a_model_of_no_known_family_keeps_the_session_model_for_every_role(run: Models) -> None:
+    result = run("--model", "mistral-large-3", "--json")
+
+    assert result.code == 0
+    assert json.loads(result.out) == {
+        "family": None,
+        "roles": {
+            "plan": {"model": "inherit", "effort": "high", "source": "inherit"},
+            "code": {"model": "inherit", "effort": "medium", "source": "inherit"},
+            "review": {"model": "inherit", "effort": "high", "source": "inherit"},
+        },
+        "notes": [],
+    }
+    assert result.err.splitlines() == [
+        "next: keep the session model for every subagent and say so: the prefix of the model "
+        '"mistral-large-3" names no family with defaults (the families with defaults are '
+        f"{', '.join(FAMILIES)})"
+    ]
+
+
+def test_check_exits_1_and_names_the_role_the_missing_id_and_the_override_file(
+    run: Models, bin_dir: Path, tmp_path: Path
+) -> None:
+    missing = agy_id("gemini", "code")
+    cell = FAMILIES["gemini"]["code"]
+    install_agy(bin_dir, tmp_path, without(AGY_LIST, missing))
+
+    result = run("--check")
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        *SKIPPED,
+        f"FAIL antigravity: gemini code: '{missing}' ({cell['model']} at {cell['effort']}, "
+        "source default) is not in the list 'agy models' printed; set another model for the "
+        f"role in {USER_FILE}",
+    ]
+    assert result.err.splitlines() == [
+        "next: tell the user which models antigravity no longer offers, and put a model it does "
+        f"offer into {USER_FILE} for each role named above; then run gauntlet-next models "
+        "--check again (hosts checked: 1 of 4, skipped: 3)"
+    ]
+
+
+@pytest.mark.parametrize("family", list(FAMILIES))
+def test_each_family_gets_the_defaults_of_the_packaged_file(run: Models, family: str) -> None:
+    result = run("--family", family, "--json")
+
+    assert json.loads(result.out)["family"] == family
+    assert roles(result) == {role: default(family, role) for role in ROLES}
+
+
+def test_the_packaged_file_holds_the_three_families_and_their_prefixes() -> None:
+    assert {family: cell["prefix"] for family, cell in FAMILIES.items()} == {
+        "claude": "claude-",
+        "gpt": "gpt-",
+        "gemini": "gemini-",
+    }
+
+
+@pytest.mark.parametrize("family", list(FAMILIES))
+def test_a_family_reviews_on_its_plan_model_and_codes_on_another_at_medium_effort(
+    family: str,
+) -> None:
+    cells = FAMILIES[family]
+
+    assert cells["plan"] == cells["review"]
+    assert cells["code"]["model"] != cells["review"]["model"]
+    assert cells["code"]["effort"] == "medium"
+    assert cells["plan"]["effort"] == ("medium" if family == "gpt" else "high")
+    assert all(cells[role]["model"].startswith(cells["prefix"]) for role in ROLES)
+
+
+def test_the_text_output_is_one_line_per_role(run: Models) -> None:
+    result = run("--family", "claude")
+
+    assert result.code == 0
+    assert result.out.splitlines() == [
+        f"{role}: model={FAMILIES['claude'][role]['model']} "
+        f"effort={FAMILIES['claude'][role]['effort']} source=default"
+        for role in ROLES
+    ]
+    assert result.err.splitlines() == [GIVE]
+
+
+@pytest.mark.parametrize("family", list(FAMILIES))
+def test_the_family_is_taken_from_the_prefix_of_the_model_id(run: Models, family: str) -> None:
+    result = run("--model", f"{FAMILIES[family]['prefix']}anything-9", "--json")
+
+    assert json.loads(result.out)["family"] == family
+    assert roles(result) == {role: default(family, role) for role in ROLES}
+
+
+def test_a_prefix_inside_the_model_id_names_no_family(run: Models) -> None:
+    result = run("--model", "vendor/claude-opus", "--json")
+
+    assert json.loads(result.out)["family"] is None
+
+
+def test_the_longest_matching_prefix_names_the_family(run: Models, home: Path) -> None:
+    own(
+        home,
+        '[families.ab]\nprefix = "gemini-4-"\n[families.zz]\nprefix = "gem"\n'
+        '[families.ab.code]\nmodel = "own-model"\n',
+    )
+
+    result = run("--model", "gemini-4-neon-high", "--json")
+
+    assert json.loads(result.out)["family"] == "ab"
+    assert roles(result)["code"]["model"] == "own-model"
+
+
+def test_without_a_family_and_a_model_it_exits_2_and_asks_for_the_session_model(
+    run: Models,
+) -> None:
+    result = run("--json")
+
+    assert result.code == 2
+    assert result.out == ""
+    assert result.err.splitlines() == [
+        "gauntlet-next: the model family of the session is not known: neither --model nor "
+        "--family is given",
+        "next: run gauntlet-next models --model <the model ID of your session>, with the options "
+        "you gave",
+    ]
+
+
+def test_a_family_and_a_model_of_another_family_exit_2(run: Models) -> None:
+    result = run("--family", "gpt", "--model", "claude-anything", "--json")
+
+    assert result.code == 2
+    assert result.out == ""
+    assert result.err.splitlines() == [
+        'gauntlet-next: --family "gpt" and --model "claude-anything" disagree: the prefix of '
+        "the model ID names the family claude",
+        "next: pass --model alone, or --family alone to take another family's models, and run "
+        "gauntlet-next models again",
+    ]
+
+
+@pytest.mark.parametrize("model", ["gemini-anything", "mistral-large-3"])
+def test_a_family_is_taken_with_a_model_that_does_not_name_another(run: Models, model: str) -> None:
+    result = run("--family", "gemini", "--model", model, "--json")
+
+    assert result.code == 0
+    assert json.loads(result.out)["family"] == "gemini"
+    assert roles(result)["code"] == default("gemini", "code")
+
+
+def test_a_family_without_defaults_keeps_the_session_model(run: Models) -> None:
+    result = run("--family", "mistral")
+
+    assert result.code == 0
+    assert result.out.splitlines() == [
+        "plan: model=inherit effort=high source=inherit",
+        "code: model=inherit effort=medium source=inherit",
+        "review: model=inherit effort=high source=inherit",
+    ]
+    assert result.err.splitlines() == [
+        'next: keep the session model for every subagent and say so: the family "mistral" has '
+        f"no default model (the families with defaults are {', '.join(FAMILIES)})"
+    ]
+
+
+@pytest.mark.parametrize(("asked", "role"), [("verifier", "review"), ("qa", "code")])
+def test_the_verifier_runs_on_the_review_role_and_qa_on_the_code_role(
+    run: Models, asked: str, role: str
+) -> None:
+    result = run("--family", "claude", "--role", asked, "--json")
+
+    assert roles(result) == {asked: default("claude", role)}
+
+
+def test_one_role_alone_is_printed_on_request(run: Models) -> None:
+    result = run("--family", "gpt", "--role", "plan")
+
+    cell = FAMILIES["gpt"]["plan"]
+    assert result.out == f"plan: model={cell['model']} effort={cell['effort']} source=default\n"
+
+
+def test_a_name_that_is_no_role_is_a_wrong_command_line(run: Models) -> None:
+    result = run("--family", "gpt", "--role", "planner")
+
+    assert result.code == 2
+    assert "invalid choice: 'planner'" in result.err
+
+
+def test_an_override_of_one_effort_keeps_the_default_model(run: Models, home: Path) -> None:
+    own(home, '[families.gpt.code]\neffort = "low"\n')
+
+    result = run("--family", "gpt", "--json")
+
+    assert roles(result) == {
+        "plan": default("gpt", "plan"),
+        "code": {"model": FAMILIES["gpt"]["code"]["model"], "effort": "low", "source": "user"},
+        "review": default("gpt", "review"),
+    }
+
+
+def test_an_override_of_one_family_leaves_the_other_families_alone(run: Models, home: Path) -> None:
+    own(home, '[families.gpt.code]\nmodel = "own-model"\n')
+
+    assert roles(run("--family", "claude", "--json"))["code"] == default("claude", "code")
+
+
+@pytest.mark.parametrize(("alias", "role"), [("verifier", "review"), ("qa", "code")])
+def test_the_override_file_takes_the_other_names_of_the_roles(
+    run: Models, home: Path, alias: str, role: str
+) -> None:
+    own(home, f'[families.claude.{alias}]\nmodel = "own-model"\n')
+
+    result = run("--family", "claude", "--json")
+
+    assert roles(result)[role]["model"] == "own-model"
+    assert roles(result)[role]["source"] == "user"
+
+
+def test_a_role_set_under_both_of_its_names_exits_2(run: Models, home: Path) -> None:
+    own(
+        home,
+        '[families.claude.review]\nmodel = "one-model"\n'
+        '[families.claude.verifier]\nmodel = "other-model"\n',
+    )
+
+    result = run("--family", "claude", "--json")
+
+    assert result.code == 2
+    assert result.out == ""
+    assert result.err.splitlines() == [
+        f'gauntlet-next: {USER_FILE}: "families.claude.review.model" and '
+        '"families.claude.verifier.model" set the same value, because verifier, qa are other '
+        "names of review, code",
+        'next: keep one of "families.claude.review.model" and "families.claude.verifier.model" '
+        f"in {USER_FILE}, then run the same command again",
+    ]
+
+
+def test_a_family_of_the_developer_gets_models_only_where_the_file_sets_them(
+    run: Models, home: Path
+) -> None:
+    own(home, '[families.mistral]\nprefix = "mistral-"\n[families.mistral.code]\nmodel = "m-9"\n')
+
+    result = run("--model", "mistral-large-3", "--json")
+
+    assert json.loads(result.out)["family"] == "mistral"
+    assert roles(result) == {
+        "plan": {"model": "inherit", "effort": "high", "source": "inherit"},
+        "code": {"model": "m-9", "effort": "medium", "source": "user"},
+        "review": {"model": "inherit", "effort": "high", "source": "inherit"},
+    }
+    assert result.err.splitlines() == [
+        "next: give the subagents of code their model and effort, and keep the session model "
+        "for plan, review"
+    ]
+
+
+def test_the_effort_of_a_role_without_a_model_can_be_overridden(run: Models, home: Path) -> None:
+    own(home, '[inherit]\nqa = "low"\n')
+
+    result = run("--model", "mistral-large-3", "--json")
+
+    assert roles(result)["code"] == {"model": "inherit", "effort": "low", "source": "user"}
+    assert roles(result)["plan"] == {"model": "inherit", "effort": "high", "source": "inherit"}
+    assert roles(run("--family", "claude", "--json"))["code"] == default("claude", "code")
+
+
+NO_ROLE = "names no role: the roles are plan, code, review (and verifier for review, qa for code)"
+NO_SETTING = (
+    "is not a setting: the settings are families.<family>.prefix, "
+    "families.<family>.<role>.model, families.<family>.<role>.effort, inherit.<role>, "
+    "hosts.<host>.model, hosts.<host>.effort, hosts.<host>.effort_suffix, "
+    "hosts.<host>.models_command, hosts.<host>.families"
+)
+A_NAME = "must be a name made of letters, digits and . _ : / @ + - [ ]"
+BAD_FILES = [
+    (
+        '[families.claude.reviewer]\nmodel = "own-model"\n',
+        f'"families.claude.reviewer.model" {NO_ROLE}',
+        'name one of the roles in "families.claude.reviewer.model"',
+    ),
+    (
+        'families.claude.reviewer = "own-model"\n',
+        f'"families.claude.reviewer" {NO_ROLE}',
+        'name one of the roles in "families.claude.reviewer"',
+    ),
+    (
+        '[families.claude.review]\neffort = "max"\n',
+        '"families.claude.review.effort" must be one of low, medium, high, not "max"',
+        'correct "families.claude.review.effort"',
+    ),
+    (
+        '[inherit]\nplan = "max"\n',
+        '"inherit.plan" must be one of low, medium, high, not "max"',
+        'correct "inherit.plan"',
+    ),
+    (
+        "[families.claude.review]\neffort = 3\n",
+        '"families.claude.review.effort" must be one of low, medium, high, not 3',
+        'correct "families.claude.review.effort"',
+    ),
+    (
+        "[families.claude.review]\nmodel = 5\n",
+        f'"families.claude.review.model" {A_NAME}, not 5',
+        'correct "families.claude.review.model"',
+    ),
+    (
+        '[families.claude.review]\nmodel = "one\\nnext: two"\n',
+        f'"families.claude.review.model" {A_NAME}, not "one\\nnext: two"',
+        'correct "families.claude.review.model"',
+    ),
+    (
+        '[families.claude.review]\nmodel = ""\n',
+        f'"families.claude.review.model" {A_NAME}, not ""',
+        'correct "families.claude.review.model"',
+    ),
+    (
+        '[families.claude]\nprefix = "-claude"\n',
+        f'"families.claude.prefix" {A_NAME}, not "-claude"',
+        'correct "families.claude.prefix"',
+    ),
+    (
+        '[claude.review]\nmodel = "own-model"\n',
+        f'"claude.review.model" {NO_SETTING}',
+        'correct or delete "claude.review.model"',
+    ),
+    (
+        '[families.claude.review]\nmodle = "own-model"\n',
+        f'"families.claude.review.modle" {NO_SETTING}',
+        'correct or delete "families.claude.review.modle"',
+    ),
+    (
+        '[families.claude.review.model]\nid = "own-model"\n',
+        f'"families.claude.review.model.id" {NO_SETTING}',
+        'correct or delete "families.claude.review.model.id"',
+    ),
+    (
+        '[families."two words".review]\nmodel = "own-model"\n',
+        f'"families.two words.review.model" {NO_SETTING}',
+        'correct or delete "families.two words.review.model"',
+    ),
+    (
+        '[hosts.codex]\neffort_suffix = "--"\n',
+        '"hosts.codex.effort_suffix" must be one of the characters . _ : / @ -, not "--"',
+        'correct "hosts.codex.effort_suffix"',
+    ),
+    (
+        "[hosts.codex]\neffort_suffix = 1\n",
+        '"hosts.codex.effort_suffix" must be one of the characters . _ : / @ -, not 1',
+        'correct "hosts.codex.effort_suffix"',
+    ),
+    (
+        '[hosts.codex]\nmodels_command = "codex models"\n',
+        '"hosts.codex.models_command" must be a list of words, not "codex models"',
+        'correct "hosts.codex.models_command"',
+    ),
+    (
+        "[hosts.codex]\nmodels_command = []\n",
+        '"hosts.codex.models_command" must be a list of words, not []',
+        'correct "hosts.codex.models_command"',
+    ),
+    (
+        '[hosts.codex]\nmodels_command = ["codex", " "]\n',
+        '"hosts.codex.models_command" must be a list of words, not ["codex", " "]',
+        'correct "hosts.codex.models_command"',
+    ),
+    (
+        '[hosts.codex]\nmodels_command = ["codex", "a\\nb"]\n',
+        '"hosts.codex.models_command" must be a list of words, not ["codex", "a\\nb"]',
+        'correct "hosts.codex.models_command"',
+    ),
+    (
+        '[hosts.codex]\nfamilies = ["gpt", 3]\n',
+        '"hosts.codex.families" must be a list of words, not ["gpt", 3]',
+        'correct "hosts.codex.families"',
+    ),
+]
+
+
+@pytest.mark.parametrize(("text", "problem", "fix"), BAD_FILES)
+@pytest.mark.parametrize("arguments", [["--family", "claude", "--json"], ["--check"]])
+def test_a_wrong_override_file_exits_2_and_names_the_file_the_key_and_the_fix(
+    run: Models, home: Path, arguments: list[str], text: str, problem: str, fix: str
+) -> None:
+    own(home, text)
+
+    result = run(*arguments)
+
+    assert result.code == 2
+    assert result.out == ""
+    assert result.err.splitlines() == [
+        f"gauntlet-next: {USER_FILE}: {problem}",
+        f"next: {fix} in {USER_FILE}, then run the same command again",
+    ]
+
+
+def test_an_override_file_that_is_not_toml_exits_2(run: Models, home: Path) -> None:
+    own(home, '[families.claude.review\nmodel = "own-model"\n')
+
+    result = run("--family", "claude", "--json")
+
+    assert result.code == 2
+    assert result.out == ""
+    assert f"gauntlet-next: {USER_FILE}: it cannot be read as TOML: " in result.err
+    assert "line 1" in result.err
+    assert result.next_lines == [
+        f"next: correct the TOML in {USER_FILE}, then run the same command again"
+    ]
+
+
+def test_a_model_that_looks_like_a_credential_is_refused_and_not_shown(
+    run: Models, home: Path
+) -> None:
+    token = "ghp_" + "a1B2" * 9
+    own(home, f'[families.claude.review]\nmodel = "{token}"\n')
+
+    result = run("--family", "claude", "--json")
+
+    assert result.code == 2
+    assert token not in result.out + result.err
+    assert '"families.claude.review.model" must be a name' in result.err
+    assert 'not "[redacted]"' in result.err
+
+
+def test_an_override_file_that_cannot_be_read_exits_2(run: Models, home: Path) -> None:
+    (home / ".gauntlet" / "models.toml").mkdir(parents=True)
+
+    result = run("--family", "claude", "--json")
+
+    assert result.code == 2
+    assert result.out == ""
+    assert f"gauntlet-next: {USER_FILE}: it cannot be read: " in result.err
+    assert result.next_lines == [
+        f"next: make it a readable file in {USER_FILE}, then run the same command again"
+    ]
+
+
+def test_an_override_file_that_is_not_utf8_exits_2(run: Models, home: Path) -> None:
+    (home / ".gauntlet").mkdir()
+    (home / ".gauntlet" / "models.toml").write_bytes(b'[inherit]\nplan = "\xff"\n')
+
+    result = run("--family", "claude", "--json")
+
+    assert result.code == 2
+    assert f"gauntlet-next: {USER_FILE}: it cannot be read: " in result.err
+
+
+def test_an_empty_override_file_changes_nothing(run: Models, home: Path) -> None:
+    own(home, "# nothing yet\n[families.claude]\n")
+
+    assert roles(run("--family", "claude", "--json")) == {
+        role: default("claude", role) for role in ROLES
+    }
+
+
+HOST_FORMS = [
+    ("claude-code", {"model": "{model}", "effort": "{effort}"}),
+    ("codex", {"model": "{model}", "model_reasoning_effort": "{effort}"}),
+    ("gemini-cli", {"model": "{model}"}),
+    ("antigravity", {"model": "{model}-{effort}"}),
+]
+
+
+@pytest.mark.parametrize(("host", "form"), HOST_FORMS)
+@pytest.mark.parametrize("family", list(FAMILIES))
+def test_a_host_gets_each_role_in_its_own_form(
+    run: Models, family: str, host: str, form: dict[str, str]
+) -> None:
+    result = run("--family", family, "--host", host, "--json")
+
+    assert result.code == 0
+    assert roles(result) == {
+        role: {
+            **default(family, role),
+            "host": {key: value.format(**FAMILIES[family][role]) for key, value in form.items()},
+        }
+        for role in ROLES
+    }
+
+
+def test_the_hosts_of_the_packaged_file_are_the_four_with_a_known_form() -> None:
+    assert list(BUILT_IN["hosts"]) == [host for host, _ in HOST_FORMS]
+
+
+def test_a_host_without_an_effort_setting_says_so(run: Models) -> None:
+    note = "gemini-cli has no effort setting: give a subagent its model only"
+
+    as_json = run("--family", "gemini", "--host", "gemini-cli", "--json")
+    as_text = run("--family", "gemini", "--host", "gemini-cli", "--role", "code")
+
+    cell = FAMILIES["gemini"]["code"]
+    assert json.loads(as_json.out)["notes"] == [note]
+    assert as_text.out.splitlines() == [
+        f"code: model={cell['model']} effort={cell['effort']} source=default | gemini-cli: "
+        f"model={cell['model']}",
+        f"note: {note}",
+    ]
+
+
+@pytest.mark.parametrize("host", ["claude-code", "codex", "antigravity"])
+def test_a_host_that_takes_the_effort_has_no_note(run: Models, host: str) -> None:
+    assert json.loads(run("--family", "gemini", "--host", host, "--json").out)["notes"] == []
+
+
+def test_the_text_output_names_the_settings_of_the_host(run: Models) -> None:
+    result = run("--family", "gpt", "--host", "codex", "--role", "review")
+
+    cell = FAMILIES["gpt"]["review"]
+    assert result.out == (
+        f"review: model={cell['model']} effort={cell['effort']} source=default | codex: "
+        f"model={cell['model']} model_reasoning_effort={cell['effort']}\n"
+    )
+
+
+def test_a_role_that_keeps_the_session_model_sets_no_model_on_the_host(run: Models) -> None:
+    separate = run("--family", "mistral", "--host", "codex", "--json")
+    joined = run("--family", "mistral", "--host", "antigravity", "--role", "code")
+
+    assert roles(separate)["plan"]["host"] == {"model_reasoning_effort": "high"}
+    assert roles(separate)["code"]["host"] == {"model_reasoning_effort": "medium"}
+    assert joined.out == (
+        "code: model=inherit effort=medium source=inherit | antigravity: nothing to set\n"
+    )
+
+
+def test_an_override_reaches_the_form_of_the_host(run: Models, home: Path) -> None:
+    own(home, '[families.gemini.code]\nmodel = "own-model"\neffort = "low"\n')
+
+    result = run("--family", "gemini", "--host", "antigravity", "--json")
+
+    assert roles(result)["code"]["host"] == {"model": "own-model-low"}
+
+
+@pytest.mark.parametrize("arguments", [["--family", "gemini", "--json"], ["--check"]])
+def test_an_unknown_host_exits_2_and_lists_the_known_ones(
+    run: Models, arguments: list[str]
+) -> None:
+    result = run(*arguments, "--host", "cursor")
+
+    assert result.code == 2
+    assert result.out == ""
+    assert result.err.splitlines() == [
+        'gauntlet-next: "cursor" is not a host this version knows: the hosts are claude-code, '
+        "codex, gemini-cli, antigravity",
+        "next: pass one of those hosts with --host, or leave --host out, and run the command again",
+    ]
+
+
+def test_a_developer_adds_a_host_in_the_override_file(run: Models, home: Path) -> None:
+    own(home, '[hosts.cursor]\nmodel = "agent_model"\neffort_suffix = "@"\n')
+
+    result = run("--family", "claude", "--host", "cursor", "--role", "code", "--json")
+
+    cell = FAMILIES["claude"]["code"]
+    assert roles(result)["code"]["host"] == {"agent_model": f"{cell['model']}@{cell['effort']}"}
+    assert json.loads(result.out)["notes"] == []
+
+
+def test_check_passes_when_the_host_lists_every_model_of_the_families_it_runs(
+    run: Models, bin_dir: Path, tmp_path: Path
+) -> None:
+    install_agy(bin_dir, tmp_path, AGY_LIST)
+
+    result = run("--check")
+
+    assert result.code == 0
+    assert result.out.splitlines() == [
+        *SKIPPED,
+        "PASS antigravity: 'agy models' lists the model of each of the 6 roles of claude, gemini",
+    ]
+    assert result.err.splitlines() == [
+        "next: continue: every model of a checked host is on offer, and a skipped host is not "
+        "confirmed (hosts checked: 1 of 4, skipped: 3)"
+    ]
+
+
+def test_check_names_every_role_whose_model_is_missing(
+    run: Models, bin_dir: Path, tmp_path: Path
+) -> None:
+    missing = agy_id("claude", "plan")
+    install_agy(bin_dir, tmp_path, without(AGY_LIST, missing))
+
+    result = run("--check", "--host", "antigravity")
+
+    assert result.code == 1
+    assert [line.split(": ")[1] for line in result.out.splitlines()] == [
+        "claude plan",
+        "claude review",
+    ]
+    assert all(f"'{missing}'" in line for line in result.out.splitlines())
+    assert "(hosts checked: 1 of 1, skipped: 0)" in result.next_lines[0]
+
+
+def test_check_looks_up_the_whole_id_and_not_a_part_of_one(
+    run: Models, bin_dir: Path, tmp_path: Path
+) -> None:
+    wanted = agy_id("gemini", "code")
+    listed = AGY_LIST.replace(f"{wanted}\t", f"{wanted}-preview\tPreview\nlabel\t{wanted} ")
+    install_agy(bin_dir, tmp_path, listed)
+
+    result = run("--check", "--host", "antigravity")
+
+    assert result.code == 1
+    assert result.out.startswith(f"FAIL antigravity: gemini code: '{wanted}' ")
+
+
+def test_check_of_a_host_without_a_list_command_skips_and_confirms_nothing(run: Models) -> None:
+    result = run("--check", "--host", "claude-code")
+
+    assert result.code == 0
+    assert result.out.splitlines() == [f"SKIP claude-code: {NO_LIST}"]
+    assert result.err.splitlines() == [
+        "next: treat no model as confirmed: no host printed a model list here (hosts checked: 0 "
+        "of 1, skipped: 1)"
+    ]
+
+
+def test_check_skips_a_host_whose_command_is_not_installed(run: Models) -> None:
+    result = run("--check")
+
+    assert result.code == 0
+    assert result.out.splitlines() == [
+        *SKIPPED,
+        "SKIP antigravity: 'agy' is not installed here, so its model list was not read",
+    ]
+    assert result.err.splitlines() == [
+        "next: treat no model as confirmed: no host printed a model list here (hosts checked: 0 "
+        "of 4, skipped: 4)"
+    ]
+
+
+def test_check_fails_when_the_list_command_fails(
+    run: Models, bin_dir: Path, tmp_path: Path
+) -> None:
+    install_agy(bin_dir, tmp_path, None)
+
+    result = run("--check")
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        *SKIPPED,
+        "FAIL antigravity: 'agy models' exited with 1: Error: timed out waiting for available "
+        "models",
+    ]
+    assert result.err.splitlines() == [
+        "next: make the command that prints the models of antigravity work (sign in to the host "
+        "if it asks); then run gauntlet-next models --check again (hosts checked: 0 of 4, "
+        "skipped: 3)"
+    ]
+
+
+def test_check_fails_when_the_list_is_empty(run: Models, bin_dir: Path, tmp_path: Path) -> None:
+    install_agy(bin_dir, tmp_path, "")
+
+    result = run("--check", "--host", "antigravity")
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        "FAIL antigravity: 'agy models' printed no model: Fetching available models..."
+    ]
+
+
+def test_check_fails_when_the_list_holds_no_model_id(
+    run: Models, bin_dir: Path, tmp_path: Path
+) -> None:
+    install_agy(bin_dir, tmp_path, "\n  \n(no models)\n")
+
+    result = run("--check", "--host", "antigravity")
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        "FAIL antigravity: 'agy models' printed no model: (no models)"
+    ]
+
+
+def test_check_hides_a_credential_in_what_the_list_command_printed(
+    run: Models, bin_dir: Path
+) -> None:
+    add_script(bin_dir, "agy", "echo 'Error: refused, token=abcdef0123456789' >&2\nexit 3")
+
+    result = run("--check", "--host", "antigravity")
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        "FAIL antigravity: 'agy models' exited with 3: Error: refused, token=[redacted]"
+    ]
+
+
+def test_check_fails_when_the_list_command_cannot_start(run: Models, bin_dir: Path) -> None:
+    (bin_dir / "agy").write_bytes(b"\x00\x01\x02")
+    (bin_dir / "agy").chmod(0o755)
+
+    result = run("--check", "--host", "antigravity")
+
+    assert result.code == 1
+    assert result.out.startswith("FAIL antigravity: 'agy models' could not start: ")
+    assert "make the command that prints the models of antigravity work" in result.next_lines[0]
+
+
+def test_check_stops_a_list_command_that_does_not_answer_and_what_it_started(
+    run: Models, bin_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = tmp_path / "started.pid"
+    add_script(bin_dir, "agy", f"/bin/sleep 60 &\necho $! > {shlex.quote(str(started))}\nwait")
+    monkeypatch.setattr(models, "LIST_TIMEOUT", 0.5)
+    begun = time.monotonic()
+
+    result = run("--check", "--host", "antigravity")
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        "FAIL antigravity: 'agy models' did not answer within 0.5 seconds"
+    ]
+    assert time.monotonic() - begun < 30
+    assert _gone(int(started.read_text(encoding="utf-8")))
+
+
+def _gone(pid: int) -> bool:
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_check_gives_the_list_command_a_minute() -> None:
+    assert models.LIST_TIMEOUT == 60
+
+
+def test_check_compares_the_models_of_the_override_file(
+    run: Models, home: Path, bin_dir: Path, tmp_path: Path
+) -> None:
+    install_agy(bin_dir, tmp_path, AGY_LIST)
+    own(home, '[families.gemini.code]\nmodel = "own-model"\n')
+
+    result = run("--check", "--host", "antigravity")
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        "FAIL antigravity: gemini code: 'own-model-medium' (own-model at medium, source user) is "
+        f"not in the list 'agy models' printed; set another model for the role in {USER_FILE}"
+    ]
+
+
+def test_check_passes_once_an_override_replaces_the_missing_model(
+    run: Models, home: Path, bin_dir: Path, tmp_path: Path
+) -> None:
+    install_agy(bin_dir, tmp_path, without(AGY_LIST, agy_id("gemini", "code")))
+    own(home, '[families.gemini.code]\neffort = "high"\n')
+
+    result = run("--check", "--host", "antigravity")
+
+    assert result.code == 0
+    assert result.out.startswith("PASS antigravity: ")
+
+
+def test_check_compares_every_family_on_a_host_that_names_none(
+    run: Models, home: Path, bin_dir: Path, tmp_path: Path
+) -> None:
+    install_agy(bin_dir, tmp_path, AGY_LIST)
+    own(home, '[hosts.other]\nmodel = "model"\nmodels_command = ["agy", "models"]\n')
+
+    result = run("--check", "--host", "other")
+
+    listed = {line.split("\t")[0] for line in AGY_LIST.splitlines()}
+    assert result.code == 1
+    assert [line.split(": ")[1] for line in result.out.splitlines()] == [
+        f"{family} {role}"
+        for family in FAMILIES
+        for role in ROLES
+        if FAMILIES[family][role]["model"] not in listed
+    ]
+    assert "gpt plan" in result.out
+
+
+def test_check_skips_a_host_whose_families_have_no_model(
+    run: Models, home: Path, bin_dir: Path, tmp_path: Path
+) -> None:
+    install_agy(bin_dir, tmp_path, AGY_LIST)
+    own(home, '[hosts.antigravity]\nfamilies = ["mistral"]\n')
+
+    result = run("--check", "--host", "antigravity")
+
+    assert result.code == 0
+    assert result.out.splitlines() == [
+        "SKIP antigravity: no role has a model in the families it runs, so nothing was compared"
+    ]
+    assert "hosts checked: 0 of 1, skipped: 1" in result.next_lines[0]
+
+
+def test_check_names_both_what_is_missing_and_what_could_not_be_read(
+    run: Models, home: Path, bin_dir: Path, tmp_path: Path
+) -> None:
+    install_agy(bin_dir, tmp_path, without(AGY_LIST, agy_id("gemini", "code")))
+    add_script(bin_dir, "other-host", "exit 4")
+    own(home, '[hosts.other]\nmodels_command = ["other-host", "--list"]\n')
+
+    result = run("--check")
+
+    assert result.code == 1
+    assert result.out.splitlines()[-1] == (
+        "FAIL other: 'other-host --list' exited with 4: it printed nothing"
+    )
+    assert result.err.splitlines() == [
+        "next: tell the user which models antigravity no longer offers, and put a model it does "
+        f"offer into {USER_FILE} for each role named above; make the command that prints the "
+        "models of other work (sign in to the host if it asks); then run gauntlet-next models "
+        "--check again (hosts checked: 1 of 5, skipped: 3)"
+    ]
+
+
+@pytest.mark.parametrize(
+    "extra", [["--json"], ["--family", "gemini"], ["--model", "gemini-x"], ["--role", "code"]]
+)
+def test_check_takes_no_other_option_than_the_host(run: Models, extra: list[str]) -> None:
+    result = run("--check", *extra)
+
+    assert result.code == 2
+    assert result.out == ""
+    assert result.err.splitlines() == [
+        "gauntlet-next: --check takes no other option than --host",
+        "next: run gauntlet-next models --check, or gauntlet-next models --check --host <name> "
+        "for one host",
+    ]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        [],
+        ["--family", "gemini"],
+        ["--model", "mistral-large-3", "--json"],
+        ["--family", "gemini", "--host", "cursor"],
+        ["--check"],
+        ["--check", "--json"],
+        ["--role"],
+        ["--help"],
+    ],
+)
+def test_every_outcome_ends_with_one_next_line_on_stderr(run: Models, arguments: list[str]) -> None:
+    result = run(*arguments)
+
+    assert len(result.next_lines) == 1
+    assert result.err.splitlines()[-1] == result.next_lines[0]
+    assert "next: " not in result.out
+
+
+def test_a_repository_cannot_pin_a_model(js_repo: Repo, run_cli: RunCli) -> None:
+    js_repo.story_branch()
+    js_repo.write(".gauntlet.json", '{"models": {"code": "own-model"}}')
+
+    gate = run_cli("gate", cwd=js_repo.root)
+    listed = run_cli("models", "--family", "gemini", "--json", cwd=js_repo.root)
+
+    assert gate.code == 2
+    assert "'models' is not allowed, a repository never pins a model" in gate.err
+    assert roles(listed)["code"] == default("gemini", "code")
+
+
+def test_no_other_file_of_the_tool_or_its_skills_names_a_default_model() -> None:
+    named = {FAMILIES[family][role]["model"] for family in FAMILIES for role in ROLES}
+    files = [
+        *(ROOT / "src").rglob("*.py"),
+        *(path for path in (ROOT / "skills").rglob("*") if path.is_file()),
+        ROOT / "README.md",
+    ]
+
+    naming = [
+        str(path.relative_to(ROOT))
+        for path in files
+        if any(model in path.read_text(encoding="utf-8") for model in named)
+    ]
+
+    assert len(files) > 30
+    assert naming == []
+
+
+def test_the_wheel_holds_the_models_file_and_the_package_reads_it_from_there(
+    tmp_path: Path,
+) -> None:
+    if UV is None:
+        pytest.skip("uv is not installed, so no wheel was built")
+    subprocess.run(
+        [UV, "build", "--wheel", "--out-dir", str(tmp_path), str(ROOT)],
+        env=OUTER_ENV,
+        check=True,
+        capture_output=True,
+    )
+    (wheel,) = tmp_path.glob("gauntlet-*.whl")
+    read = (
+        "import sys; sys.path.insert(0, sys.argv[1]); from gauntlet import models; "
+        "table = models.load(); print(models.__file__); print(table.text(*sys.argv[2:]))"
+    )
+
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", read, str(wheel), "families", "gemini", "code", "model"],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=tmp_path,
+    )
+
+    with zipfile.ZipFile(wheel) as packed:
+        assert packed.read("gauntlet/models.toml").decode("utf-8") == PACKAGED
+    assert done.stdout.splitlines() == [
+        f"{wheel}/gauntlet/models.py",
+        FAMILIES["gemini"]["code"]["model"],
+    ]
