@@ -5,7 +5,7 @@ import json
 import tomllib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple, cast
 
 from gauntlet import advisories, gate_checks, git_ops, manifests
@@ -16,7 +16,6 @@ from gauntlet.gate_checks import Context, Result
 NAME = "deps-audit"
 NOT_CONFIGURED = "advisories not checked, no commands.audit configured"
 NOTHING_TO_AUDIT = "no dependency added or moved to another version"
-_LOCAL_SPECS = ("workspace:", "file:", "link:")
 
 type _Key = tuple[str, str]
 type _Specs = dict[_Key, str]
@@ -130,6 +129,81 @@ def _changed_npm_nodes(then: Mapping[str, str], now: Mapping[str, str]) -> froze
     return frozenset(node for node, ver in now_nodes.items() if then_nodes.get(node) != ver)
 
 
+def _clean_globs(items: object) -> list[str]:
+    if not isinstance(items, list):
+        return []
+    return [
+        item.rstrip("/")
+        for item in cast(list[object], items)
+        if isinstance(item, str) and item.rstrip("/") and not item.startswith("!")
+    ]
+
+
+def _pnpm_workspace_globs(text: str) -> list[str]:
+    lines = [raw for raw in text.splitlines() if raw.strip() and not raw.strip().startswith("#")]
+    start = next(
+        (i + 1 for i, raw in enumerate(lines) if raw.strip().startswith("packages:")), None
+    )
+    if start is None:
+        return []
+    globs: list[str] = []
+    for raw in lines[start:]:
+        if not raw.startswith((" ", "\t", "-")):
+            break
+        stripped = raw.strip()
+        if stripped.startswith("-"):
+            item = stripped[1:].strip().strip("'\"").rstrip("/")
+            if item and not item.startswith("!"):
+                globs.append(item)
+    return globs
+
+
+def _pkg_workspace_globs(text: str) -> list[str]:
+    with suppress(ValueError, TypeError):
+        data = cast(object, json.loads(text))
+        if isinstance(data, dict):
+            ws = cast(dict[object, object], data).get("workspaces")
+            if isinstance(ws, dict):
+                ws = cast(dict[object, object], ws).get("packages")
+            return _clean_globs(ws)
+    return []
+
+
+def _uv_workspace_globs(text: str) -> list[str]:
+    with suppress(ValueError, TypeError):
+        data = tomllib.loads(text)
+        members = data.get("tool", {}).get("uv", {}).get("workspace", {}).get("members")
+        return _clean_globs(members)
+    return []
+
+
+def _base_workspace_globs(scope: Scope, then: Mapping[str, str]) -> list[str]:
+    globs: list[str] = []
+    if pkg_text := then.get("package.json"):
+        globs.extend(_pkg_workspace_globs(pkg_text))
+    if pnpm_text := scope.base_texts(["pnpm-workspace.yaml"]).get("pnpm-workspace.yaml"):
+        globs.extend(_pnpm_workspace_globs(pnpm_text))
+    if py_text := then.get("pyproject.toml"):
+        globs.extend(_uv_workspace_globs(py_text))
+    return globs
+
+
+def _workspace_names(
+    scope: Scope, then: Mapping[str, str], now: Mapping[str, str]
+) -> frozenset[str]:
+    globs = _base_workspace_globs(scope, then)
+    if not globs:
+        return frozenset()
+    is_member = gate_checks.matches_any(globs)
+    return frozenset(
+        pkg
+        for path, text in now.items()
+        if (parent := PurePosixPath(path).parent.as_posix()) != "."
+        and is_member(parent)
+        and (pkg := _package_name(path, text)) is not None
+    )
+
+
 def _sides(scope: Scope) -> _Sides:
     """Raises ValueError when a manifest of the checkout does not parse."""
     context = scope.context
@@ -138,16 +212,13 @@ def _sides(scope: Scope) -> _Sides:
     now = {path: text for path in files if (text := plain_text(context.root / path)) is not None}
     declared = {path: manifests.declared(path, text) for path, text in now.items()}
     where = {key: path for path in reversed(declared) for key in declared[path]}
-    workspace_names = frozenset(
-        pkg for path, text in now.items() if (pkg := _package_name(path, text)) is not None
-    )
     return _Sides(
         _merged(_lenient(manifests.declared)(path, text) for path, text in then.items()),
         _merged(declared.values()),
         _merged(_lenient(manifests.locked)(path, text) for path, text in then.items()),
         _merged(_lenient(manifests.locked)(path, text) for path, text in now.items()),
         where,
-        workspace_names,
+        _workspace_names(scope, then, now),
         _changed_npm_nodes(then, now),
     )
 
@@ -156,16 +227,44 @@ def _moved(then: _Specs, now: _Specs) -> set[_Key]:
     return {key for key, spec in now.items() if then.get(key) != spec}
 
 
-def _is_internal(name: str, spec: str, workspace_names: frozenset[str]) -> bool:
-    return name in workspace_names or spec.startswith(_LOCAL_SPECS)
+def _valid_local_dep(root: Path, manifest_path: str, name: str, spec: str) -> bool:
+    rel = spec.split(":", 1)[1]
+    if not rel:
+        return False
+    base_dir = (root / PurePosixPath(manifest_path).parent).resolve()
+    target = (base_dir / rel).resolve()
+    repo_root = root.resolve()
+    if not target.is_relative_to(repo_root) or not target.is_dir():
+        return False
+    for filename in ("package.json", "pyproject.toml"):
+        candidate = target / filename
+        if (
+            candidate.is_file()
+            and (text := plain_text(candidate)) is not None
+            and _package_name(filename, text) == name
+        ):
+            return True
+    return False
 
 
-def _new(sides: _Sides) -> list[Item]:
+def _is_internal(
+    root: Path, manifest_path: str, name: str, spec: str, workspace_names: frozenset[str]
+) -> bool:
+    if spec.startswith("workspace:"):
+        return name in workspace_names
+    if spec.startswith(("file:", "link:")):
+        return _valid_local_dep(root, manifest_path, name, spec)
+    return name in workspace_names
+
+
+def _new(root: Path, sides: _Sides) -> list[Item]:
     added = sorted(
         key
         for key in sides.declared_now
         if key not in sides.declared_then
-        and not _is_internal(key[1], sides.declared_now[key], sides.workspace_names)
+        and not _is_internal(
+            root, sides.where[key], key[1], sides.declared_now[key], sides.workspace_names
+        )
     )
     return [
         Item(f"new-dep:{name}", f"{name} is a new dependency in {sides.where[ecosystem, name]}")
@@ -259,4 +358,4 @@ def check(scope: Scope) -> Result:
         sides = _sides(scope)
     except ValueError as error:
         return Result(NAME, "fail", str(error))
-    return _settled(scope, _new(sides), _audit(scope.context, sides))
+    return _settled(scope, _new(scope.context.root, sides), _audit(scope.context, sides))

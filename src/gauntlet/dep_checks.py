@@ -61,15 +61,25 @@ def _notes(grown: int, base: BaseImports) -> str:
 
 def _test_imports(
     now: Sequence[import_graph.Edge],
+    new_edges: set[import_graph.Edge],
+    scope: Scope,
     changed: set[str],
     test_globs: Sequence[str],
     promoted: frozenset[str],
 ) -> list[tuple[str, str, str]]:
     is_test = matches_any(test_globs)
+    became_test = {
+        path
+        for path in changed
+        if is_test(path)
+        and path not in scope.base_files
+        and not (path in scope.old and is_test(scope.old[path]))
+    }
     return [
         (source, target, "a non-test file cannot import a test file")
         for source, target in now
-        if (source in changed or target in changed)
+        if ((source, target) in new_edges or target in became_test)
+        and (source in changed or target in changed)
         and not is_test(source)
         and (not is_test_support(source) or source in promoted)
         and is_test(target)
@@ -87,7 +97,7 @@ def _verdict(scope: Scope, edges: Sequence[Edge], base: BaseImports) -> Result:
     tangles, grown = import_graph.new_tangles(now, before, changed)
     new = [edge for edge in now if edge not in before]
     violations = import_graph.rule_violations(new, context.settings.layers, changed)
-    into_tests = _test_imports(now, changed, context.settings.test_globs, promoted)
+    into_tests = _test_imports(now, set(new), scope, changed, context.settings.test_globs, promoted)
     found = [
         f"{source}:{line[source, target]} imports {target}: {why}"
         for source, target, why in (*tangles, *violations, *into_tests)

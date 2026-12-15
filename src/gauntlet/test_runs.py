@@ -5,7 +5,7 @@ that passes alone is flaky and does not fail the check."""
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 from gauntlet import ast_engine, gate_checks, test_reports
@@ -95,12 +95,29 @@ def _direct_targets(context: Context, path: str) -> list[str]:
         return []
 
 
+def _ancestor_conftests(root: Path, path: str) -> list[str]:
+    if not path.endswith(".py"):
+        return []
+    found: list[str] = []
+    for parent in PurePosixPath(path).parents:
+        candidate = (
+            "conftest.py" if parent == PurePosixPath(".") else f"{parent.as_posix()}/conftest.py"
+        )
+        if (root / candidate).is_file():
+            found.append(candidate)
+    return found
+
+
 def _imports_changed(context: Context, start: str, changed: set[str]) -> bool:
-    """Whether `start` transitively imports any file in `changed`."""
+    """Whether `start` (or any ancestor `conftest.py` for a Python test) transitively imports
+    any file in `changed`."""
     if not ast_engine.supported(start) or not (context.root / start).is_file():
         return False
-    visited = {start}
-    queue = [start]
+    conftests = _ancestor_conftests(context.root, start)
+    if any(cf in changed for cf in conftests):
+        return True
+    queue = [start, *conftests]
+    visited = set(queue)
     while queue:
         targets = [t for path in queue for t in _direct_targets(context, path)]
         if any(target in changed for target in targets):

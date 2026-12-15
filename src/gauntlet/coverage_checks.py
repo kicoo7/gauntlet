@@ -76,30 +76,33 @@ def read_report(context: Context, run: Callable[[], Run | str]) -> Coverage | No
         return NoReport(f"{name} cannot be read as a coverage report: {error}")
 
 
-def _imported_test_files(
-    context: Context, is_test: Callable[[str], bool], promoted: frozenset[str]
-) -> set[str]:
-    """Test-glob files imported at runtime by any non-test product file."""
-    changed_tests = {name for name in context.files if is_test(name)}
-    if not changed_tests:
-        return set()
+def _product_imported(
+    context: Context, is_test: Callable[[str], bool]
+) -> tuple[set[str], set[str]]:
+    """(changed test-glob files, changed test-support files) reachable via runtime imports from
+    any non-test, non-support, non-story source file in the checkout (changed or unchanged)."""
+    changed_special = {name for name in context.files if is_test(name) or is_test_support(name)}
+    if not changed_special:
+        return set(), set()
+    all_sources = dep_checks.source_files(context)
+    promoted = set(product_support_files(context.root, context.settings, all_sources))
     importers = [
         name
-        for name in dep_checks.source_files(context)
+        for name in all_sources
         if not is_test(name)
         and (not is_test_support(name) or name in promoted)
         and ast_engine.supported(name)
     ]
-    found: set[str] = set()
+    imported_tests: set[str] = set()
     for path in importers:
         try:
             edges = ast_engine.resolve_imports(context.root, [path])
         except (ast_engine.SyntaxEngineError, UsageError):
             continue
         for edge in edges:
-            if not edge.type_only and edge.target in changed_tests:
-                found.add(edge.target)
-    return found
+            if not edge.type_only and is_test(edge.target) and edge.target in changed_special:
+                imported_tests.add(edge.target)
+    return imported_tests, promoted
 
 
 def changed_lines(context: Context) -> dict[str, list[tuple[int, int]]]:
@@ -107,8 +110,7 @@ def changed_lines(context: Context) -> dict[str, list[tuple[int, int]]]:
     that are product code (excluding test-support files not imported by product, and including
     test-glob files imported at runtime by product code)."""
     is_test = matches_any(context.settings.test_globs)
-    promoted = product_support_files(context.root, context.settings, context.changed)
-    imported_tests = _imported_test_files(context, is_test, promoted)
+    imported_tests, promoted = _product_imported(context, is_test)
     files = [
         name
         for name in context.files
@@ -176,7 +178,7 @@ def _overlaps(first_l: int, last_l: int, ranges: Sequence[tuple[int, int]]) -> b
 
 def _has_runtime_code(root: Path, file: str, ranges: Sequence[tuple[int, int]]) -> bool:
     """Whether `file`'s changed lines contain any executable/runtime syntax."""
-    if file.endswith((".d.ts", ".pyi")):
+    if file.endswith(".pyi"):
         return False
     if not ast_engine.supported(file) or not (root / file).is_file():
         return True

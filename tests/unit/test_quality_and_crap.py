@@ -992,3 +992,59 @@ def test_z8_mts_and_cts_are_default_source_extensions(js_repo: Repo, run_cli: Ru
     res = only(run_cli, js_repo, "coverage")
     assert res.code == 1
     assert "src/rate.mts" in res.out
+
+
+def test_aa2_changed_support_file_imported_by_unchanged_product_is_scored(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(
+        js_repo,
+        {
+            **coverage_settings(),
+            "fixtures/data.ts": "export const rows = () => [1];\n",
+            "src/k.ts": (
+                'import { rows } from "../fixtures/data";\nexport const k = () => rows();\n'
+            ),
+        },
+    )
+    story(js_repo, {"fixtures/data.ts": SIMPLE.replace("applyDiscount", "rows"), **spec({})})
+
+    cov = only(run_cli, js_repo, "coverage")
+    crp = crap(run_cli, js_repo)
+    assert cov.code == 1
+    assert "fixtures/data.ts" in cov.out
+    assert crp.code == 1
+    assert "fixtures/data.ts" in crp.out
+
+
+def test_aa3_preexisting_import_of_test_named_file_passes_deps_when_edited(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(
+        js_repo,
+        {
+            "src/config/env.test.ts": "export const env = 'prod';\n",
+            "src/config/index.ts": 'import { env } from "./env.test";\nexport const cfg = env;\n',
+        },
+    )
+    story(
+        js_repo,
+        {
+            "src/config/index.ts": (
+                'import { env } from "./env.test";\nexport const cfg = env + "!";\n'
+            )
+        },
+    )
+
+    assert only(run_cli, js_repo, "deps").code == 0
+
+
+def test_aa4_runtime_code_in_dts_file_fails_coverage_when_absent_from_report(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, coverage_settings())
+    story(js_repo, {"src/rate.d.ts": "export const rate = () => 0.9;\n", **spec({})})
+
+    res = only(run_cli, js_repo, "coverage")
+    assert res.code == 1
+    assert "src/rate.d.ts" in res.out

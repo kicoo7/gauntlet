@@ -341,6 +341,30 @@ def test_z3_untouched_test_importing_changed_product_file_is_not_excused_as_flak
     assert f"test file importing changed code failed: {MODAL}" in result.out
 
 
+def test_aa5_python_test_reaching_changed_code_through_conftest_is_not_excused_as_flaky(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    test_file = "tests/test_order.py"
+    passing = "tests/test_ok.py"
+    publish(
+        python_repo,
+        {
+            **commands(test=together(passing, test_file), scenarioTest=ALONE),
+            "src/shop/__init__.py": "",
+            "src/shop/cart.py": "def total(): return 0\n",
+            "tests/conftest.py": "from shop import cart\n_ = cart\n",
+            passing: "# pass S1 passes\n",
+            test_file: "# alone S2 fails together\n",
+        },
+    )
+    story(python_repo, {"src/shop/cart.py": "def total(): return 1\n"})
+
+    result = run_test(run_cli, python_repo)
+
+    assert result.code == 1
+    assert f"test file importing changed code failed: {test_file}" in result.out
+
+
 def test_the_test_command_is_skipped_without_a_file_for_the_list_it_names(
     js_repo: Repo, run_cli: RunCli
 ) -> None:

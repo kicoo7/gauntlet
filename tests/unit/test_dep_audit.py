@@ -438,6 +438,8 @@ def test_z9_workspace_internal_dependencies_need_no_new_dep_approval(
         {
             "package.json": json.dumps({"name": "root", "workspaces": ["packages/*"]}),
             "packages/ui/package.json": json.dumps({"name": "@acme/ui", "version": "0.1.0"}),
+            "packages/local/package.json": json.dumps({"name": "local-pkg", "version": "0.1.0"}),
+            "packages/linked/package.json": json.dumps({"name": "linked-pkg", "version": "0.1.0"}),
             "packages/web/package.json": json.dumps({"name": "@acme/web", "dependencies": {}}),
         },
     )
@@ -458,3 +460,37 @@ def test_z9_workspace_internal_dependencies_need_no_new_dep_approval(
     )
 
     assert only(run_cli, js_repo, "deps-audit").code == 0
+
+
+def test_aa1_fixture_manifest_and_external_file_link_specs_require_new_dep_approval(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(
+        js_repo,
+        {
+            "package.json": json.dumps({"name": "root", "workspaces": ["packages/*"]}),
+            "packages/web/package.json": json.dumps({"name": "@acme/web", "dependencies": {}}),
+        },
+    )
+    story(
+        js_repo,
+        {
+            "tests/fixtures/left-pad/package.json": json.dumps({"name": "left-pad"}),
+            "packages/web/package.json": json.dumps(
+                {
+                    "name": "@acme/web",
+                    "dependencies": {
+                        "left-pad": "^1.3.0",
+                        "evil-file": "file:../../../evil",
+                        "evil-link": "link:/tmp/evil",
+                        "fake-ws": "workspace:*",
+                    },
+                }
+            ),
+        },
+    )
+
+    res = only(run_cli, js_repo, "deps-audit")
+    assert res.code == 1
+    for pkg in ("left-pad", "evil-file", "evil-link", "fake-ws"):
+        assert f"[new-dep:{pkg}]" in res.out
