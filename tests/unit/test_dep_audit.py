@@ -231,7 +231,8 @@ def test_a_high_advisory_on_an_added_package_fails_whatever_the_exit_code(
 
     assert result.code == 1
     assert result.out == (
-        "FAIL deps-audit: advisory on lodash: high: Prototype Pollution in lodash\n"
+        "FAIL deps-audit: advisory on lodash: high: Prototype Pollution in lodash "
+        "[advisory:GHSA-p6mc-m468-83gw]\n"
         "Approvals used:\n  new-dep:lodash\n"
     )
 
@@ -244,7 +245,7 @@ def test_an_advisory_is_named_beside_an_unapproved_new_dependency(
 
     assert audit(run_cli, js_repo) == (
         "FAIL deps-audit: shop-forms is a new dependency in package.json [new-dep:shop-forms]; "
-        "advisory on shop-forms: critical: through lodash\n"
+        "advisory on shop-forms: critical: through lodash [advisory:shop-forms]\n"
     )
 
 
@@ -259,7 +260,7 @@ def test_an_advisory_on_a_package_whose_version_the_branch_changed_fails(
 
     assert audit(run_cli, js_repo) == (
         "FAIL deps-audit: advisory on node-fetch: critical: "
-        "https://github.com/advisories/GHSA-r683-j2x4-v87g\n"
+        "https://github.com/advisories/GHSA-r683-j2x4-v87g [advisory:1097682]\n"
     )
 
 
@@ -289,7 +290,8 @@ def test_a_package_whose_version_only_the_lock_file_changes_is_audited(
     story(js_repo, {"package-lock.json": lock("4.17.15")})
 
     assert audit(run_cli, js_repo) == (
-        "FAIL deps-audit: advisory on lodash: high: Prototype Pollution in lodash\n"
+        "FAIL deps-audit: advisory on lodash: high: Prototype Pollution in lodash "
+        "[advisory:GHSA-p6mc-m468-83gw]\n"
     )
 
 
@@ -303,8 +305,9 @@ def test_pip_audit_findings_fail_on_changed_packages_without_a_grade(
     story(python_repo, {"pyproject.toml": after})
 
     assert audit(run_cli, python_repo) == (
-        "FAIL deps-audit: advisory on flask: PYSEC-2019-179, fixed in 1.0; "
-        "advisory on flask: PYSEC-2018-66, fixed in 0.12.3\n"
+        "FAIL deps-audit: advisory on flask: PYSEC-2019-179, fixed in 1.0 "
+        "[advisory:PYSEC-2019-179]; "
+        "advisory on flask: PYSEC-2018-66, fixed in 0.12.3 [advisory:PYSEC-2018-66]\n"
     )
 
 
@@ -318,7 +321,8 @@ def test_a_python_lock_file_names_the_changed_packages_too(
     story(python_repo, {"uv.lock": lock("3.7.4")})
 
     assert audit(run_cli, python_repo) == (
-        "FAIL deps-audit: advisory on typing-extensions: GHSA-0000-example\n"
+        "FAIL deps-audit: advisory on typing-extensions: GHSA-0000-example "
+        "[advisory:GHSA-0000-example]\n"
     )
 
 
@@ -385,3 +389,72 @@ def test_the_audit_command_runs_in_the_root_with_its_placeholders_filled(
     where, out = lines(seen)
     assert where == str(js_repo.root)
     assert Path(out).name == "deps-audit.json"
+
+
+def test_z4_preexisting_advisory_on_untouched_version_passes_and_advisory_id_is_approvable(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    # Pre-existing npm advisory on node_modules/lodash; branch adds a safe second copy under
+    # node_modules/other/node_modules/lodash.
+    base_lock = json.dumps(
+        {
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"name": "shop"},
+                "node_modules/lodash": {"version": "4.17.15"},
+            },
+        }
+    )
+    head_lock = json.dumps(
+        {
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"name": "shop"},
+                "node_modules/lodash": {"version": "4.17.15"},
+                "node_modules/other/node_modules/lodash": {"version": "4.17.21"},
+            },
+        }
+    )
+    publish(js_repo, {**audit_with("npm"), "package-lock.json": base_lock})
+    story(js_repo, {"package-lock.json": head_lock})
+
+    assert only(run_cli, js_repo, "deps-audit").code == 0
+
+    # When an advisory DOES hit a changed package, advisory:<id> approves it.
+    js_repo.write("package.json", package(dependencies={"lodash": "4.17.15"}))
+    js_repo.write("package-lock.json", base_lock.replace("4.17.15", "4.17.14"))
+    js_repo.commit("Change lodash version")
+    approve(js_repo, items=["new-dep:lodash", "advisory:GHSA-p6mc-m468-83gw"])
+    approved = only(run_cli, js_repo, "deps-audit")
+    assert approved.code == 0
+    assert "advisory:GHSA-p6mc-m468-83gw" in approved.out
+
+
+def test_z9_workspace_internal_dependencies_need_no_new_dep_approval(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(
+        js_repo,
+        {
+            "package.json": json.dumps({"name": "root", "workspaces": ["packages/*"]}),
+            "packages/ui/package.json": json.dumps({"name": "@acme/ui", "version": "0.1.0"}),
+            "packages/web/package.json": json.dumps({"name": "@acme/web", "dependencies": {}}),
+        },
+    )
+    story(
+        js_repo,
+        {
+            "packages/web/package.json": json.dumps(
+                {
+                    "name": "@acme/web",
+                    "dependencies": {
+                        "@acme/ui": "workspace:*",
+                        "local-pkg": "file:../local",
+                        "linked-pkg": "link:../linked",
+                    },
+                }
+            )
+        },
+    )
+
+    assert only(run_cli, js_repo, "deps-audit").code == 0

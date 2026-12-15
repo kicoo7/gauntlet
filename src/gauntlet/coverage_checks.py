@@ -3,13 +3,22 @@
 function a changed line touches to a limit on complexity that its tests do not make up for."""
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from pathlib import Path
 from typing import NamedTuple
 
-from gauntlet import ast_engine, coverage_reports, git_ops
+from gauntlet import ast_engine, coverage_reports, dep_checks, git_ops
 from gauntlet.anticheat import Scope, many
 from gauntlet.ast_engine import Function
+from gauntlet.ast_engine.syntax import Parsed, first_line, last_line, parse
 from gauntlet.coverage_reports import Coverage
-from gauntlet.gate_checks import Context, Result, matches_any
+from gauntlet.errors import UsageError
+from gauntlet.gate_checks import (
+    Context,
+    Result,
+    is_test_support,
+    matches_any,
+    product_support_files,
+)
 from gauntlet.test_runs import Run
 
 COVERAGE = "coverage"
@@ -67,11 +76,45 @@ def read_report(context: Context, run: Callable[[], Run | str]) -> Coverage | No
         return NoReport(f"{name} cannot be read as a coverage report: {error}")
 
 
+def _imported_test_files(
+    context: Context, is_test: Callable[[str], bool], promoted: frozenset[str]
+) -> set[str]:
+    """Test-glob files imported at runtime by any non-test product file."""
+    changed_tests = {name for name in context.files if is_test(name)}
+    if not changed_tests:
+        return set()
+    importers = [
+        name
+        for name in dep_checks.source_files(context)
+        if not is_test(name)
+        and (not is_test_support(name) or name in promoted)
+        and ast_engine.supported(name)
+    ]
+    found: set[str] = set()
+    for path in importers:
+        try:
+            edges = ast_engine.resolve_imports(context.root, [path])
+        except (ast_engine.SyntaxEngineError, UsageError):
+            continue
+        for edge in edges:
+            if not edge.type_only and edge.target in changed_tests:
+                found.add(edge.target)
+    return found
+
+
 def changed_lines(context: Context) -> dict[str, list[tuple[int, int]]]:
     """{file: [(first, last), ...]} of the lines the branch added to the changed source files
-    that are no test files."""
+    that are product code (excluding test-support files not imported by product, and including
+    test-glob files imported at runtime by product code)."""
     is_test = matches_any(context.settings.test_globs)
-    files = [name for name in context.files if not is_test(name)]
+    promoted = product_support_files(context.root, context.settings, context.changed)
+    imported_tests = _imported_test_files(context, is_test, promoted)
+    files = [
+        name
+        for name in context.files
+        if (not is_test(name) or name in imported_tests)
+        and (not is_test_support(name) or name in promoted)
+    ]
     if not files:
         return {}
     ranges = git_ops.changed_lines(context.root, context.base)
@@ -82,14 +125,83 @@ def _in_ranges(line: int, ranges: Iterable[tuple[int, int]]) -> bool:
     return any(first <= line <= last for first, last in ranges)
 
 
-def score_changed(coverage: Coverage, ranges_by_file: Ranges) -> list[Row]:
+_TS_NON_RUNTIME = frozenset(
+    {
+        "comment",
+        "type_alias_declaration",
+        "interface_declaration",
+        "ambient_declaration",
+        "empty_statement",
+    }
+)
+_PY_NON_RUNTIME = frozenset({"comment", "type_alias_statement"})
+
+
+def _is_ts_type_only_stmt(parsed: Parsed, node: object) -> bool:
+    from tree_sitter import Node
+
+    assert isinstance(node, Node)
+    if node.type in _TS_NON_RUNTIME:
+        return True
+    if node.type == "import_statement":
+        return any(child.type == "type" for child in node.children)
+    if node.type == "export_statement":
+        if any(child.type == "type" for child in node.children):
+            return True
+        decl = node.child_by_field_name("declaration")
+        return decl is not None and decl.type in _TS_NON_RUNTIME
+    return False
+
+
+def _is_py_non_runtime_stmt(parsed: Parsed, node: object) -> bool:
+    from tree_sitter import Node
+
+    assert isinstance(node, Node)
+    if node.type in _PY_NON_RUNTIME:
+        return True
+    if node.type == "expression_statement" and len(node.named_children) == 1:
+        return node.named_children[0].type == "string"
+    if node.type == "if_statement":
+        cond = node.child_by_field_name("condition")
+        return cond is not None and parsed.text(cond).strip() in (
+            "TYPE_CHECKING",
+            "typing.TYPE_CHECKING",
+        )
+    return False
+
+
+def _overlaps(first_l: int, last_l: int, ranges: Sequence[tuple[int, int]]) -> bool:
+    return any(first <= last_l and last >= first_l for first, last in ranges)
+
+
+def _has_runtime_code(root: Path, file: str, ranges: Sequence[tuple[int, int]]) -> bool:
+    """Whether `file`'s changed lines contain any executable/runtime syntax."""
+    if file.endswith((".d.ts", ".pyi")):
+        return False
+    if not ast_engine.supported(file) or not (root / file).is_file():
+        return True
+    try:
+        parsed = parse(file, (root / file).read_text(encoding="utf-8", errors="replace"))
+    except ast_engine.SyntaxEngineError:
+        return True
+    non_runtime = _is_py_non_runtime_stmt if parsed.python else _is_ts_type_only_stmt
+    return any(
+        _overlaps(first_line(stmt), last_line(stmt), ranges) and not non_runtime(parsed, stmt)
+        for stmt in parsed.root.named_children
+    )
+
+
+def score_changed(
+    coverage: Coverage, ranges_by_file: Ranges, root: Path | None = None
+) -> list[Row]:
     """One row per changed file, sorted: the changed lines the report knows as executable and
     the ones among them that did not run."""
     rows: list[Row] = []
     for file, ranges in sorted(ranges_by_file.items()):
         lines = coverage.files.get(file)
         if lines is None:
-            rows.append(Row(file, 0, (), missing=True))
+            missing = root is None or _has_runtime_code(root, file, ranges)
+            rows.append(Row(file, 0, (), missing=missing))
             continue
         executable = [line for line in lines if _in_ranges(line, ranges)]
         uncovered = tuple(sorted(line for line in executable if lines[line] == 0))
@@ -151,7 +263,7 @@ def coverage(context: Context, ranges: Ranges, report: Callable[[], Coverage | N
     found = report()
     if isinstance(found, NoReport):
         return Result(COVERAGE, "fail", found.reason)
-    return _coverage_verdict(found, score_changed(found, ranges))
+    return _coverage_verdict(found, score_changed(found, ranges, context.root))
 
 
 def crap(complexity: int, coverage: float) -> float:
@@ -184,12 +296,17 @@ def _share(lines: Mapping[int, int], function: Function) -> float:
     inside = [
         hits for line, hits in lines.items() if function.start_line <= line <= function.end_line
     ]
-    return sum(1 for hits in inside if hits > 0) / len(inside) if inside else 0.0
+    if inside:
+        return sum(1 for hits in inside if hits > 0) / len(inside)
+    if function.statement_line and function.statement_line in lines:
+        return 1.0 if lines[function.statement_line] > 0 else 0.0
+    return 0.0
 
 
 def crap_scores(coverage: Coverage, functions: Mapping[str, Sequence[Function]]) -> list[Score]:
     """The CRAP score of each function, highest first. The coverage of a function is the share
-    of the executable lines inside it that ran, and 0 when the report knows none there."""
+    of the executable lines inside it that ran, falling back to the enclosing statement's line
+    for continuation-line lambdas, and 0 when the report knows none there."""
     scores: list[Score] = []
     for file, found in functions.items():
         lines = coverage.files.get(file, {})
@@ -202,30 +319,58 @@ def crap_scores(coverage: Coverage, functions: Mapping[str, Sequence[Function]])
     return sorted(scores, key=lambda score: (-score.crap, score.file, score.line))
 
 
-def _base_complexity(scope: Scope, files: Iterable[str]) -> dict[str, dict[str, int]]:
-    """{file: {function name: its complexity on the base commit}}, with the lowest one for a
-    name that several functions share. A file is read under the name it had on the base commit,
-    and one that is new or does not parse there has no entry."""
+def _line_in_hunk(line: int, old_start: int, old_count: int, new_start: int) -> int | None:
+    rel = line - new_start
+    return old_start + rel if rel < old_count else None
+
+
+def _map_to_base_line(line: int, hunks: Sequence[tuple[int, int, int, int]]) -> int | None:
+    """Map a HEAD 1-based line number back to its base commit line number through `-U0` hunks.
+    Returns None for a purely inserted line."""
+    offset = 0
+    for old_start, old_count, new_start, new_count in hunks:
+        if new_count == 0:
+            offset -= old_count if line > new_start else 0
+            continue
+        if line < new_start:
+            break
+        if line < new_start + new_count:
+            return _line_in_hunk(line, old_start, old_count, new_start)
+        offset += new_count - old_count
+    return line - offset
+
+
+def _base_complexity(scope: Scope, files: Iterable[str]) -> dict[str, dict[tuple[str, int], int]]:
+    """{file: {(function name, base start_line): its complexity on the base commit}}. A file is
+    read under the name it had on the base commit, and one that is new or does not parse there
+    has no entry."""
     texts = scope.base_texts(scope.old.get(file, file) for file in files)
-    found: dict[str, dict[str, int]] = {}
+    found: dict[str, dict[tuple[str, int], int]] = {}
     for file in files:
         old = scope.old.get(file, file)
         try:
             functions = ast_engine.functions(old, texts[old]) if old in texts else []
         except ast_engine.SyntaxEngineError:
             continue
-        names = found.setdefault(file, {})
+        entries = found.setdefault(file, {})
         for function in functions:
-            names[function.name] = min(
-                function.complexity, names.get(function.name, function.complexity)
-            )
+            key = (function.name, function.start_line)
+            entries[key] = min(function.complexity, entries.get(key, function.complexity))
     return found
 
 
-def _not_grown(score: Score, was: Mapping[str, int], limit: int) -> bool:
-    """Whether the function was above the limit by its complexity alone on the base commit and
-    is no more complex now."""
-    before = was.get(score.name, 0)
+def _not_grown(
+    score: Score,
+    was: Mapping[tuple[str, int], int],
+    hunks: Sequence[tuple[int, int, int, int]],
+    limit: int,
+) -> bool:
+    """Whether the function's start line maps back to a base function that was already above
+    the limit by its complexity alone and is no more complex now."""
+    old_line = _map_to_base_line(score.line, hunks)
+    if old_line is None:
+        return False
+    before = was.get((score.name, old_line), 0)
     return before > limit and score.complexity <= before
 
 
@@ -252,8 +397,16 @@ def _judged(scope: Scope, scores: Sequence[Score]) -> tuple[list[Score], list[Sc
     they were above it on the base commit and have not grown)."""
     limit = scope.context.settings.crap_max
     over = [score for score in scores if score.crap > limit]
-    was = _base_complexity(scope, sorted({score.file for score in over}))
-    kept = [score for score in over if _not_grown(score, was.get(score.file, {}), limit)]
+    over_files = sorted({score.file for score in over})
+    was = _base_complexity(scope, over_files)
+    hunks = (
+        git_ops.diff_hunks(scope.context.root, scope.context.base, over_files) if over_files else {}
+    )
+    kept = [
+        score
+        for score in over
+        if _not_grown(score, was.get(score.file, {}), hunks.get(score.file, ()), limit)
+    ]
     return [score for score in over if score not in kept], kept
 
 

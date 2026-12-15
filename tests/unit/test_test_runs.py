@@ -321,6 +321,26 @@ def test_a_run_that_exits_with_0_passes_and_shows_its_command_line(
     assert recorded(runs) == [[SPEC]]
 
 
+def test_z3_untouched_test_importing_changed_product_file_is_not_excused_as_flaky(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    importing_flaky = 'import { total } from "../cart";\n' + FLAKY + "void total;\n"
+    publish(
+        js_repo,
+        {
+            **commands(test=together(SPEC, MODAL), scenarioTest=ALONE),
+            SPEC: PASSING,
+            MODAL: importing_flaky,
+        },
+    )
+    story(js_repo, {"src/cart.ts": CART})
+
+    result = run_test(run_cli, js_repo)
+
+    assert result.code == 1
+    assert f"test file importing changed code failed: {MODAL}" in result.out
+
+
 def test_the_test_command_is_skipped_without_a_file_for_the_list_it_names(
     js_repo: Repo, run_cli: RunCli
 ) -> None:

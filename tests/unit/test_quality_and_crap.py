@@ -682,23 +682,29 @@ def test_the_base_complexity_of_a_renamed_file_is_read_under_its_old_name(
     assert "already over the limit and not grown: src/codes.ts: applyDiscount" in result.out
 
 
-def test_of_several_functions_with_one_name_the_simplest_of_the_base_commit_counts(
+def test_z6_new_callback_with_same_name_as_base_callback_is_not_exempt_from_crap(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
-    small = "export const pick = (code: string) => (code ? 1 : 0);\n"
-    twice = SIMPLE.replace("applyDiscount", "pick")
-    publish(
-        js_repo, {**coverage_settings(), DISCOUNT: small.replace("export const", "const") + twice}
+    base_cb = (
+        "export const first = (xs: number[]) =>\n"
+        "  xs.map((x) => {\n"
+        "    if (x === 1) return 1;\n"
+        "    if (x === 2) return 2;\n"
+        "    if (x === 3) return 3;\n"
+        "    if (x === 4) return 4;\n"
+        "    if (x === 5) return 5;\n"
+        "    if (x === 6) return 6;\n"
+        "    if (x === 7) return 7;\n"
+        "    return 0;\n"
+        "  });\n"
     )
-    story(
-        js_repo,
-        {
-            DISCOUNT: small.replace("export const", "const") + twice.replace("- 5", "- 10"),
-            **spec({}),
-        },
-    )
+    second_cb = base_cb.replace("first", "second")
+    publish(js_repo, {**coverage_settings(), DISCOUNT: base_cb})
+    story(js_repo, {DISCOUNT: base_cb + "\n" + second_cb, **spec({})})
 
-    assert crap(run_cli, js_repo).out.startswith("FAIL crap: 1 changed function above CRAP 6: ")
+    res = crap(run_cli, js_repo)
+    assert res.code == 1
+    assert "map" in res.out
 
 
 def test_only_the_functions_a_changed_line_touches_are_scored(
@@ -880,3 +886,109 @@ def test_a_file_that_did_not_parse_on_the_base_commit_excuses_no_function(
     assert crap(run_cli, js_repo).out.startswith(
         "FAIL crap: 1 changed function above CRAP 6: src/discount.ts: applyDiscount (line 1)"
     )
+
+
+def test_z1_renaming_product_file_to_test_glob_still_fails_deps_coverage_and_crap(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(
+        js_repo,
+        {
+            **coverage_settings(),
+            "src/pricing.ts": "export const price = (x: number) => x;\n",
+            "src/cart.ts": (
+                'import { price } from "./pricing";\nexport const total = () => price(1);\n'
+            ),
+        },
+    )
+    js_repo.story_branch()
+    js_repo.git("mv", "src/pricing.ts", "src/pricing.test.impl.ts")
+    js_repo.write("src/pricing.test.impl.ts", SIMPLE.replace("applyDiscount", "price"))
+    js_repo.write(
+        "src/cart.ts",
+        'import { price } from "./pricing.test.impl";\nexport const total = () => price(1);\n',
+    )
+    js_repo.write(SPEC, "{}")
+    js_repo.commit("Rename pricing into test glob with uncovered complex code")
+
+    deps = only(run_cli, js_repo, "deps")
+    cov = only(run_cli, js_repo, "coverage")
+    crp = crap(run_cli, js_repo)
+
+    assert deps.code == 1
+    assert "a non-test file cannot import a test file" in deps.out
+    assert cov.code == 1
+    assert "src/pricing.test.impl.ts" in cov.out
+    assert crp.code == 1
+    assert "src/pricing.test.impl.ts" in crp.out
+
+
+def test_z2_types_only_file_and_dts_absent_from_coverage_report_pass(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, coverage_settings())
+    story(
+        js_repo,
+        {
+            "src/types.ts": "export interface CartItem { sku: string; price: number }\n",
+            "src/global.d.ts": "declare const VERSION: string;\n",
+            **spec({}),
+        },
+    )
+
+    assert coverage(run_cli, js_repo) == "PASS coverage: 0 executable changed lines, all covered\n"
+
+
+def test_z5_test_support_files_are_excluded_from_coverage_crap_and_deps_test_imports(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(python_repo, coverage_settings())
+    helper = (
+        "def complex_helper(a, b, c, d, e, f, g):\n"
+        "    if a:\n        return 1\n"
+        "    if b:\n        return 2\n"
+        "    if c:\n        return 3\n"
+        "    if d:\n        return 4\n"
+        "    if e:\n        return 5\n"
+        "    if f:\n        return 6\n"
+        "    return 7 if g else 0\n"
+    )
+    story(
+        python_repo,
+        {
+            "tests/test_utils.py": "VALUE = 1\n",
+            "tests/conftest.py": "from tests.test_utils import VALUE\n" + helper,
+            **spec({}),
+        },
+    )
+
+    assert only(run_cli, python_repo, "deps").code == 0
+    assert only(run_cli, python_repo, "coverage").code == 0
+    assert crap(run_cli, python_repo).code == 0
+
+
+def test_z7_continuation_line_lambda_uses_enclosing_statement_coverage(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(python_repo, coverage_settings())
+    src = (
+        "def pick(items):\n"
+        "    return sorted(\n"
+        "        items,\n"
+        "        key=lambda x: 1 if x > 0 else 0,\n"
+        "    )\n"
+    )
+    # coverage.py records the multi-line return statement on line 2, not line 4.
+    story(python_repo, {"src/shop/pick.py": src, **spec({"src/shop/pick.py": {1: 1, 2: 1}})})
+
+    res = crap(run_cli, python_repo)
+    assert res.code == 0
+
+
+def test_z8_mts_and_cts_are_default_source_extensions(js_repo: Repo, run_cli: RunCli) -> None:
+    publish(js_repo, coverage_settings())
+    story(js_repo, {"src/rate.mts": "export const rate = () => 0.9;\n", **spec({})})
+
+    res = only(run_cli, js_repo, "coverage")
+    assert res.code == 1
+    assert "src/rate.mts" in res.out

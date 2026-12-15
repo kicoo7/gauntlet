@@ -8,7 +8,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
-from gauntlet import gate_checks, test_reports
+from gauntlet import ast_engine, gate_checks, test_reports
+from gauntlet.errors import UsageError
 from gauntlet.gate_checks import Context, Ran, Result
 
 NAME = "test"
@@ -87,9 +88,34 @@ def _failed(found: Run, why: str = "", flaky: tuple[str, ...] = ()) -> Result:
     return Result(NAME, "fail", detail, gate_checks.tail(found.ran.output), facts=facts)
 
 
-def _why(own: Sequence[str], again: Sequence[str], flaky: Sequence[str]) -> str:
+def _direct_targets(context: Context, path: str) -> list[str]:
+    try:
+        return [edge.target for edge in ast_engine.resolve_imports(context.root, [path])]
+    except (ast_engine.SyntaxEngineError, UsageError):
+        return []
+
+
+def _imports_changed(context: Context, start: str, changed: set[str]) -> bool:
+    """Whether `start` transitively imports any file in `changed`."""
+    if not ast_engine.supported(start) or not (context.root / start).is_file():
+        return False
+    visited = {start}
+    queue = [start]
+    while queue:
+        targets = [t for path in queue for t in _direct_targets(context, path)]
+        if any(target in changed for target in targets):
+            return True
+        queue = [t for t in targets if t not in visited and ast_engine.supported(t)]
+        visited.update(queue)
+    return False
+
+
+def _why(
+    own: Sequence[str], related: Sequence[str], again: Sequence[str], flaky: Sequence[str]
+) -> str:
     labelled = (
         ("changed test file failed", own),
+        ("test file importing changed code failed", related),
         ("failed again when run alone", again),
         ("flaky when run together", flaky),
     )
@@ -99,15 +125,18 @@ def _why(own: Sequence[str], again: Sequence[str], flaky: Sequence[str]) -> str:
 def _run_again(context: Context, found: Run, line: str, failed: list[str]) -> Result:
     changed = set(context.changed)
     own = [file for file in failed if file in changed]
-    unrelated = [file for file in failed if file not in changed]
+    related = [
+        file for file in failed if file not in changed and _imports_changed(context, file, changed)
+    ]
+    unrelated = [file for file in failed if file not in changed and file not in related]
     again = [
         file
         for number, file in enumerate(unrelated, start=1)
         if not _passes_alone(context, line, file, number)
     ]
     flaky = tuple(file for file in unrelated if file not in again)
-    why = _why(own, again, flaky)
-    if own or again:
+    why = _why(own, related, again, flaky)
+    if own or related or again:
         return _failed(found, why, flaky)
     return Result(NAME, "pass", f"passed{why}", facts={"flaky": list(flaky)})
 

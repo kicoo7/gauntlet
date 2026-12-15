@@ -346,7 +346,7 @@ The commands come from `.gauntlet.json`. Each one is a shell command line that r
 }
 ```
 
-With Vitest, `coverage` is `npx vitest run --coverage --coverage.reporter=json --reporter=json --outputFile={out}` and `scenarioTest` is `npx vitest run --reporter=json --outputFile={out} {tests}`. With pnpm, `audit` is `pnpm audit --json`.
+With Vitest, `coverage` is `npx vitest run --coverage --coverage.reporter=json --coverage.include='src/**' --reporter=json --outputFile={out}` and `scenarioTest` is `npx vitest run --reporter=json --outputFile={out} {tests}`. With pnpm, `audit` is `pnpm audit --json`.
 
 For a project tested with pytest:
 

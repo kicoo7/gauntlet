@@ -9,7 +9,13 @@ from gauntlet.anticheat import Scope, many
 from gauntlet.ast_engine import Edge
 from gauntlet.baseline import BaseImports
 from gauntlet.errors import UsageError
-from gauntlet.gate_checks import Context, Result, matches_any
+from gauntlet.gate_checks import (
+    Context,
+    Result,
+    is_test_support,
+    matches_any,
+    product_support_files,
+)
 
 NAME = "deps"
 NOT_LOADED = BaseImports(unmeasured="the baseline was not loaded")
@@ -54,19 +60,26 @@ def _notes(grown: int, base: BaseImports) -> str:
 
 
 def _test_imports(
-    new: Sequence[import_graph.Edge], changed: set[str], test_globs: Sequence[str]
+    now: Sequence[import_graph.Edge],
+    changed: set[str],
+    test_globs: Sequence[str],
+    promoted: frozenset[str],
 ) -> list[tuple[str, str, str]]:
     is_test = matches_any(test_globs)
     return [
         (source, target, "a non-test file cannot import a test file")
-        for source, target in new
-        if source in changed and not is_test(source) and is_test(target)
+        for source, target in now
+        if (source in changed or target in changed)
+        and not is_test(source)
+        and (not is_test_support(source) or source in promoted)
+        and is_test(target)
     ]
 
 
 def _verdict(scope: Scope, edges: Sequence[Edge], base: BaseImports) -> Result:
     context = scope.context
     changed = set(context.changed)
+    promoted = product_support_files(context.root, context.settings, context.changed)
     runtime = [edge for edge in edges if not edge.type_only]
     line = {(edge.source, edge.target): edge.line for edge in reversed(runtime)}
     now = sorted(line)
@@ -74,7 +87,7 @@ def _verdict(scope: Scope, edges: Sequence[Edge], base: BaseImports) -> Result:
     tangles, grown = import_graph.new_tangles(now, before, changed)
     new = [edge for edge in now if edge not in before]
     violations = import_graph.rule_violations(new, context.settings.layers, changed)
-    into_tests = _test_imports(new, changed, context.settings.test_globs)
+    into_tests = _test_imports(now, changed, context.settings.test_globs, promoted)
     found = [
         f"{source}:{line[source, target]} imports {target}: {why}"
         for source, target, why in (*tangles, *violations, *into_tests)

@@ -18,7 +18,7 @@ def test_a_missing_file_gives_every_default(repo: Repo) -> None:
         commands=config.Commands(
             lint=None, types=None, test=None, scenario_test=None, coverage=None, audit=None
         ),
-        source_exts=(".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"),
+        source_exts=(".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py"),
         test_globs=("**/*.spec.*", "**/*.test.*", "**/test_*.py", "**/*_test.py"),
         linters={},
         protected_local_globs=(".env*",),

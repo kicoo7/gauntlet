@@ -46,7 +46,17 @@ class Config:
     dep_dirs: tuple[str, ...] = ("node_modules", ".venv")
     link_paths: tuple[str, ...] = ()
     commands: Commands = Commands()
-    source_exts: tuple[str, ...] = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py")
+    source_exts: tuple[str, ...] = (
+        ".ts",
+        ".tsx",
+        ".mts",
+        ".cts",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".cjs",
+        ".py",
+    )
     test_globs: tuple[str, ...] = ("**/*.spec.*", "**/*.test.*", "**/test_*.py", "**/*_test.py")
     linters: Mapping[str, str | None] = field(default_factory=dict[str, str | None])
     protected_local_globs: tuple[str, ...] = (".env*",)
