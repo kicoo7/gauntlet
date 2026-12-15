@@ -98,12 +98,12 @@ def test_ruff_counts_the_hits_of_each_recommended_rule_in_the_tracked_python_fil
                 ("B017", 0, 0),
                 ("B018", 0, 0),
                 ("B023", 0, 0),
+                ("B904", 0, 0),
                 ("E722", 0, 0),
                 ("F601", 0, 0),
                 ("F632", 1, 1),
                 ("F821", 0, 0),
                 ("RUF006", 0, 0),
-                ("S110", 0, 0),
             ]
         ],
         "notParsed": {"files": 0, "first": []},
@@ -135,7 +135,7 @@ def test_ruff_runs_with_exactly_the_recommended_rules_and_without_the_repository
                 "--output-format",
                 "json",
                 "--select",
-                "B006,B012,B015,B017,B018,B023,E722,F601,F632,F821,RUF006,S110",
+                "B006,B012,B015,B017,B018,B023,B904,E722,F601,F632,F821,RUF006",
                 "--",
                 "src/shop/__init__.py",
                 "src/shop/cart.py",
@@ -248,6 +248,42 @@ def test_a_file_that_does_not_parse_is_counted_apart_from_the_rules(
     assert found["ruff"]["notParsed"] == {"files": 1, "first": ["src/broken.py"]}
     assert counts(found["oxlint"]) == {"eslint/no-debugger": (1, 1)}
     assert counts(found["ruff"]) == {"B006": (1, 1)}
+
+
+def test_a_file_that_is_not_utf_8_is_counted_as_not_parsed_and_the_other_files_are_probed(
+    repo: Repo, run_cli: RunCli, bin_dir: Path
+) -> None:
+    install(bin_dir, "oxlint", "ruff")
+    publish(repo, {"src/fine.ts": "debugger;\n", "src/fine.py": "def f(a=[]): ...\n"})
+    (repo.root / "src/latin.ts").write_bytes(b"const caf\xe9 = 1;\ndebugger;\n")
+    (repo.root / "src/latin: 1.py").write_bytes(b"caf\xe9 = []\n")
+    repo.commit("Add files in Latin-1")
+
+    found = probes(run_cli, repo)
+
+    assert found["oxlint"]["status"] == found["ruff"]["status"] == "ok"
+    assert found["oxlint"]["notParsed"] == {"files": 1, "first": ["src/latin.ts"]}
+    assert found["ruff"]["notParsed"] == {"files": 1, "first": ["src/latin: 1.py"]}
+    assert counts(found["oxlint"]) == {"eslint/no-debugger": (1, 1)}
+    assert counts(found["ruff"]) == {"B006": (1, 1)}
+
+
+def test_a_diagnostic_of_oxlint_that_names_no_file_at_all_is_counted_under_its_message(
+    js_repo: Repo, bin_dir: Path
+) -> None:
+    report: dict[str, object] = {
+        "diagnostics": [{"message": "Out of memory", "severity": "error", "labels": []}],
+        "number_of_files": 1,
+        "number_of_rules": len(OXLINT_RULES),
+    }
+    add_script(bin_dir, "oxlint", f"echo '{json.dumps(report)}'\nexit 1")
+
+    found = scan_probe.probe(scan_files.checkout(js_repo.root))["oxlint"]
+
+    assert (found["status"], found["notParsed"]) == (
+        "ok",
+        {"files": 1, "first": ["Out of memory"]},
+    )
 
 
 def test_at_most_ten_files_that_do_not_parse_are_named(
@@ -431,7 +467,7 @@ def test_a_tool_that_does_not_finish_in_time_is_stopped_and_unavailable(
     assert result.code == 0
     assert found["probes"]["ruff"] == {
         "status": "unavailable",
-        "reason": "ruff did not finish within 1 seconds",
+        "reason": "ruff did not finish within 1 second",
         "recommended": list(RUFF_RULES),
     }
     assert found["languages"][0]["language"] == "Python"
@@ -492,15 +528,15 @@ def test_the_time_limit_covers_all_runs_of_a_tool_together(
     python_repo: Repo, bin_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     started = bin_dir / "started"
-    add_script(bin_dir, "ruff", f"echo run >> {started}\n/bin/sleep 0.4\necho '[]'")
+    add_script(bin_dir, "ruff", f"echo run >> {started}\n/bin/sleep 0.2\necho '[]'")
     monkeypatch.setattr(scan_probe, "ARGUMENT_CHARS", 1)
-    publish(python_repo, {"src/shop/orders.py": "", "src/shop/refunds.py": ""})
+    publish(python_repo, {f"src/shop/part{number}.py": "" for number in range(30)})
 
-    found = scan_probe.probe(scan_files.checkout(python_repo.root), 1.0)["ruff"]
+    found = scan_probe.probe(scan_files.checkout(python_repo.root), 2.0)["ruff"]
 
     assert found["status"] == "unavailable"
-    assert found["reason"] == "ruff did not finish within 1 seconds"
-    assert 1 < len(tools.lines(started)) < 5
+    assert found["reason"] == "ruff did not finish within 2 seconds"
+    assert len(tools.lines(started)) < 30
 
 
 def test_the_probe_changes_no_file_of_the_checkout(

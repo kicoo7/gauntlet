@@ -4,6 +4,7 @@ configuration, changes no file and has a time limit. A tool that is not installe
 runs out of time is reported as unavailable with the reason, never as a tool without hits."""
 
 import contextlib
+import json
 import os
 import re
 import shutil
@@ -15,11 +16,12 @@ from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import cast
 
 from gauntlet import linters, secret_scan
 from gauntlet.gate_checks import child_env
 from gauntlet.linters import Hit
-from gauntlet.scan_files import Checkout, table
+from gauntlet.scan_files import Checkout, items, table
 
 OXLINT_RULES = (
     "eslint/no-async-promise-executor",
@@ -42,12 +44,12 @@ RUFF_RULES = (
     "B017",
     "B018",
     "B023",
+    "B904",
     "E722",
     "F601",
     "F632",
     "F821",
     "RUF006",
-    "S110",
 )
 TIMEOUT = 60.0
 ARGUMENT_CHARS = 100_000
@@ -56,6 +58,8 @@ SHOWN_LINES = 6
 
 _NOT_PARSED = frozenset({"parse-error", "invalid-syntax"})
 _OXLINT_CODE = re.compile(r"([\w-]+)\((.+)\)")
+_OXLINT_UNOPENED = re.compile(r"Failed to open file (.+) with error ")
+_RUFF_SKIPPED = re.compile(r"^warning: Failed to lint (.+): [^:\n]+$", re.MULTILINE)
 
 
 class _Unavailable(Exception):
@@ -68,7 +72,8 @@ class _Unavailable(Exception):
 @dataclass(frozen=True)
 class _Tool:
     """A lint tool to probe. `command` gives the arguments that select the rules and shut the
-    repository's configuration out, for a scratch folder the tool may read a file from."""
+    repository's configuration out, for a scratch folder the tool may read a file from. `read`
+    gives the hits in what a run printed to stdout and to stderr in the folder it ran in."""
 
     name: str
     rules: tuple[str, ...]
@@ -76,6 +81,7 @@ class _Tool:
     install: str
     find: Callable[[Path], str | None]
     command: Callable[[Path], list[str]]
+    read: Callable[[str, str, Path], list[Hit]]
 
 
 def _find_ruff(root: Path) -> str | None:
@@ -108,6 +114,28 @@ def _oxlint_command(scratch: Path) -> list[str]:
     return ["-c", str(config), *options, "-f", "json"]
 
 
+def _read_ruff(stdout: str, stderr: str, root: Path) -> list[Hit]:
+    """What ruff found. A file it could not read, such as one that is not UTF-8, is named in a
+    warning only: it counts as a file that was not parsed."""
+    skipped = _RUFF_SKIPPED.findall(stderr)
+    unread = [Hit(os.path.normpath(name), "invalid-syntax", 0, "") for name in skipped]
+    return [*linters.parse("ruff", stdout, root), *unread]
+
+
+def _read_oxlint(stdout: str, _stderr: str, root: Path) -> list[Hit]:
+    """What oxlint found. A diagnostic without a file name is about a file oxlint could not
+    open, such as one that is not UTF-8, which only its message names: it counts as a file that
+    was not parsed."""
+    data = linters.json_in(stdout)
+    for found in items(table(data).get("diagnostics")):
+        entry = cast(dict[str, object], found) if isinstance(found, dict) else {"filename": ""}
+        if "filename" not in entry:
+            message = str(entry.get("message"))
+            named = _OXLINT_UNOPENED.search(message)
+            entry["filename"] = named[1] if named else message
+    return linters.parse("oxlint", json.dumps(data), root)
+
+
 _INSTALL = {tool.name: tool.install for tool in linters.TOOLS}
 TOOLS = (
     _Tool(
@@ -117,8 +145,9 @@ TOOLS = (
         _INSTALL["oxlint"],
         _find_oxlint,
         _oxlint_command,
+        _read_oxlint,
     ),
-    _Tool("ruff", RUFF_RULES, (".py",), _INSTALL["ruff"], _find_ruff, _ruff_command),
+    _Tool("ruff", RUFF_RULES, (".py",), _INSTALL["ruff"], _find_ruff, _ruff_command, _read_ruff),
 )
 
 
@@ -189,7 +218,7 @@ def _measure(
 ) -> list[Hit]:
     code, stdout, stderr = _run([*line, "--", *files], root, left)
     try:
-        hits = linters.parse(tool.name, stdout, root)
+        hits = tool.read(stdout, stderr, root)
         refused = _refused(tool, code, stdout)
     except ValueError:
         refused = f"{tool.name} printed no JSON diagnostics (exit code {code})"
@@ -210,9 +239,8 @@ def _all_hits(
             try:
                 hits += _measure(tool, line, batch, root, deadline - time.monotonic())
             except subprocess.TimeoutExpired:
-                raise _Unavailable(
-                    f"{tool.name} did not finish within {seconds:g} seconds"
-                ) from None
+                limit = f"{seconds:g} second" if seconds == 1 else f"{seconds:g} seconds"
+                raise _Unavailable(f"{tool.name} did not finish within {limit}") from None
             except OSError as error:
                 raise _Unavailable(f"{program} could not start: {error}") from error
     return hits

@@ -1230,7 +1230,7 @@ Each tool runs once over the tracked files of its languages with exactly those r
 
 | `status` | Meaning |
 |---|---|
-| `ok` | The tool ran. `rules` has one entry for each recommended rule, also the ones without a hit: `hits`, and the number of `files` that have one. `files` is how many files the tool was given, and `notParsed` counts the files it could not parse and names the first ten |
+| `ok` | The tool ran. `rules` has one entry for each recommended rule, also the ones without a hit: `hits`, and the number of `files` that have one. `files` is how many files the tool was given, and `notParsed` counts the files it could not parse or could not read, such as a file that is not UTF-8, and names the first ten |
 | `skipped` | The repository tracks no file for the tool, and `reason` says so |
 | `unavailable` | There are no counts, and `reason` says why: the tool is not installed, it printed no diagnostics, it does not know one of the rules, or it did not finish within the time limit. `output` holds the start and the end of what it printed |
 

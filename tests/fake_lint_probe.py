@@ -13,7 +13,10 @@ hit when it holds one of these marks and the command line switches the rule on:
     === NaN     oxlint eslint/use-isnan
 
 A file that holds SYNTAX does not parse: ruff reports that with the code `invalid-syntax`,
-oxlint with a diagnostic without a code and exit code 1.
+oxlint with a diagnostic without a code and exit code 1. A file that is not UTF-8 is not read:
+ruff names it in a warning on stderr and leaves it out of its JSON, oxlint prints a diagnostic
+without a code and without a file name, whose message names the file, and stops with exit code
+1.
 
 FAKE_PROBE_LACKS names rules, separated by commas, that this version of the tool does not have.
 Like the real tools, ruff then stops with exit code 2 and no JSON when `--select` names one,
@@ -82,7 +85,18 @@ def _lacks() -> set[str]:
     return set(filter(None, os.environ.get("FAKE_PROBE_LACKS", "").split(",")))
 
 
+def _not_utf8(name: str) -> int | None:
+    """Where the first byte stands that makes the file no UTF-8, or None for a file that is."""
+    try:
+        Path(name).read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        return error.start
+    return None
+
+
 def _lines(name: str) -> list[tuple[int, str]]:
+    if _not_utf8(name) is not None:
+        return []
     return list(enumerate(Path(name).read_text(encoding="utf-8").splitlines(), start=1))
 
 
@@ -139,6 +153,11 @@ def _ruff(arguments: list[str], names: list[str]) -> int:
         return 2
     found: list[dict[str, object]] = []
     for name in names:
+        if _not_utf8(name) is not None:
+            print(
+                f"warning: Failed to lint {name}: stream did not contain valid UTF-8",
+                file=sys.stderr,
+            )
         broken = _marked(name, "SYNTAX")
         found += [_ruff_syntax(name, row) for row in broken[:1]]
         found += [
@@ -161,6 +180,17 @@ def _oxlint_syntax(name: str, line: int) -> dict[str, object]:
         "severity": "error",
         "filename": name,
         "labels": _span(line),
+    }
+
+
+def _oxlint_unopened(name: str, index: int) -> dict[str, object]:
+    return {
+        "message": (
+            f"Failed to open file {Path(name).resolve()} with error "
+            f'"invalid utf-8 sequence of 1 bytes from index {index}"'
+        ),
+        "severity": "error",
+        "labels": [],
     }
 
 
@@ -191,8 +221,11 @@ def _oxlint(arguments: list[str], names: list[str]) -> int:
     found: list[dict[str, object]] = []
     failed = False
     for name in names:
+        index = _not_utf8(name)
+        if index is not None:
+            found.append(_oxlint_unopened(name, index))
         broken = _marked(name, "SYNTAX")
-        failed = failed or bool(broken)
+        failed = failed or bool(broken) or index is not None
         found += [_oxlint_syntax(name, line) for line in broken[:1]]
         found += [
             _oxlint_hit(name, line, rule)
