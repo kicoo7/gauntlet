@@ -82,6 +82,76 @@ def test_a_node_modules_link_into_the_checkouts_copy_of_the_file_is_found(tmp_pa
     assert mutation_trees.stale_link(root, tree, CORE, DEPS) is None
 
 
+def with_command(root: Path) -> None:
+    """Give the checkout a workspace CLI package `@shop/cli` and its command in `.bin`."""
+    (root / "packages/cli/bin").mkdir(parents=True)
+    (root / "packages/cli/src").mkdir()
+    (root / "packages/cli/package.json").write_text('{"name": "@shop/cli"}\n', encoding="utf-8")
+    (root / "packages/cli/bin/shop.js").write_text("run()\n", encoding="utf-8")
+    (root / "node_modules/@shop/cli").symlink_to("../../packages/cli")
+    (root / "node_modules/.bin").mkdir()
+    (root / "node_modules/.bin/shop").symlink_to("../@shop/cli/bin/shop.js")
+    (root / "node_modules/.bin/tsc").symlink_to("../left-pad/index.js")
+
+
+def test_the_tree_gets_a_bin_folder_whose_workspace_commands_lead_to_the_trees_copy(
+    tmp_path: Path,
+) -> None:
+    root = checkout_with_workspace(tmp_path)
+    with_command(root)
+    tree = linked_tree(tmp_path, root)
+    (tree / "packages/cli/bin").mkdir(parents=True)
+    (tree / "packages/cli/bin/shop.js").write_text("run()\n", encoding="utf-8")
+
+    mutation_trees.own_dependencies(root, tree, DEPS)
+
+    commands = tree / "node_modules/.bin"
+    assert commands.is_dir() and not commands.is_symlink()
+    assert (commands / "shop").readlink() == tree / "packages/cli/bin/shop.js"
+    assert (commands / "tsc").readlink() == root.resolve() / "node_modules/.bin/tsc"
+
+
+def test_a_command_in_bin_of_the_checkouts_package_of_the_file_is_found(tmp_path: Path) -> None:
+    root = checkout_with_workspace(tmp_path)
+    with_command(root)
+    (root / "node_modules/@shop/cli").unlink()
+    tree = tmp_path / "tree"
+    (tree / "node_modules/.bin").mkdir(parents=True)
+    (tree / "node_modules/.bin/shop").symlink_to(root / "packages/cli/bin/shop.js")
+
+    found = mutation_trees.stale_link(root, tree, "packages/cli/src/run.ts", DEPS)
+
+    assert found == "node_modules/.bin/shop"
+    assert mutation_trees.stale_link(root, tree, CORE, DEPS) is None
+
+
+def test_a_link_pnpm_hoists_into_the_checkouts_copy_of_the_file_is_found(tmp_path: Path) -> None:
+    root = tmp_path / "checkout"
+    (root / "packages/core/src").mkdir(parents=True)
+    hoisted = root / "node_modules/.pnpm/node_modules/@shop"
+    hoisted.mkdir(parents=True)
+    (hoisted / "core").symlink_to("../../../../packages/core")
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "node_modules").symlink_to(root / "node_modules")
+
+    found = mutation_trees.stale_link(root, tree, CORE, DEPS)
+
+    assert found == "node_modules/.pnpm/node_modules/@shop/core"
+
+
+def test_a_dependency_folder_beside_the_files_that_dep_dirs_lacks_is_missing(
+    tmp_path: Path,
+) -> None:
+    for folder in ("node_modules", "packages/web/node_modules", "packages/api/node_modules"):
+        (tmp_path / folder).mkdir(parents=True)
+    files = ["packages/web/src/a.ts", "packages/web/tests/a.spec.ts"]
+
+    assert mutation_trees.missing_dep_dirs(tmp_path, files, DEPS) == ["packages/web/node_modules"]
+    listed = (*DEPS, "packages/web/node_modules")
+    assert mutation_trees.missing_dep_dirs(tmp_path, files, listed) == []
+
+
 def venv_with(root: Path, tree: Path, name: str, text: str) -> None:
     site = root / ".venv/lib/python3.12/site-packages"
     site.mkdir(parents=True)

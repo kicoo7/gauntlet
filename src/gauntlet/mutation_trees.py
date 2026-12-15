@@ -13,6 +13,7 @@ from gauntlet.config import Config
 from gauntlet.errors import UsageError
 
 NODE_MODULES = "node_modules"
+BIN = ".bin"
 # Caches tools write below node_modules, such as Vitest's results in `.vite` or `.vitest`,
 # which must land in the tree and not in the checkout's folder.
 _OWN_CACHES = (".vite", ".cache")
@@ -44,12 +45,19 @@ def _lead(root: Path, tree: Path, entry: Path) -> Path:
     return entry
 
 
+def _holds_links(entry: Path) -> bool:
+    """Whether the entry is a folder of a node_modules that holds links of its own: a scope
+    such as `@shop`, or `.bin` with the commands of the packages."""
+    folder = entry.name.startswith("@") or entry.name == BIN
+    return folder and entry.is_dir() and not entry.is_symlink()
+
+
 def _fill(root: Path, tree: Path, source: Path, target: Path) -> None:
     target.mkdir()
     for entry in sorted(source.iterdir()):
         if entry.name.startswith(_OWN_CACHES):
             continue
-        if entry.name.startswith("@") and entry.is_dir() and not entry.is_symlink():
+        if _holds_links(entry):
             _fill(root, tree, entry, target / entry.name)
         else:
             (target / entry.name).symlink_to(_lead(root, tree, entry))
@@ -57,8 +65,9 @@ def _fill(root: Path, tree: Path, source: Path, target: Path) -> None:
 
 def own_dependencies(root: Path, tree: Path, dep_dirs: Sequence[str]) -> None:
     """Turn each `node_modules` link of the tree into a folder of its own that holds a link
-    to each entry of the checkout's folder. Tools then write their caches into the tree, and a
-    workspace package the checkout links in leads to the tree's copy of that package."""
+    to each entry of the checkout's folder, and so do its scopes and `.bin`. Tools then write
+    their caches into the tree, and a workspace package the checkout links in, or the command
+    of one in `.bin`, leads to the tree's copy of that package."""
     real = root.resolve()
     for name in dep_dirs:
         folder = tree / name
@@ -68,13 +77,39 @@ def own_dependencies(root: Path, tree: Path, dep_dirs: Sequence[str]) -> None:
             _fill(real, tree, source, folder)
 
 
+def _listed(folder: Path) -> list[Path]:
+    try:
+        return sorted(folder.iterdir())
+    except OSError:
+        return []
+
+
 def _packages(folder: Path) -> list[Path]:
     entries: list[Path] = []
-    with suppress(OSError):
-        for entry in sorted(folder.iterdir()):
-            scoped = entry.name.startswith("@") and entry.is_dir() and not entry.is_symlink()
-            entries += sorted(entry.iterdir()) if scoped else [entry]
+    for entry in _listed(folder):
+        scoped = entry.name.startswith("@") and entry.is_dir() and not entry.is_symlink()
+        entries += _listed(entry) if scoped else [entry]
     return entries
+
+
+def _package_of(path: Path, root: Path) -> Path:
+    """The folder of the package that holds `path`, the nearest with a package.json below the
+    checkout's root, or `path` itself without one."""
+    for folder in path.parents:
+        if folder == root or not folder.is_relative_to(root):
+            break
+        if (folder / "package.json").is_file():
+            return folder
+    return path
+
+
+def _leads(folder: Path, root: Path) -> list[tuple[Path, Path]]:
+    """Each link of a node_modules folder with what it leads to: the packages, those pnpm
+    hoists into `.pnpm/node_modules`, and the package of each command in `.bin`."""
+    packages = [*_packages(folder), *_packages(folder / ".pnpm" / NODE_MODULES)]
+    found = [(entry, entry.resolve()) for entry in packages if entry.is_symlink()]
+    commands = [entry for entry in _listed(folder / BIN) if entry.is_symlink()]
+    return found + [(entry, _package_of(entry.resolve(), root)) for entry in commands]
 
 
 def _node_link(
@@ -82,10 +117,7 @@ def _node_link(
 ) -> str | None:
     if PurePosixPath(name).name != NODE_MODULES:
         return None
-    for entry in _packages(tree / name):
-        if not entry.is_symlink():
-            continue
-        found = entry.resolve()
+    for entry, found in _leads(tree / name, root):
         inside = found.is_relative_to(root) and not any(found.is_relative_to(h) for h in homes)
         if inside and wanted.is_relative_to(found):
             return entry.relative_to(tree).as_posix()
@@ -119,8 +151,9 @@ def _editable(tree: Path, name: str, wanted: Path, root: Path) -> str | None:
 def stale_link(root: Path, tree: Path, file: str, dep_dirs: Sequence[str]) -> str | None:
     """The path in the tree through which the tests of `file` would import the checkout's copy
     of it instead of the tree's: a `node_modules` entry that leads into the checkout's folder of
-    the file, or an editable install in a linked virtual environment that puts such a folder
-    on Python's path. None when there is none."""
+    the file, a command in `.bin` of the checkout's package of the file, or an editable install
+    in a linked virtual environment that puts such a folder on Python's path. None when there
+    is none."""
     real = root.resolve()
     wanted = real / file
     homes = _homes(real, dep_dirs)
@@ -185,3 +218,17 @@ def remove_trees(root: Path, names: Sequence[str], dep_dirs: Sequence[str]) -> N
     for name in names:
         with suppress(UsageError, OSError):
             git_ops.remove_tree(root, name, dep_dirs)
+
+
+def missing_dep_dirs(root: Path, files: Sequence[str], dep_dirs: Sequence[str]) -> list[str]:
+    """The dependency folders the checkout has in a folder of `files`, named like an entry of
+    `dep_dirs` but not one of them, which a throwaway tree therefore lacks: the `node_modules`
+    of a pnpm workspace package, for one."""
+    names = {PurePosixPath(name).name for name in dep_dirs}
+    places = {
+        (folder / name).as_posix()
+        for file in files
+        for folder in PurePosixPath(file).parents
+        for name in names
+    }
+    return sorted(place for place in places if place not in dep_dirs and (root / place).is_dir())

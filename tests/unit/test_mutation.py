@@ -2,10 +2,10 @@ import json
 import os
 import shlex
 import signal
+import subprocess
 import sys
-import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from queue import Queue
 from typing import cast
@@ -18,7 +18,7 @@ from gauntlet.config import Config
 from gauntlet.errors import UsageError
 from gauntlet.gate_checks import Context, Groups, Timed
 from gauntlet.mutation_check import Ran
-from tests.conftest import Repo, RunCli, trees
+from tests.conftest import Repo, Result, RunCli, trees
 from tests.stories import approve, checks, only, publish, story
 from tests.tools import PYTHON, RUNNER, lines, settings
 
@@ -71,6 +71,10 @@ def mutation(run_cli: RunCli, repo: Repo, *options: str) -> dict[str, object]:
     result = only(run_cli, repo, "mutation", "--json", *options)
     found = cast(list[dict[str, object]], json.loads(result.out)["checks"])
     return found[0]
+
+
+def mutation_facts(result: Result) -> dict[str, object]:
+    return cast(list[dict[str, object]], json.loads(result.out)["checks"])[0]
 
 
 def entries(found: dict[str, object]) -> list[dict[str, object]]:
@@ -326,8 +330,12 @@ def test_tests_that_fail_without_a_mutant_cannot_judge_one_and_their_output_is_s
         f"{IN_TREE} ({SPEC}); {SETUP_NOTE}"
     )
     assert file == f"{DISCOUNT}:"
-    assert len(output) == 40
-    assert output[0] == "line 7"
+    assert output[:2] == [
+        f"{SPEC}: is broken: Error: src/nothing.ts lacks x",
+        "    at src/nothing.ts:1",
+    ]
+    assert len(output) == 42
+    assert output[2] == "line 7"
     assert output[-1].startswith("ran 1 test files in ")
     assert cast(str, found["output"]).splitlines()[:-1] == [file, *output[:-1]]
     assert result.next_lines == [SETUP_FIX]
@@ -796,22 +804,6 @@ def test_the_same_change_twice_in_the_same_code_on_one_line_has_two_ids(
     )
 
 
-def interrupt_once(folder: Path, count: int, number: signal.Signals) -> threading.Thread:
-    """Send this process the signal `number`, as Ctrl-C or a stop request from outside would,
-    once `count` test runs wrote their process group into `folder`."""
-
-    def send() -> None:
-        ends = time.monotonic() + 30
-        while len(list(folder.glob("*.pid"))) < count and time.monotonic() < ends:
-            time.sleep(0.02)
-        time.sleep(0.3)
-        os.kill(os.getpid(), number)
-
-    thread = threading.Thread(target=send)
-    thread.start()
-    return thread
-
-
 def gone(group: int) -> bool:
     ends = time.monotonic() + 5
     while time.monotonic() < ends:
@@ -823,49 +815,39 @@ def gone(group: int) -> bool:
     return False
 
 
-def stop_request(number: int, frame: object) -> None:
-    raise SystemExit(128 + number)
+def wait_for_runs(folder: Path, count: int, gate: subprocess.Popen[bytes]) -> None:
+    ends = time.monotonic() + 30
+    while len(list(folder.glob("*.pid"))) < count and time.monotonic() < ends:
+        assert gate.poll() is None, gate.communicate()
+        time.sleep(0.02)
+    time.sleep(0.3)
 
 
-@pytest.fixture
-def stop_signals() -> Iterator[None]:
-    """Ctrl-C raises KeyboardInterrupt and SIGTERM raises SystemExit, as a command line tool
-    that turns a stop request into an exception has them."""
-    before = signal.signal(signal.SIGINT, signal.default_int_handler)
-    previous = signal.signal(signal.SIGTERM, stop_request)
-    yield
-    signal.signal(signal.SIGINT, before)
-    signal.signal(signal.SIGTERM, previous)
-
-
-@pytest.mark.usefixtures("stop_signals")
-@pytest.mark.parametrize(
-    ("number", "raised"),
-    [(signal.SIGINT, KeyboardInterrupt), (signal.SIGTERM, SystemExit)],
-)
-def test_an_interruption_stops_every_test_run_and_removes_the_trees(
-    js_repo: Repo,
-    run_cli: RunCli,
-    tmp_path_factory: pytest.TempPathFactory,
-    monkeypatch: pytest.MonkeyPatch,
-    number: signal.Signals,
-    raised: type[BaseException],
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT], ids=["SIGTERM", "SIGINT"])
+def test_a_signal_to_the_gate_stops_every_test_run_and_removes_the_trees(
+    js_repo: Repo, tmp_path_factory: pytest.TempPathFactory, number: signal.Signals
 ) -> None:
-    monkeypatch.setattr(workers, "usable_cpus", lambda: 8)
     folder = tmp_path_factory.mktemp("groups")
     line = f"echo $$ > {shlex.quote(str(folder))}/$$.pid; sleep 30; {ALONE}"
     configured(js_repo, line, mutation={"workers": 2})
     other = {"src/other.ts": BIG, "src/other.spec.ts": STRONG}
     story(js_repo, {DISCOUNT: TWO, SPEC: TWO_STRONG, **other})
-    sender = interrupt_once(folder, 2, number)
-    started = time.monotonic()
-    try:
-        with pytest.raises(raised):
-            only(run_cli, js_repo, "mutation")
-    finally:
-        sender.join()
+    program = "import sys; from gauntlet.cli import main; sys.exit(main(sys.argv[1:]))"
+    gate = subprocess.Popen(
+        [sys.executable, "-c", program, "gate", "--only", "mutation"],
+        cwd=js_repo.root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    wait_for_runs(folder, 2, gate)
 
-    assert time.monotonic() - started < 20
+    started = time.monotonic()
+    gate.send_signal(number)
+    _, err = gate.communicate(timeout=20)
+
+    assert time.monotonic() - started < 15
+    assert gate.returncode == 128 + int(number)
+    assert f"next: interrupted by signal {int(number)}" in err.decode()
     groups = [int(path.stem) for path in folder.glob("*.pid")]
     assert len(groups) == 2
     assert all(gone(group) for group in groups)
@@ -908,7 +890,9 @@ def test_kills_do_not_count_when_the_tests_fail_without_a_mutant_once_its_mutant
         f"1 mutant of {DISCOUNT} not tested: its tests fail without a mutant {IN_TREE} once its "
         f"mutants ran there, so their kills do not count ({SPEC})"
     )
-    assert found["output"].startswith(f"{DISCOUNT}:\nran 1 test files in ")
+    assert found["output"].startswith(
+        f"{DISCOUNT}:\n{SPEC}: starts clean: Error: {state} lacks clean"
+    )
     assert (found["killed"], found["unconfirmed"], found["mutants"]) == (0, 1, [])
     assert result.next_lines == [SETUP_FIX]
 
@@ -1098,3 +1082,98 @@ def test_a_tree_whose_confirming_run_the_time_limit_cuts_off_confirms_nothing(
 
     assert failed == {DISCOUNT: mutation_check.Baseline(0.0, "untested")}
     assert not (tree / "ran").exists()
+
+
+def test_failures_a_runner_writes_only_into_its_report_are_shown(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    configured(
+        js_repo, f"{RUNNER} {{out}} {{tests}} > /dev/null; echo JSON report written to {{out}}"
+    )
+    other = "src/discount.test.ts"
+    broken = "// test is broken | src/nothing.ts | x\n"
+    story(js_repo, {DISCOUNT: BIG, SPEC: "// needs src/nowhere.ts\n", other: broken})
+
+    result = only(run_cli, js_repo, "mutation")
+
+    assert result.code == 1
+    assert result.out.splitlines()[1:3] == [
+        f"{DISCOUNT}:",
+        f"{SPEC} does not load: ● Test suite failed to run",
+    ]
+    assert f"{other}: is broken: Error: src/nothing.ts lacks x" in result.out
+    assert "Cannot find module 'src/nowhere.ts'" in result.out
+    assert result.out.splitlines()[-1].startswith("JSON report written to ")
+
+
+def test_a_dependency_folder_the_trees_lack_is_named_with_dep_dirs(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    spec = "packages/web/src/discount.spec.ts"
+    core = "packages/web/src/discount.ts"
+    package = js_repo.root / "packages/web/node_modules/left-pad"
+    package.mkdir(parents=True)
+    (package / "index.js").write_text("module.exports = 1;\n", encoding="utf-8")
+    configured(js_repo)
+    needs = "// needs packages/web/node_modules/left-pad/index.js\n"
+    story(js_repo, {core: BIG, spec: needs + STRONG.replace(DISCOUNT, core)})
+
+    result = only(run_cli, js_repo, "mutation")
+
+    assert result.out.splitlines()[0] == (
+        f"FAIL mutation: 1 mutant of {core} not tested: its tests fail without a mutant "
+        f"{IN_TREE} ({spec}); a throwaway tree links only the depDirs of .gauntlet.json, so it "
+        "lacks packages/web/node_modules of the checkout unless depDirs lists it"
+    )
+    assert result.next_lines == [SETUP_FIX]
+
+
+def test_a_command_of_a_workspace_package_runs_the_trees_copy(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    command = "packages/cli/bin/shop.ts"
+    linked = js_repo.root / "node_modules/@shop/cli"
+    linked.parent.mkdir(parents=True)
+    linked.symlink_to("../../packages/cli")
+    (js_repo.root / "node_modules/.bin").mkdir()
+    (js_repo.root / "node_modules/.bin/shop").symlink_to("../@shop/cli/bin/shop.ts")
+    through_command = "// test keeps the boundary | node_modules/.bin/shop | total >= 100\n"
+    configured(js_repo)
+    package = {
+        "packages/cli/package.json": '{"name": "@shop/cli", "bin": {"shop": "bin/shop.ts"}}\n'
+    }
+    story(js_repo, {**package, command: BIG, "packages/web/src/run.spec.ts": through_command})
+
+    result = only(run_cli, js_repo, "mutation")
+
+    assert result.out == "PASS mutation: 1 mutant in 1 file: 1 killed\n"
+    assert os.readlink(js_repo.root / "node_modules/.bin/shop") == "../@shop/cli/bin/shop.ts"
+
+
+SECRETS = (
+    'export const known = (key: string): boolean => key === "sk_live_abcdefghijklmnopqrstuvwx" '
+    '|| key === "sk_live_bcdefghijklmnopqrstuvwxy";\n'
+    "export function fallback(): string {\n"
+    '  return "sk_live_cdefghijklmnopqrstuvwxyz";\n'
+    "}\n"
+)
+
+
+def test_a_secret_in_the_mutated_code_never_shows_and_the_ids_stay_apart(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    configured(js_repo)
+    story(js_repo, {DISCOUNT: SECRETS, SPEC: NAMES_IT})
+
+    result = only(run_cli, js_repo, "mutation", "--json")
+
+    found = mutation_facts(result)
+    ids = [entry["approval"] for entry in entries(found)]
+    assert "sk_live_" not in result.out
+    assert ids == [
+        'mutant:src/discount.ts:1:key === "[redacted]"#1:===->!==',
+        'mutant:src/discount.ts:1:key === "[redacted]" || key === "[redacted]"#1:||->&&',
+        'mutant:src/discount.ts:1:key === "[redacted]"#2:===->!==',
+        'mutant:src/discount.ts:3:"[redacted]"#1:"[redacted]"->null',
+    ]
+    assert entries(found)[-1]["original"] == '"[redacted]"'

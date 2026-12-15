@@ -13,7 +13,15 @@ from pathlib import Path
 from queue import Queue
 from typing import NamedTuple
 
-from gauntlet import ast_engine, dep_checks, mutation_trees, related, test_reports, workers
+from gauntlet import (
+    ast_engine,
+    dep_checks,
+    mutation_trees,
+    related,
+    secret_scan,
+    test_reports,
+    workers,
+)
 from gauntlet.anticheat import Scope, many
 from gauntlet.ast_engine import Mutant
 from gauntlet.errors import UsageError
@@ -57,6 +65,10 @@ SETUP_NOTE = (
     "tests need that git ignores, such as generated code, is missing there unless linkPaths "
     "lists it"
 )
+DEPS_NOTE = (
+    "a throwaway tree links only the depDirs of .gauntlet.json, so it lacks {folders} of the "
+    "checkout unless depDirs lists {them}"
+)
 # A source changed within the same second as its cached bytecode, and to the same size, would
 # run as the cached version.
 _ENV = {"PYTHONDONTWRITEBYTECODE": "1"}
@@ -90,7 +102,8 @@ class Outcome(NamedTuple):
 
 class Baseline(NamedTuple):
     """A run of a target's tests without a mutant: how long it took, why those tests cannot
-    judge a mutant, `untested` when the time ran out first, and what the run printed."""
+    judge a mutant, `untested` when the time ran out first, and what to show of the run: the
+    failures its report holds and what it printed."""
 
     seconds: float
     problem: str | None = None
@@ -152,15 +165,21 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
+def _shown_code(text: str) -> str:
+    """Code on one line, with every secret the secret scan finds in it hidden."""
+    return secret_scan.redact(_flat(text))
+
+
 def approvals(file: str, mutants: Sequence[Mutant]) -> list[str]:
     """The id of each mutant that approves it as one the user accepts no test can catch: the
     file, the line, the code the change is made in, which occurrence of that same change in
-    that same code on that line it is, counted from 1, and the change."""
+    that same code on that line it is, counted from 1, and the change. A secret in the code is
+    hidden, and the occurrence is counted after that, so two ids never match."""
     seen: Counter[str] = Counter()
     ids: list[str] = []
     for mutant in mutants:
-        place = f"mutant:{file}:{mutant.line}:{_flat(mutant.expression)}"
-        change = f"{_flat(mutant.original)}->{_flat(mutant.replacement)}"
+        place = f"mutant:{file}:{mutant.line}:{_shown_code(mutant.expression)}"
+        change = f"{_shown_code(mutant.original)}->{_shown_code(mutant.replacement)}"
         seen[f"{place}:{change}"] += 1
         ids.append(f"{place}#{seen[f'{place}:{change}']}:{change}")
     return ids
@@ -264,11 +283,30 @@ def _measured(ran: Ran, cut_short: bool) -> Baseline:
     """What a run without a mutant says: `untested` when it ran out of the check's time."""
     if ran.timed is None:
         return Baseline(0.0, "its tests could not start")
-    seconds, output = ran.timed.seconds, ran.timed.output
+    seconds, output = ran.timed.seconds, _printed(ran)
     if ran.timed.code is None:
         problem = UNTESTED if cut_short else "its tests run past their time limit without a mutant"
         return Baseline(seconds, problem, output)
     return Baseline(seconds, _judged(ran.report), output)
+
+
+def _failures(report: Report | None) -> list[str]:
+    if report is None:
+        return []
+    loads = [
+        f"{error.file} does not load: {error.text or error.message}" for error in report.load_errors
+    ]
+    failed = [case for case in report.tests if case.status == "failed"]
+    return loads + [
+        f"{case.file}: {case.full_name}: {case.text or case.message}" for case in failed
+    ]
+
+
+def _printed(ran: Ran) -> str:
+    """What to show of a run: the last lines of the failures its report holds, then the last
+    lines it printed, as a runner that writes its report to a file prints little else."""
+    shown = [tail("\n".join(_failures(ran.report))), tail(ran.timed.output if ran.timed else "")]
+    return "\n".join(part for part in shown if part.strip())
 
 
 def _stale(link: str) -> str:
@@ -428,7 +466,7 @@ def _listed(entries: Sequence[str]) -> str:
 
 def _shown(outcome: Outcome) -> str:
     mutant = outcome.mutant
-    change = f"{_flat(mutant.original)} -> {_flat(mutant.replacement)}"
+    change = f"{_shown_code(mutant.original)} -> {_shown_code(mutant.replacement)}"
     note = _NOTES[outcome.status]
     return f"{outcome.file}:{mutant.line}: {change}{note} [{outcome.approval}]"
 
@@ -439,8 +477,8 @@ def _fact(outcome: Outcome, approved: frozenset[str]) -> dict[str, object]:
         "file": outcome.file,
         "line": mutant.line,
         "kind": mutant.kind,
-        "original": mutant.original,
-        "replacement": mutant.replacement,
+        "original": secret_scan.redact(mutant.original),
+        "replacement": secret_scan.redact(mutant.replacement),
         "status": outcome.status,
         "approval": outcome.approval,
         "approved": outcome.approval in approved,
@@ -466,14 +504,28 @@ def _setup(problem: str | None) -> bool:
     return problem not in (None, UNTESTED, NO_TESTS) and not problem.startswith(STALE)
 
 
-def _unjudged(found: Sequence[Target], findings: Findings) -> list[str]:
+def _setup_note(context: Context, failing: Sequence[Target]) -> list[str]:
+    """What the trees lack that the tests of `failing` may need: a dependency folder of the
+    checkout beside them that depDirs does not list, or else a file git ignores."""
+    if not failing:
+        return []
+    files = [file for target in failing for file in (target.file, *target.tests)]
+    dep_dirs = context.settings.dep_dirs
+    folders = mutation_trees.missing_dep_dirs(context.root, files, dep_dirs)
+    if not folders:
+        return [SETUP_NOTE]
+    them = "it" if len(folders) == 1 else "them"
+    return [DEPS_NOTE.format(folders=", ".join(folders), them=them)]
+
+
+def _unjudged(context: Context, found: Sequence[Target], findings: Findings) -> list[str]:
     lines = [
         _unjudged_line(target, problem)
         for target in found
         if (problem := findings.baselines[target.file].problem) not in (None, UNTESTED)
     ]
-    setup = any(_setup(findings.baselines[target.file].problem) for target in found)
-    return [*lines, *([SETUP_NOTE] if setup else [])]
+    failing = [t for t in found if _setup(findings.baselines[t.file].problem)]
+    return [*lines, *_setup_note(context, failing)]
 
 
 def _unconfirmed(found: Sequence[Target], findings: Findings) -> list[str]:
@@ -496,7 +548,7 @@ def _output(found: Sequence[Target], findings: Findings) -> str | None:
         for run in (findings.baselines[target.file], findings.rechecks.get(target.file))
         if run is not None and _setup(run.problem) and run.output.strip()
     ]
-    return "\n".join(f"{file}:\n{tail(run.output)}" for file, run in runs) or None
+    return "\n".join(f"{file}:\n{run.output}" for file, run in runs) or None
 
 
 def _not_killed(failing: Sequence[Outcome], total: int) -> list[str]:
@@ -533,7 +585,7 @@ def verdict(scope: Scope, found: Sequence[Target], findings: Findings) -> Result
     timeout = scope.context.settings.mutation.timeout_sec
     problems = [
         *_not_killed(failing, total),
-        *_unjudged(found, findings),
+        *_unjudged(scope.context, found, findings),
         *_unconfirmed(found, findings),
         *_out_of_time(untested, timeout),
     ]

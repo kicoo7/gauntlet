@@ -379,7 +379,7 @@ def run_shell_apart(
     )
 
 
-def _signal_group(group: int, number: signal.Signals) -> None:
+def _signal_pgid(group: int, number: signal.Signals) -> None:
     with suppress(OSError):
         os.killpg(group, number)
 
@@ -440,12 +440,12 @@ class Groups:
             self._stopped = True
             running = sorted(self._running)
         for group in running:
-            _signal_group(group, signal.SIGTERM)
+            _signal_pgid(group, signal.SIGTERM)
         ends = time.monotonic() + grace
         while any(_alive(group) for group in running) and time.monotonic() < ends:
             time.sleep(0.05)
         for group in running:
-            _signal_group(group, signal.SIGKILL)
+            _signal_pgid(group, signal.SIGKILL)
 
 
 def _wait(process: Popen[bytes], timeout: float) -> int | None:
@@ -475,7 +475,7 @@ def run_shell_timed(
         try:
             code = _wait(process, timeout)
         finally:
-            _signal_group(process.pid, signal.SIGKILL)
+            _signal_pgid(process.pid, signal.SIGKILL)
             process.wait()
             if groups is not None:
                 groups.forget(process.pid)
