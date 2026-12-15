@@ -14,6 +14,7 @@ from gauntlet import (
     approvals,
     caps,
     config,
+    freshness,
     gate,
     git_ops,
     locks,
@@ -33,7 +34,6 @@ PROG = "gauntlet-next"
 HOOK_API = 2
 NOT_BUILT = (
     "init-scan",
-    "check-freshness",
     "checks",
     "guard",
     "stats",
@@ -260,6 +260,11 @@ def _models(args: argparse.Namespace) -> Outcome:
     return Outcome(EXIT_OK if verdict.ok else EXIT_CHECK_FAILED, verdict.next_step)
 
 
+def _check_freshness(args: argparse.Namespace) -> Outcome:
+    root = config.repo_root()
+    return Outcome(EXIT_OK, freshness.run(root, config.load(root), args.json))
+
+
 def _hook_api(args: argparse.Namespace) -> Outcome:
     print(HOOK_API)
     return Outcome(EXIT_OK, f"install only hooks written for hook API {HOOK_API}")
@@ -281,6 +286,7 @@ _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "sabotage": _sabotage,
     "exclude-local": _exclude_local,
     "models": _models,
+    "check-freshness": _check_freshness,
     "hook-api": _hook_api,
     "version": _version,
 }
@@ -401,6 +407,12 @@ def _add_sabotage_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_json_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--json", action="store_true", help="print one JSON object instead of a line per fact"
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=PROG, description="Model-free checks for the work of a coding agent."
@@ -427,6 +439,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     models.add_arguments(
         commands.add_parser("models", help="print the model and the effort of each role")
+    )
+    _add_json_option(
+        commands.add_parser(
+            "check-freshness", help="say whether setup still describes the code, writing nothing"
+        )
     )
     commands.add_parser("hook-api", help="print the hook API version")
     commands.add_parser("version", help="print the version")

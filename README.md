@@ -26,10 +26,11 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next rule retire <id>` | Deletes a custom lint rule and its test file. |
 | `gauntlet-next models (--model <id> \| --family <name>) [--host <host>] [--json]` | Prints the model and the effort each role (`plan`, `code`, `review`) runs on, for the model family of the session. See [Models for each role](#models-for-each-role). |
 | `gauntlet-next models --check [--host <host>]` | Looks every role's model up in the model list a host prints, and exits with 1 when one is missing. |
+| `gauntlet-next check-freshness [--json]` | Says whether the setup of the repository still describes its code, and lists the files that changed since setup. It writes no file. See [The freshness check](#the-freshness-check). |
 | `gauntlet-next hook-api` | Prints the hook API version. |
 | `gauntlet-next version` | Prints the version. |
 
-The other commands (`init-scan`, `check-freshness`, `checks`, `guard`, `stats`) are routed and answer "not built yet".
+The other commands (`init-scan`, `checks`, `guard`, `stats`) are routed and answer "not built yet".
 
 Every command ends with one line on stderr that starts with `next: ` and tells the agent what to do next. Exit codes: `0` success, `1` a check failed, `2` wrong usage or environment, `3` stop and ask the user, `129`/`130`/`143` interrupted by `SIGHUP`/`SIGINT`/`SIGTERM` (after cleaning up throwaway trees and child process groups).
 
@@ -62,6 +63,7 @@ Gauntlet reads `.gauntlet.json` from the root of the repository it runs in. Ever
 | `maxTotalReturns` | `6` | Returns to the Coder in one part at which the story stops |
 | `coderTimeboxMin` | `60` | Working minutes of the Coder in one part beyond which the story stops |
 | `coderTokenCap` | `1000000` | Tokens of the Coder in one part beyond which the story stops |
+| `setupMaxAgeDays` | `3` | Age in days of the commit that setup scanned after which changed source files make setup stale. See [The freshness check](#the-freshness-check) |
 
 Keys Gauntlet does not know are kept. A value of the wrong type stops the command with a message that names the key. A key named `model` or `models` is refused: a repository never pins a model.
 
@@ -1112,6 +1114,74 @@ Not every built-in value is confirmed against its host yet. `agy models` confirm
 - how a subagent of Antigravity takes its effort. The `agy` command has an `--effort` flag of its own, so the model ID with the effort as its suffix is confirmed as an ID of the list and not yet as what a subagent reads.
 
 Exit codes of `gauntlet-next models`: `0` when the roles were printed, also when every role keeps the session model, and for `--check` when no checked host lacks a model, also when every host was skipped; `1` for `--check` when a model is missing or a list could not be read; `2` for a wrong command line, an unknown host and a wrong `~/.gauntlet/models.toml`. The `next:` line of `--check` counts the hosts that were checked and the ones that were skipped.
+
+## The freshness check
+
+Setup describes a repository at one commit: its commands, its rules and the notes in `.gauntlet/setup.md`. `gauntlet-next check-freshness` tells the agent that plans a story whether that description is still good, and which files changed since. It only reads: it writes no file in the checkout or in the git folder, so `git status` is the same before and after.
+
+```sh
+gauntlet-next check-freshness --json
+```
+
+**The setup commit.** Line 1 of `.gauntlet/setup.md` names the commit that setup scanned, with its full 40-character SHA, either inside a comment or as the first word of the line:
+
+```markdown
+<!-- scanned: 3f2c9a1b6d4e8f70a1b2c3d4e5f60718293a4b5c -->
+```
+
+A setup run that changed no tracked file records its commit in `<git-common-dir>/gauntlet/last_scan` instead (the SHA as the first word of the file). That commit is used in place of the one in `.gauntlet/setup.md` when it comes after it in history and leads to `HEAD`. A record that names anything else is left unused, and `lastScan.reason` says why.
+
+**The state** is one of three:
+
+| State | When |
+|---|---|
+| `missing` | The checkout has no `.gauntlet/setup.md` |
+| `stale` | A manifest or a tool configuration changed since the setup commit (rule `config-changed`). Or source files changed and the setup commit is more than `setupMaxAgeDays` days old (rule `sources-changed-past-max-age`). Or the setup commit does not lead to `HEAD` (rule `history-rewritten`) or is not in the repository (rule `setup-commit-unknown`), as after a rebase or in a shallow clone |
+| `fresh` | Anything else |
+
+The age is the time since the setup commit was made. A manifest or tool configuration is a `package.json`, a `pyproject.toml`, a `requirements*.txt`, the lock file of a package manager, or one of the lint, format, type, test, coverage and CI files that [`checks-unchanged`](#anti-cheat-checks) protects, such as `tsconfig*.json`, `vitest.config.*`, `pytest.ini` and `.github/workflows/`. A source file is a file with an extension in `sourceExts`. Any other file, such as a document, never makes setup stale.
+
+**The changed files** are every file that differs between the setup commit and `HEAD`, a renamed file once under its new name. The files that the setup and learn skills write themselves are left out and never make setup stale: `.gauntlet.json`, everything in `.gauntlet/`, `sgconfig.yml` and the rule folders it names, the configuration of oxlint, ruff and ESLint, and the git hook files (`.husky/`, `lefthook.*`, `.pre-commit-config.yaml`, `.lintstagedrc*`).
+
+With `--json` the command prints one object:
+
+```json
+{
+  "state": "stale",
+  "head": "9d0c…",
+  "setupCommit": "3f2c…",
+  "setupSource": ".gauntlet/setup.md",
+  "ageDays": 5.0,
+  "setupMaxAgeDays": 3,
+  "stale": [
+    {
+      "rule": "sources-changed-past-max-age",
+      "detail": "2 source files changed and the setup commit is 5.0 days old, more than setupMaxAgeDays (3)",
+      "files": ["src/basket.ts", "src/orders.ts"]
+    }
+  ],
+  "changed": [
+    {"path": "docs/orders.md", "status": "added", "kind": "other"},
+    {"path": "src/basket.ts", "status": "renamed", "kind": "source", "from": "src/cart.ts"},
+    {"path": "src/orders.ts", "status": "modified", "kind": "source"}
+  ],
+  "lastScan": null
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `state` | `fresh`, `stale` or `missing` |
+| `head` | The commit `HEAD` is on |
+| `setupCommit`, `setupSource` | The commit the comparison starts from, and where it was read: `.gauntlet/setup.md` or `last_scan` |
+| `ageDays` | Days since that commit was made, to one decimal |
+| `stale` | One entry for each rule that makes setup stale, with the files behind it. Empty when setup is fresh |
+| `changed` | The changed files, sorted by path. `status` is `added`, `modified`, `deleted` or `renamed` (then `from` holds the old path), and `kind` is `config`, `source` or `other`. `null` when the setup commit could not be compared with `HEAD` |
+| `lastScan` | `null` without a `last_scan` file, else its `sha`, whether it was `used`, and the `reason` when it was not |
+
+When setup is `missing`, every key but `state` and `setupMaxAgeDays` is `null` or empty. Without `--json` the command prints the state on the first line, then one line for each rule and for each changed file.
+
+The exit code is `0` for all three states: a story goes on with stale setup after the user was told, and the `next:` line says what to do for each state. The exit code is `2` when line 1 of `.gauntlet/setup.md` names no full commit SHA or the file cannot be read, when `.gauntlet.json` is wrong, or outside a git checkout.
 
 ## Development
 

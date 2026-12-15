@@ -27,12 +27,17 @@ CI = (
     "nx.json",
     "Makefile",
 )
-LINT = (
+RULE_CONFIGS = (
     "**/.eslintrc*",
     "**/eslint.config.*",
-    "**/.eslintignore",
     "**/.oxlintrc*",
     "**/oxlint.config.*",
+    "**/ruff.toml",
+    "**/.ruff.toml",
+)
+LINT = (
+    *RULE_CONFIGS,
+    "**/.eslintignore",
     "**/.prettierrc*",
     "**/.prettierignore",
     "**/prettier.config.*",
@@ -43,8 +48,6 @@ LINT = (
     "**/.babelrc*",
     "**/.npmrc",
     "**/.flake8",
-    "**/ruff.toml",
-    "**/.ruff.toml",
     "**/mypy.ini",
     "**/.mypy.ini",
     "**/.pylintrc",
@@ -105,6 +108,7 @@ PKG_KEYS = (
 # [tool.<name>*], and [tool.black] exactly
 PY_TABLES = ("pytest", "coverage", "ruff", "mypy", "pylint", "pyright", "flake8", "tox")
 RULES_CONFIG = "sgconfig.yml"
+SETUP_WRITES = (".gauntlet.json", ".gauntlet/**", RULES_CONFIG, *RULE_CONFIGS, *HOOKS)
 
 _KINDS = (
     ("Gauntlet configuration", GAUNTLET),
@@ -115,6 +119,7 @@ _KINDS = (
 )
 _PATTERNS = tuple((kind, tuple(glob_pattern(glob) for glob in globs)) for kind, globs in _KINDS)
 _SNAPSHOTS = tuple(glob_pattern(glob) for glob in SNAPSHOTS)
+_SETUP_WRITES = tuple(glob_pattern(glob) for glob in SETUP_WRITES)
 _SNAP_ENTRY = re.compile(r"exports\[`((?:[^`\\]|\\.)*)`\]\s*=\s*`((?:[^`\\]|\\.)*)`;", re.S)
 _NAMED_ENTRIES = 2
 _SETUP_CONFIGS = (
@@ -188,6 +193,14 @@ def kind(path: str, rule_dirs: Sequence[str]) -> str | None:
     return next(
         (kind for kind, globs in _PATTERNS if any(glob.fullmatch(path) for glob in globs)), None
     )
+
+
+def written_by_setup(path: str, rule_dirs: Sequence[str]) -> bool:
+    """Whether the path is one that Gauntlet's setup and learn skills write: `.gauntlet.json`,
+    anything in `.gauntlet/`, `sgconfig.yml` and the folders of the custom lint rules, the
+    configuration of oxlint, ruff and ESLint, and the git hook files."""
+    in_rules = any(_inside(path, folder) for folder in rule_dirs)
+    return in_rules or any(glob.fullmatch(path) for glob in _SETUP_WRITES)
 
 
 def snapshot(path: str) -> bool:
