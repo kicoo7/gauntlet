@@ -11,7 +11,6 @@ ROLES = ("plan", "code", "review")
 INHERIT = "inherit"
 NO_FAMILY = "none"
 LIST_TIMEOUT = 60
-USER_FILE = Path(".gauntlet") / "models.toml"
 
 Table = dict[str, Any]
 
@@ -40,7 +39,7 @@ def _read(path: Path) -> Table:
         raise UsageError(
             f"cannot read {path}: {error}", "fix the file, then run it again"
         ) from None
-    except tomllib.TOMLDecodeError as error:
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
         raise UsageError(
             f"{path} is not valid TOML: {error}", "correct the file or delete it, then run again"
         ) from None
@@ -65,7 +64,7 @@ def load(home: Path) -> tuple[Table, Table]:
     """The packaged defaults with the developer's file laid over them value by value, and the
     developer's file on its own."""
     packaged = _read(Path(__file__).with_name("models.toml"))
-    user_file = home / USER_FILE
+    user_file = home / ".gauntlet" / "models.toml"
     own = _read(user_file) if user_file.is_file() else {}
     return _merge(packaged, own), own
 
@@ -148,15 +147,20 @@ def host_model(settings: Table, role: Role) -> str:
     return f"{role.model}{suffix}{role.effort}" if suffix else role.model
 
 
-def host_form(settings: Table, role: Role) -> str:
+def host_values(settings: Table, role: Role) -> dict[str, str]:
     """The role's model and effort under the host's own setting names. A role that keeps the
     session model has none."""
     if role.model == INHERIT:
-        return ""
-    parts = [f"{settings.get('model', 'model')}={host_model(settings, role)}"]
+        return {}
+    values = {str(settings.get("model", "model")): host_model(settings, role)}
     if "effort" in settings:
-        parts.append(f"{settings['effort']}={role.effort}")
-    return " ".join(parts)
+        values[str(settings["effort"])] = role.effort
+    return values
+
+
+def host_form(settings: Table, role: Role) -> str:
+    """The host's setting names and values as one line, empty for a role that has none."""
+    return " ".join(f"{name}={value}" for name, value in host_values(settings, role).items())
 
 
 def role_line(role: Role, choice: Choice) -> str:
@@ -174,17 +178,23 @@ def render(choice: Choice) -> list[str]:
     ]
 
 
+def _role_json(role: Role, choice: Choice) -> Table:
+    found: Table = {
+        "model": role.model,
+        "effort": role.effort,
+        "source": "user" if role.user else "default",
+    }
+    if choice.settings is not None:
+        found["host"] = host_values(choice.settings, role)
+    return found
+
+
 def as_json(choice: Choice) -> Table:
+    """The family and each role; with --host each role also carries the host's setting names
+    and values."""
     return {
         "family": choice.family,
-        "roles": {
-            role.name: {
-                "model": role.model,
-                "effort": role.effort,
-                "source": "user" if role.user else "default",
-            }
-            for role in choice.roles
-        },
+        "roles": {role.name: _role_json(role, choice) for role in choice.roles},
     }
 
 
@@ -201,10 +211,12 @@ def _run(command: list[str]) -> subprocess.CompletedProcess[str] | str:
     shown = f"'{' '.join(command)}'"
     try:
         return subprocess.run(
-            command, capture_output=True, text=True, timeout=LIST_TIMEOUT, check=False
+            command, capture_output=True, encoding="utf-8", timeout=LIST_TIMEOUT, check=False
         )
     except subprocess.TimeoutExpired:
         return f"{shown} did not finish in {LIST_TIMEOUT} seconds"
+    except UnicodeDecodeError:
+        return f"{shown} printed output that is not UTF-8"
     except OSError as error:
         return f"{shown} could not run: {error}"
 

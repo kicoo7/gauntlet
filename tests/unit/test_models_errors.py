@@ -1,3 +1,4 @@
+import json
 import subprocess
 from pathlib import Path
 
@@ -130,3 +131,62 @@ def test_host_form_leaves_out_a_role_that_keeps_the_session_model() -> None:
     role = models.Role("plan", models.INHERIT, "high", False)
 
     assert models.host_form({"model": "model"}, role) == ""
+
+
+def test_a_developer_file_that_is_not_utf8_is_a_usage_error(
+    run_cli: RunCli, tmp_path: Path, home: Path
+) -> None:
+    (home / ".gauntlet" / "models.toml").write_bytes(b'# caf\xe9\n[inherit]\ncode = "low"\n')
+
+    result = run_cli("models", "--family", "claude", cwd=tmp_path)
+
+    assert result.code == 2
+    assert "not valid TOML" in result.err
+    assert "internal error" not in result.err
+
+
+def test_check_fails_when_the_list_is_not_utf8(
+    run_cli: RunCli, tmp_path: Path, bin_dir: Path
+) -> None:
+    add_script(bin_dir, "agy", r"printf '\377\n'")
+
+    result = run_cli("models", "--check", cwd=tmp_path)
+
+    assert result.code == 1
+    assert "FAIL antigravity: 'agy models' printed output that is not UTF-8" in result.out
+
+
+def test_json_with_a_host_carries_the_host_setting_names(run_cli: RunCli, tmp_path: Path) -> None:
+    antigravity = run_cli(
+        "models", "--family", "claude", "--host", "antigravity", "--json", cwd=tmp_path
+    )
+    codex = run_cli("models", "--family", "gpt", "--host", "codex", "--json", cwd=tmp_path)
+
+    assert antigravity.code == 0
+    assert json.loads(antigravity.out)["roles"]["plan"] == {
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "source": "default",
+        "host": {"model": "claude-opus-5-5-high"},
+    }
+    assert codex.code == 0
+    assert json.loads(codex.out)["roles"]["code"]["host"] == {
+        "model": "gpt-6.2-sol",
+        "model_reasoning_effort": "medium",
+    }
+
+
+def test_json_with_a_host_gives_a_role_that_keeps_the_session_model_no_settings(
+    run_cli: RunCli, tmp_path: Path
+) -> None:
+    result = run_cli("models", "--family", "none", "--host", "codex", "--json", cwd=tmp_path)
+
+    assert result.code == 0
+    assert json.loads(result.out)["roles"]["plan"]["host"] == {}
+
+
+def test_json_without_a_host_has_no_host_settings(run_cli: RunCli, tmp_path: Path) -> None:
+    result = run_cli("models", "--family", "claude", "--json", cwd=tmp_path)
+
+    assert result.code == 0
+    assert all("host" not in role for role in json.loads(result.out)["roles"].values())
