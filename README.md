@@ -26,8 +26,9 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next rule retire <id>` | Deletes a custom lint rule and its test file. |
 | `gauntlet-next hook-api` | Prints the hook API version. |
 | `gauntlet-next version` | Prints the version. |
+| `gauntlet-next check-freshness [--json]` | Says whether `.gauntlet/setup.md` still describes the code. See [Setup freshness](#setup-freshness). |
 
-The other commands (`init-scan`, `check-freshness`, `checks`, `guard`, `stats`, `models`) are routed and answer "not built yet".
+The other commands (`init-scan`, `checks`, `guard`, `stats`, `models`) are routed and answer "not built yet".
 
 Every command ends with one line on stderr that starts with `next: ` and tells the agent what to do next. Exit codes: `0` success, `1` a check failed, `2` wrong usage or environment, `3` stop and ask the user, `129`/`130`/`143` interrupted by `SIGHUP`/`SIGINT`/`SIGTERM` (after cleaning up throwaway trees and child process groups).
 
@@ -60,6 +61,7 @@ Gauntlet reads `.gauntlet.json` from the root of the repository it runs in. Ever
 | `maxTotalReturns` | `6` | Returns to the Coder in one part at which the story stops |
 | `coderTimeboxMin` | `60` | Working minutes of the Coder in one part beyond which the story stops |
 | `coderTokenCap` | `1000000` | Tokens of the Coder in one part beyond which the story stops |
+| `setupMaxAgeDays` | `3` | Days after which a scan with changed source files is stale. See [Setup freshness](#setup-freshness) |
 
 Keys Gauntlet does not know are kept. A value of the wrong type stops the command with a message that names the key. A key named `model` or `models` is refused: a repository never pins a model.
 
@@ -68,6 +70,19 @@ Local state such as statistics, the cached [baseline](#the-baseline), the [locks
 Throwaway trees live outside the repository, in `<cache>/gauntlet/trees/<repo-key>/<name>`. `<cache>` is `$XDG_CACHE_HOME` when it is set to an absolute path, else `~/.cache`, and `<repo-key>` is the first 12 characters of the SHA-256 of the clone's git directory path. They are not kept inside `.git`, because test runners such as Jest skip every file below a `.git` folder. A tool that looks in the folders above its working folder (for a configuration file, or for a `node_modules` that `depDirs` does not name) does not find the repository's own from inside a tree.
 
 A tree holds the files of its commit, so a file that git ignores is missing there. Name the ones a tool needs in `linkPaths`, as paths from the root of the repository: a generated type file such as `next-env.d.ts`, or a folder of generated code. Each one that the checkout has is copied into every tree, a folder with everything in it. A path the commit tracks keeps the content of the commit, a path the checkout lacks is left out, and nothing is copied into a linked dependency folder. Like `depDirs`, a path must lie inside the checkout and outside `.git`.
+
+## Setup freshness
+
+`gauntlet-next check-freshness` says whether `.gauntlet/setup.md` still describes the code. It reads the commit the setup scan names on line 1 of the file, bare or as `<!-- scanned: <40-character sha> -->`, lists the files changed from that commit to `HEAD` (renames followed, paths under `.gauntlet/` left out), and prints one status line, then each changed file on its own line. It writes no file, and it exits with 0 whatever the status.
+
+| Status | When |
+|---|---|
+| `missing` | There is no `.gauntlet/setup.md`, its line 1 names no commit, or the commit is not in this clone |
+| `stale (config changed)` | A manifest (`package.json`, `pyproject.toml`, `requirements*.txt`) or a file that changes how the checks run changed since the scan, however young the scan is |
+| `stale (setup is N days old, limit M)` | Files changed since the scan and the scanned commit is more than `setupMaxAgeDays` old by its committer time |
+| `fresh` | Nothing else: no file changed, or only a few while the scan is young |
+
+When `<git-common-dir>/gauntlet/last_scan` names a commit that descends from the setup commit and is an ancestor of `HEAD`, the changes are counted from it instead. Any other `last_scan` is ignored, and a `note:` line says why. With `--json` the command prints one object with `status`, `setupCommit` (the commit counted from), `reason`, `changed` and `limitDays`.
 
 ## The gate
 
