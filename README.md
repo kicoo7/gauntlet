@@ -1135,10 +1135,11 @@ With `--json` the command prints one object with these keys. Without it, it prin
 | `workspaces` | For each file that declares workspaces (`workspaces` in a `package.json`, a `pnpm-workspace.yaml`, `[tool.uv.workspace]` in a `pyproject.toml`): its `path`, the `globs` as written, and the manifests of the `members` they match |
 | `scripts` | For each of `test`, `lint`, `types`, `coverage` and `bench`, the commands of the repository that may be that check. See [Script candidates](#script-candidates) |
 | `promptFiles` | Every tracked `CLAUDE.md`, `AGENTS.md` and `GEMINI.md`, in any folder, with its number of `lines`. A file that is a link has `linkTo` |
+| `git` | How the repository uses git and pull requests. See [Git facts](#git-facts) |
 | `linters` | The lint tools the repository already has (ESLint, oxlint, ruff, ast-grep, Biome, flake8, pylint): the `configs` found for each, and the manifests it is `declaredIn` |
 | `unread` | The files a fact needed and that could not be read or parsed, each with the `reason` |
 
-Every text the scan repeats from a file has its credentials replaced by `[redacted]`, and so has the value of an environment variable that a command line sets, as in `NODE_ENV=[redacted] jest`.
+Every text the scan repeats from a file or from git has its credentials replaced by `[redacted]`, and so has the value of an environment variable that a command line sets, as in `NODE_ENV=[redacted] jest`.
 
 The exit code is `0` when the scan ran, also when a file could not be read: `unread` and the `next:` line then say so. It is `2` outside a git checkout.
 
@@ -1156,6 +1157,16 @@ The scan looks for the commands a repository already has in four kinds of place,
 A command is a candidate for a kind when its name or its command line holds a word of that kind: a script named `test:unit`, a line that runs `vitest`, `tsc` or `ruff check`. A command that fits two kinds, such as `vitest run --coverage`, is listed under both. A script that only prints, a command that installs packages and a formatter are no candidates.
 
 The scan never chooses. When a repository has two test scripts, both are listed, the ones of the files nearest the root first and the CI steps last. The setup skill runs each candidate once before it writes one into `.gauntlet.json`.
+
+### Git facts
+
+| Key of `git` | What it holds |
+|---|---|
+| `defaultBranch` | The branch `origin/HEAD` names, `null` when the clone does not have it set (`git remote set-head origin --auto` sets it) |
+| `currentBranch` | The branch `HEAD` is on, `null` when it is on none |
+| `branches` | The `prefixes` in use, each with the number of `branches` that start with it, as in `feat/cart`. The names come from the local branches, the branches of `origin` and the branches that merge commits name, without the default branch. `read` is how many names there were and `unprefixed` how many have no `/` |
+| `commitSubjects` | How the last 100 commits that are no merges write their subject. `read` is how many there were, and each of `styles` has the `style`, the number of `commits`, the `share` of them from 0 to 1 and one `example`. The styles are `conventional` (`fix(cart): round the total`), `ticket` (`SHOP-12 Add refunds`) and `sentence` (anything else) |
+| `prTemplates` | Each pull-request template (`pull_request_template.md` in the root, in `docs/` or in `.github/`, and the files of a `PULL_REQUEST_TEMPLATE/` folder) with its `path` and its Markdown `headings` as written |
 
 ## The freshness check
 
