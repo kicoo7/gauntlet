@@ -525,7 +525,7 @@ def _read(
                 selector.register(stream, selectors.EVENT_READ, buffer)
         while selector.get_map():
             exited = process.poll() is not None
-            ready = selector.select(0 if exited else min(_left(command, deadline), _POLL))
+            ready = selector.select(min(_left(command, deadline), _POLL))
             if exited and not ready:
                 break
             for key, _ in ready:
