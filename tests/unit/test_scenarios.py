@@ -1197,6 +1197,7 @@ def test_real_uv_finder_editable_installs_isolate_base_and_new_top_level_modules
     monkeypatch.delenv("UV_NO_SYNC", raising=False)
 
     shutil.rmtree(python_repo.root / ".venv", ignore_errors=True)
+    python_repo.write(".gitignore", ".venv/\n*.egg-info/\nuv.lock\n")
     python_repo.write("pyproject.toml", pyproject)
     python_repo.write(f"{pkg_dir}/__init__.py", "")
     python_repo.write(
@@ -1268,3 +1269,73 @@ def test_real_uv_finder_editable_installs_isolate_base_and_new_top_level_modules
     assert false_tag.code == 1
     assert "fails on the base" in false_tag.out
     assert "does not load on the base" in false_tag.out
+
+
+def test_real_uv_finder_does_not_expose_unlisted_sibling_package_in_locked_tree(
+    python_repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+    import subprocess
+
+    uv_bin = shutil.which("uv")
+    if uv_bin is None:
+        pytest.skip("uv is not installed")
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.delenv("UV_NO_SYNC", raising=False)
+
+    shutil.rmtree(python_repo.root / ".venv", ignore_errors=True)
+    python_repo.write(".gitignore", ".venv/\n*.egg-info/\nuv.lock\n")
+    python_repo.write(
+        "pyproject.toml",
+        "[build-system]\n"
+        'requires = ["setuptools"]\n'
+        'build-backend = "setuptools.build_meta"\n'
+        "[project]\n"
+        'name = "demo-unlisted"\n'
+        'version = "0.1.0"\n'
+        'requires-python = ">=3.12"\n'
+        'dependencies = ["pytest"]\n'
+        "[tool.setuptools]\n"
+        'packages = ["shop"]\n',
+    )
+    python_repo.write("shop/__init__.py", "")
+    python_repo.write(
+        "shop/cart.py", "def total(prices: list[float]) -> float:\n    return sum(prices)\n"
+    )
+    python_repo.write(
+        ".gauntlet.json",
+        json.dumps(
+            {
+                "commands": {
+                    "scenarioTest": (
+                        ".venv/bin/pytest -q -p no:cacheprovider "
+                        "--continue-on-collection-errors --junitxml={out} {tests}"
+                    )
+                }
+            }
+        ),
+    )
+    python_repo.commit("Add setuptools flat package with only shop listed")
+    python_repo.git("push", "origin", "main")
+    try:
+        subprocess.run([uv_bin, "sync"], cwd=python_repo.root, check=True, capture_output=True)
+    except subprocess.CalledProcessError:
+        pytest.skip("uv sync failed (offline or missing cache)")
+
+    python_repo.story_branch()
+    python_repo.write(
+        "tests/test_unlisted.py",
+        "from discounts import half\n\n\n"
+        "def test_s1_unlisted() -> None:\n    assert half(10.0) == 5.0\n",
+    )
+    python_repo.commit("Commit locked scenario test for unlisted package")
+    python_repo.write(".gauntlet/plan.md", "```gherkin\nScenario: S1 unlisted\n```\n")
+    assert run_cli("lock", "tests", cwd=python_repo.root).code == 0
+
+    python_repo.write("discounts/__init__.py", "def half(x: float) -> float:\n    return x * 0.5\n")
+    python_repo.commit("Add unlisted discounts package without adding it to pyproject.toml")
+
+    result = gate(run_cli, python_repo)
+
+    assert result.code == 1
+    assert "does not load now" in result.out

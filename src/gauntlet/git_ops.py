@@ -963,8 +963,8 @@ def _mapped_pth_entry(
         raise UsageError(
             f"editable install path '{rel}' uses setuptools strict mode, which links into a "
             "checkout-only build folder and cannot be isolated in a throwaway tree",
-            "reinstall the project with a standard editable install (not editable_mode=strict), "
-            "then run again",
+            "remove editable_mode=strict (for example from [tool.uv] config-settings) and run "
+            "uv sync --reinstall-package <name>, then run again",
         )
     return str(tree_real / rel)
 
@@ -1037,27 +1037,12 @@ def _editables_call_paths(parsed: ast.Module) -> list[str]:
     return found
 
 
-def _map_finder_path(
-    raw: str, root_real: Path, tree_real: Path, venv_reals: Sequence[Path]
-) -> str | None:
-    target = Path(raw).resolve()
-    if _is_under_any(target, venv_reals) or not target.is_relative_to(root_real):
-        return None
-    pkg_parent = target.parent.parent if target.name == "__init__.py" else target.parent
-    if not pkg_parent.is_relative_to(root_real):
-        pkg_parent = root_real
-    mapped_parent = tree_real / pkg_parent.relative_to(root_real)
-    return str(mapped_parent) if mapped_parent.exists() else None
-
-
-def _finder_module_entries(
-    mod_file: Path, root_real: Path, tree_real: Path, venv_reals: Sequence[Path]
-) -> list[str]:
+def _check_finder_module(mod_file: Path, root_real: Path) -> None:
     try:
         source = mod_file.read_text(encoding="utf-8", errors="ignore")
         parsed = ast.parse(source)
     except (OSError, SyntaxError):
-        return []
+        return
     raw_paths = [*_mapping_dict_paths(parsed), *_editables_call_paths(parsed)]
     if not raw_paths and str(root_real) in source:
         raise UsageError(
@@ -1066,11 +1051,6 @@ def _finder_module_entries(
             "reinstall the project with a standard editable install so the throwaway tree "
             "can isolate imports",
         )
-    return [
-        entry
-        for raw in raw_paths
-        if (entry := _map_finder_path(raw, root_real, tree_real, venv_reals)) is not None
-    ]
 
 
 def _pth_line_entries(
@@ -1080,12 +1060,11 @@ def _pth_line_entries(
     if not stripped or stripped.startswith("#"):
         return []
     if stripped.startswith(("import ", "import\t")):
-        return [
-            entry
-            for mod_name in _import_modules(stripped)
-            if (mod_file := site_dir / f"{mod_name}.py").is_file()
-            for entry in _finder_module_entries(mod_file, root_real, tree_real, venv_reals)
-        ]
+        for mod_name in _import_modules(stripped):
+            mod_file = site_dir / f"{mod_name}.py"
+            if mod_file.is_file():
+                _check_finder_module(mod_file, root_real)
+        return []
     entry = _mapped_pth_entry(stripped, site_dir, root_real, tree_real, venv_reals)
     return [entry] if entry is not None else []
 

@@ -405,7 +405,7 @@ Every other variable is passed on, `PATH` and `HOME` among them. A command that 
 
 `envKeep` holds whole names, no patterns. The gate prints nothing about the variables it left out. With `--json`, `envScrubbed` is their number.
 
-When a command runs in a throwaway tree that has a linked Python virtual environment (any configured `depDirs` folder holding `pyvenv.cfg`), the gate also sets `UV_NO_SYNC=1` (so `uv` does not sync through the link and repoint editable installs at the temporary tree) and puts a tree-isolation shim and the tree's copies of editable install paths first on `PYTHONPATH` so Python imports load the tree's code instead of the checkout's. Commands that pass `python -E` or `python -I` ignore `PYTHONPATH` and bypass that shim.
+When a command runs in a throwaway tree that has a linked Python virtual environment (any configured `depDirs` folder holding `pyvenv.cfg`), the gate also sets `UV_NO_SYNC=1` (so `uv` does not sync through the link and repoint editable installs at the temporary tree) and puts a tree-isolation shim and the tree's copies of editable install paths first on `PYTHONPATH` so Python imports load the tree's code instead of the checkout's. Setuptools `editable_mode=strict` installs (linking into `build/__editable__.*`) are refused because they cannot be isolated in a throwaway tree; commands that pass `python -E` or `python -I` ignore `PYTHONPATH` and bypass the shim.
 
 ### The rules check
 

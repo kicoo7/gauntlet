@@ -1173,7 +1173,10 @@ def test_tree_env_maps_setuptools_and_editables_finders_and_fails_on_strict_or_u
         encoding="utf-8",
     )
     env = git_ops.tree_env(link_root, tree)
-    assert str((tree / "src").resolve()) in env["PYTHONPATH"].split(os.pathsep)
+    # Finder installs stay isolated via the shim without exposing unlisted sibling modules.
+    assert env["PYTHONPATH"].split(os.pathsep) == [
+        str((tree.parent / f".{tree.name}.py").resolve())
+    ]
 
     # 2. Hatchling editables RedirectingFinder
     (site_dir / "__editable__.pkg.pth").unlink()
@@ -1186,7 +1189,9 @@ def test_tree_env_maps_setuptools_and_editables_finders_and_fails_on_strict_or_u
         encoding="utf-8",
     )
     env2 = git_ops.tree_env(link_root, tree)
-    assert str((tree / "src").resolve()) in env2["PYTHONPATH"].split(os.pathsep)
+    assert env2["PYTHONPATH"].split(os.pathsep) == [
+        str((tree.parent / f".{tree.name}.py").resolve())
+    ]
 
     # 3. Unknown custom finder mentioning checkout path -> UsageError
     (site_dir / "_editable_impl_pkg.py").write_text(
@@ -1220,7 +1225,20 @@ def test_tree_create_removes_tree_when_tree_env_fails(python_repo: Repo, run_cli
 
     assert failed.code == 2
     assert "setuptools strict mode" in failed.err
+    assert "uv sync --reinstall-package" in failed.err
     assert trees(python_repo) == []
+
+
+def test_sweep_stale_trees_prunes_orphan_python_shim_directory(python_repo: Repo) -> None:
+    folder = git_ops.trees_dir(python_repo.root)
+    orphan_shim = folder / ".gate-dead123456-000001.py"
+    orphan_shim.mkdir(parents=True)
+    (orphan_shim / "sitecustomize.py").write_text("# orphan\n", encoding="utf-8")
+
+    git_ops.sweep_stale_trees(python_repo.root, (".venv",))
+
+    assert not orphan_shim.exists()
+    assert not folder.exists()
 
 
 def test_tree_create_prints_export_env_on_stderr_when_venv_is_linked(
