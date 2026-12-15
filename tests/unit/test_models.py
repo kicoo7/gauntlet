@@ -619,13 +619,14 @@ NOT_SHOWN = re.compile(r"\[\d{6} characters, not shown\]")
 
 @pytest.fixture
 def searched(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """The length of every text the command searched for credentials."""
+    """The length of every text the command gave to the search for credentials. A text of more
+    than 5000 characters is only counted: the search itself would take minutes."""
     lengths: list[int] = []
     search = secret_scan.redact
 
     def redact(text: str) -> str:
         lengths.append(len(text))
-        return search(text)
+        return search(text) if len(text) <= 5000 else text
 
     monkeypatch.setattr(secret_scan, "redact", redact)
     return lengths
@@ -1006,6 +1007,17 @@ def test_a_developer_adds_a_host_in_the_override_file(run: Models, home: Path) -
     assert json.loads(result.out)["notes"] == []
 
 
+def test_the_case_of_a_host_name_counts(run: Models, home: Path) -> None:
+    own(home, '[hosts.Cursor]\nmodel = "agent_model"\n')
+
+    known = run("--family", "claude", "--host", "Cursor", "--json")
+    unknown = run("--family", "claude", "--host", "cursor", "--json")
+
+    assert roles(known)["code"]["host"] == {"agent_model": FAMILIES["claude"]["code"]["model"]}
+    assert unknown.code == 2
+    assert "the hosts are claude-code, codex, gemini-cli, antigravity, Cursor" in unknown.err
+
+
 def test_check_passes_when_the_host_lists_every_model_of_the_families_it_runs(
     run: Models, bin_dir: Path, tmp_path: Path
 ) -> None:
@@ -1355,6 +1367,41 @@ def test_check_leaves_no_pipe_open_and_no_command_running_after_the_time_limit(
     monkeypatch.setattr(models, "LIST_TIMEOUT", 1)
 
     assert unclosed(run) == []
+
+
+def test_check_does_not_search_or_show_a_very_long_line_of_a_list_command(
+    run: Models, home: Path, bin_dir: Path, searched: list[int]
+) -> None:
+    add_script(
+        bin_dir,
+        "other-host",
+        f"{PYTHON} -c \"import sys; sys.stderr.write('a' * 100000)\"\nexit 3",
+    )
+    own(home, '[hosts.other]\nmodels_command = ["other-host", "--list"]\n')
+
+    result = run("--check", "--host", "other")
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        "FAIL other: 'other-host --list' exited with 3: [100000 characters, not shown]"
+    ]
+    assert max(searched) <= 500
+
+
+def test_check_does_not_search_or_show_a_very_long_command(
+    run: Models, home: Path, bin_dir: Path, searched: list[int]
+) -> None:
+    add_script(bin_dir, "other-host", "exit 4")
+    words = ", ".join(['"other-host"', *['"' + "w" * 199 + '"'] * 20])
+    own(home, f"[hosts.other]\nmodels_command = [{words}]\n")
+
+    result = run("--check", "--host", "other")
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        "FAIL other: '[4010 characters, not shown]' exited with 4: it printed nothing"
+    ]
+    assert max(searched) <= 500
 
 
 def _gone(pid: int) -> bool:
