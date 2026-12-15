@@ -255,7 +255,7 @@ def _sabotage(args: argparse.Namespace) -> Outcome:
 
 
 def _models(args: argparse.Namespace) -> Outcome:
-    options = models.Options(args.family, args.model, args.role, args.host, args.json, args.check)
+    options = models.Options(args.family, args.model, args.host, args.json, args.check)
     verdict = models.run(options)
     return Outcome(EXIT_OK if verdict.ok else EXIT_CHECK_FAILED, verdict.next_step)
 

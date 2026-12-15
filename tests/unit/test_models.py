@@ -1,21 +1,24 @@
 import importlib.resources
 import json
 import os
+import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
 import tomllib
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Protocol
 
 import pytest
 
-from gauntlet import models
+from gauntlet import models, secret_scan
 from tests.conftest import Repo, Result, RunCli, add_program, add_script
-from tests.tools import tool
+from tests.tools import PYTHON, tool
 
 ROOT = Path(__file__).parents[2]
 AGY_LIST = (Path(__file__).parents[1] / "samples" / "hosts" / "agy-models.txt").read_text(
@@ -242,6 +245,65 @@ def test_the_longest_matching_prefix_names_the_family(run: Models, home: Path) -
     assert roles(result)["code"]["model"] == "own-model"
 
 
+@pytest.mark.parametrize(
+    ("arguments", "family"),
+    [
+        (["--family", "Claude"], "claude"),
+        (["--model", FAMILIES["gpt"]["plan"]["model"].upper()], "gpt"),
+        (["--family", "GEMINI", "--model", "Gemini-Anything"], "gemini"),
+    ],
+)
+def test_the_case_of_the_family_and_of_the_model_id_does_not_count(
+    run: Models, arguments: list[str], family: str
+) -> None:
+    result = run(*arguments, "--json")
+
+    assert result.code == 0
+    assert json.loads(result.out)["family"] == family
+    assert roles(result) == {role: default(family, role) for role in ROLES}
+
+
+@pytest.mark.parametrize("arguments", [["--model", "mistral-large-3"], ["--family", "MISTRAL"]])
+def test_the_case_of_a_family_in_the_override_file_does_not_count(
+    run: Models, home: Path, arguments: list[str]
+) -> None:
+    own(home, '[families.Mistral]\nprefix = "Mistral-"\n[families.Mistral.code]\nmodel = "m-9"\n')
+
+    result = run(*arguments, "--json")
+
+    assert json.loads(result.out)["family"] == "mistral"
+    assert roles(result)["code"] == {"model": "m-9", "effort": "medium", "source": "user"}
+
+
+def test_an_override_reaches_a_family_named_in_another_case(run: Models, home: Path) -> None:
+    own(home, '[families.Claude.review]\nmodel = "own-model"\n')
+
+    result = run("--family", "claude", "--json")
+
+    assert roles(result)["review"]["model"] == "own-model"
+    assert roles(result)["review"]["source"] == "user"
+    assert roles(result)["code"] == default("claude", "code")
+
+
+def test_a_family_set_twice_in_two_cases_exits_2(run: Models, home: Path) -> None:
+    own(
+        home,
+        '[families.claude.review]\nmodel = "one-model"\n'
+        '[families.Claude.review]\nmodel = "other-model"\n',
+    )
+
+    result = run("--family", "claude", "--json")
+
+    assert result.code == 2
+    assert result.out == ""
+    assert result.err.splitlines() == [
+        f'gauntlet-next: {USER_FILE}: "families.claude.review.model" and '
+        f'"families.Claude.review.model" {SAME_VALUE}',
+        'next: keep one of "families.claude.review.model" and "families.Claude.review.model" '
+        f"in {USER_FILE}, then run the same command again",
+    ]
+
+
 def test_without_a_family_and_a_model_it_exits_2_and_asks_for_the_session_model(
     run: Models,
 ) -> None:
@@ -327,27 +389,12 @@ def test_a_family_without_defaults_keeps_the_session_model(run: Models) -> None:
     ]
 
 
-@pytest.mark.parametrize(("asked", "role"), [("verifier", "review"), ("qa", "code")])
-def test_the_verifier_runs_on_the_review_role_and_qa_on_the_code_role(
-    run: Models, asked: str, role: str
-) -> None:
-    result = run("--family", "claude", "--role", asked, "--json")
-
-    assert roles(result) == {asked: default("claude", role)}
-
-
-def test_one_role_alone_is_printed_on_request(run: Models) -> None:
+def test_the_command_line_has_no_option_that_names_a_role(run: Models) -> None:
     result = run("--family", "gpt", "--role", "plan")
 
-    cell = FAMILIES["gpt"]["plan"]
-    assert result.out == f"plan: model={cell['model']} effort={cell['effort']} source=default\n"
-
-
-def test_a_name_that_is_no_role_is_a_wrong_command_line(run: Models) -> None:
-    result = run("--family", "gpt", "--role", "planner")
-
     assert result.code == 2
-    assert "invalid choice: 'planner'" in result.err
+    assert result.out == ""
+    assert "unrecognized arguments: --role plan" in result.err
 
 
 def test_an_override_of_one_effort_keeps_the_default_model(run: Models, home: Path) -> None:
@@ -380,6 +427,12 @@ def test_the_override_file_takes_the_other_names_of_the_roles(
     assert roles(result)[role]["source"] == "user"
 
 
+SAME_VALUE = (
+    "set the same value: the case of a family's name does not count, and verifier, qa are other "
+    "names of review, code"
+)
+
+
 def test_a_role_set_under_both_of_its_names_exits_2(run: Models, home: Path) -> None:
     own(
         home,
@@ -393,8 +446,7 @@ def test_a_role_set_under_both_of_its_names_exits_2(run: Models, home: Path) -> 
     assert result.out == ""
     assert result.err.splitlines() == [
         f'gauntlet-next: {USER_FILE}: "families.claude.review.model" and '
-        '"families.claude.verifier.model" set the same value, because verifier, qa are other '
-        "names of review, code",
+        f'"families.claude.verifier.model" {SAME_VALUE}',
         'next: keep one of "families.claude.review.model" and "families.claude.verifier.model" '
         f"in {USER_FILE}, then run the same command again",
     ]
@@ -436,7 +488,8 @@ NO_SETTING = (
     "hosts.<host>.model, hosts.<host>.effort, hosts.<host>.effort_suffix, "
     "hosts.<host>.models_command, hosts.<host>.families"
 )
-A_NAME = "must be a name made of letters, digits and . _ : / @ + - [ ]"
+A_NAME = "must be a name of at most 200 letters, digits and . _ : / @ + - [ ]"
+WORDS = "must be a list of words of at most 200 characters"
 BAD_FILES = [
     (
         '[families.claude.reviewer]\nmodel = "own-model"\n',
@@ -515,27 +568,27 @@ BAD_FILES = [
     ),
     (
         '[hosts.codex]\nmodels_command = "codex models"\n',
-        '"hosts.codex.models_command" must be a list of words, not "codex models"',
+        f'"hosts.codex.models_command" {WORDS}, not "codex models"',
         'correct "hosts.codex.models_command"',
     ),
     (
         "[hosts.codex]\nmodels_command = []\n",
-        '"hosts.codex.models_command" must be a list of words, not []',
+        f'"hosts.codex.models_command" {WORDS}, not []',
         'correct "hosts.codex.models_command"',
     ),
     (
         '[hosts.codex]\nmodels_command = ["codex", " "]\n',
-        '"hosts.codex.models_command" must be a list of words, not ["codex", " "]',
+        f'"hosts.codex.models_command" {WORDS}, not ["codex", " "]',
         'correct "hosts.codex.models_command"',
     ),
     (
         '[hosts.codex]\nmodels_command = ["codex", "a\\nb"]\n',
-        '"hosts.codex.models_command" must be a list of words, not ["codex", "a\\nb"]',
+        f'"hosts.codex.models_command" {WORDS}, not ["codex", "a\\nb"]',
         'correct "hosts.codex.models_command"',
     ),
     (
         '[hosts.codex]\nfamilies = ["gpt", 3]\n',
-        '"hosts.codex.families" must be a list of words, not ["gpt", 3]',
+        f'"hosts.codex.families" {WORDS}, not ["gpt", 3]',
         'correct "hosts.codex.families"',
     ),
 ]
@@ -556,6 +609,118 @@ def test_a_wrong_override_file_exits_2_and_names_the_file_the_key_and_the_fix(
         f"gauntlet-next: {USER_FILE}: {problem}",
         f"next: {fix} in {USER_FILE}, then run the same command again",
     ]
+
+
+LONG = "a" * 100_000
+NOT_SHOWN = re.compile(r"\[\d{6} characters, not shown\]")
+
+
+@pytest.fixture
+def searched(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The length of every text the command searched for credentials."""
+    lengths: list[int] = []
+    search = secret_scan.redact
+
+    def redact(text: str) -> str:
+        lengths.append(len(text))
+        return search(text)
+
+    monkeypatch.setattr(secret_scan, "redact", redact)
+    return lengths
+
+
+@pytest.mark.parametrize(
+    ("text", "problem", "fix"),
+    [
+        (
+            f'[families.claude.review]\nmodel = "{LONG}"\n',
+            f'"families.claude.review.model" {A_NAME}, not [100002 characters, not shown]',
+            'correct "families.claude.review.model"',
+        ),
+        (
+            f'[families.claude]\nprefix = "{LONG}"\n',
+            f'"families.claude.prefix" {A_NAME}, not [100002 characters, not shown]',
+            'correct "families.claude.prefix"',
+        ),
+        (
+            f'[families.{LONG}.review]\nmodel = "own-model"\n',
+            f"[100024 characters, not shown] {NO_SETTING}",
+            "correct or delete [100024 characters, not shown]",
+        ),
+        (
+            f'[hosts.other]\nmodels_command = ["other-host", "{LONG}"]\n',
+            f'"hosts.other.models_command" {WORDS}, not [100018 characters, not shown]',
+            'correct "hosts.other.models_command"',
+        ),
+    ],
+)
+def test_a_very_long_text_in_the_override_file_exits_2_and_is_not_searched_or_shown(
+    run: Models, home: Path, searched: list[int], text: str, problem: str, fix: str
+) -> None:
+    own(home, text)
+
+    result = run("--family", "claude", "--json")
+
+    assert result.code == 2
+    assert result.err.splitlines() == [
+        f"gauntlet-next: {USER_FILE}: {problem}",
+        f"next: {fix} in {USER_FILE}, then run the same command again",
+    ]
+    assert max(searched) <= 500
+
+
+def test_a_very_long_toml_error_is_not_searched_or_shown(
+    run: Models, home: Path, searched: list[int]
+) -> None:
+    own(home, f"[{LONG}]\n[{LONG}]\n")
+
+    result = run("--family", "claude", "--json")
+
+    assert result.code == 2
+    assert LONG in tomllib_error(f"[{LONG}]\n[{LONG}]\n")
+    problem = result.err.splitlines()[0].removeprefix(f"gauntlet-next: {USER_FILE}: ")
+    assert NOT_SHOWN.fullmatch(problem.removeprefix("it cannot be read as TOML: "))
+    assert max(searched, default=0) <= 500
+
+
+def tomllib_error(text: str) -> str:
+    with pytest.raises(tomllib.TOMLDecodeError) as raised:
+        tomllib.loads(text)
+    return str(raised.value)
+
+
+@pytest.mark.parametrize("option", ["--family", "--model", "--host"])
+def test_a_very_long_option_value_is_not_searched_or_shown(
+    run: Models, searched: list[int], option: str
+) -> None:
+    others = {"--family": [], "--model": [], "--host": ["--family", "gemini"]}[option]
+
+    result = run(option, LONG, *others, "--json")
+
+    assert LONG not in result.err
+    assert "[100002 characters, not shown]" in result.err
+    assert max(searched) <= 500
+
+
+@pytest.mark.parametrize(("length", "code"), [(200, 0), (201, 2)])
+def test_a_name_is_at_most_200_characters_long(
+    run: Models, home: Path, length: int, code: int
+) -> None:
+    own(home, f'[families.claude.review]\nmodel = "{"m" * length}"\n')
+
+    result = run("--family", "claude", "--json")
+
+    assert result.code == code
+    assert result.out.count("m" * length) == (1 if code == 0 else 0)
+
+
+@pytest.mark.parametrize(("length", "code"), [(200, 0), (201, 2)])
+def test_a_word_of_a_command_is_at_most_200_characters_long(
+    run: Models, home: Path, length: int, code: int
+) -> None:
+    own(home, f'[hosts.other]\nmodels_command = ["{"w" * length}"]\n')
+
+    assert run("--family", "claude", "--json").code == code
 
 
 def test_an_override_file_that_is_not_toml_exits_2(run: Models, home: Path) -> None:
@@ -625,9 +790,22 @@ HOST_FORMS = [
 ]
 
 
-@pytest.mark.parametrize(("host", "form"), HOST_FORMS)
-@pytest.mark.parametrize("family", list(FAMILIES))
-def test_a_host_gets_each_role_in_its_own_form(
+def runs(host: str, family: str) -> bool:
+    """Whether the packaged file says the host runs the family: a host that names no family
+    runs every one."""
+    return family in BUILT_IN["hosts"][host].get("families", [family])
+
+
+@pytest.mark.parametrize(
+    ("family", "host", "form"),
+    [
+        (family, host, form)
+        for family in FAMILIES
+        for host, form in HOST_FORMS
+        if runs(host, family)
+    ],
+)
+def test_a_host_gets_each_role_of_a_family_it_runs_in_its_own_form(
     run: Models, family: str, host: str, form: dict[str, str]
 ) -> None:
     result = run("--family", family, "--host", host, "--json")
@@ -640,6 +818,89 @@ def test_a_host_gets_each_role_in_its_own_form(
         }
         for role in ROLES
     }
+    assert result.err.splitlines() == [GIVE]
+
+
+NOT_RUN = (
+    "antigravity does not run the models of the family gpt (it runs claude, gemini): its "
+    "subagents keep the session model"
+)
+KEEP_ON_ANTIGRAVITY = (
+    "next: keep the session model for every subagent and say so: antigravity does not run the "
+    "models of the family gpt"
+)
+
+
+def test_the_only_host_that_names_its_families_does_not_run_gpt() -> None:
+    not_run = [
+        (host, family) for host, _ in HOST_FORMS for family in FAMILIES if not runs(host, family)
+    ]
+
+    assert not_run == [("antigravity", "gpt")]
+
+
+def test_a_host_gives_no_form_for_a_family_it_does_not_run_and_says_so(run: Models) -> None:
+    result = run("--family", "gpt", "--host", "antigravity", "--json")
+
+    assert result.code == 0
+    assert json.loads(result.out) == {
+        "family": "gpt",
+        "roles": {role: default("gpt", role) for role in ROLES},
+        "notes": [NOT_RUN],
+    }
+    assert result.err.splitlines() == [KEEP_ON_ANTIGRAVITY]
+
+
+def test_the_text_output_gives_no_form_for_a_family_the_host_does_not_run(run: Models) -> None:
+    result = run("--model", f"{FAMILIES['gpt']['prefix']}anything", "--host", "antigravity")
+
+    assert result.out.splitlines() == [
+        *(
+            f"{role}: model={FAMILIES['gpt'][role]['model']} "
+            f"effort={FAMILIES['gpt'][role]['effort']} source=default"
+            for role in ROLES
+        ),
+        f"note: {NOT_RUN}",
+    ]
+    assert result.err.splitlines() == [KEEP_ON_ANTIGRAVITY]
+
+
+def test_a_family_without_defaults_on_a_host_that_does_not_run_it_keeps_the_session_model(
+    run: Models,
+) -> None:
+    result = run("--family", "mistral", "--host", "antigravity", "--json")
+
+    assert roles(result) == {
+        "plan": {"model": "inherit", "effort": "high", "source": "inherit"},
+        "code": {"model": "inherit", "effort": "medium", "source": "inherit"},
+        "review": {"model": "inherit", "effort": "high", "source": "inherit"},
+    }
+    assert json.loads(result.out)["notes"] == [
+        "antigravity does not run the models of the family mistral (it runs claude, gemini): its "
+        "subagents keep the session model"
+    ]
+    assert result.err.splitlines() == [
+        'next: keep the session model for every subagent and say so: the family "mistral" has '
+        f"no default model (the families with defaults are {', '.join(FAMILIES)})"
+    ]
+
+
+def test_a_developer_names_the_families_a_host_runs(run: Models, home: Path) -> None:
+    own(home, '[hosts.codex]\nfamilies = ["GPT"]\n')
+
+    runs_it = run("--family", "gpt", "--host", "codex", "--json")
+    does_not = run("--family", "claude", "--host", "codex", "--json")
+
+    assert roles(runs_it)["code"]["host"] == {
+        "model": FAMILIES["gpt"]["code"]["model"],
+        "model_reasoning_effort": FAMILIES["gpt"]["code"]["effort"],
+    }
+    assert json.loads(runs_it.out)["notes"] == []
+    assert roles(does_not) == {role: default("claude", role) for role in ROLES}
+    assert json.loads(does_not.out)["notes"] == [
+        "codex does not run the models of the family claude (it runs gpt): its subagents keep "
+        "the session model"
+    ]
 
 
 def test_the_hosts_of_the_packaged_file_are_the_four_with_a_known_form() -> None:
@@ -650,13 +911,16 @@ def test_a_host_without_an_effort_setting_says_so(run: Models) -> None:
     note = "gemini-cli has no effort setting: give a subagent its model only"
 
     as_json = run("--family", "gemini", "--host", "gemini-cli", "--json")
-    as_text = run("--family", "gemini", "--host", "gemini-cli", "--role", "code")
+    as_text = run("--family", "gemini", "--host", "gemini-cli")
 
-    cell = FAMILIES["gemini"]["code"]
     assert json.loads(as_json.out)["notes"] == [note]
     assert as_text.out.splitlines() == [
-        f"code: model={cell['model']} effort={cell['effort']} source=default | gemini-cli: "
-        f"model={cell['model']}",
+        *(
+            f"{role}: model={FAMILIES['gemini'][role]['model']} "
+            f"effort={FAMILIES['gemini'][role]['effort']} source=default | gemini-cli: "
+            f"model={FAMILIES['gemini'][role]['model']}"
+            for role in ROLES
+        ),
         f"note: {note}",
     ]
 
@@ -667,26 +931,30 @@ def test_a_host_that_takes_the_effort_has_no_note(run: Models, host: str) -> Non
 
 
 def test_the_text_output_names_the_settings_of_the_host(run: Models) -> None:
-    result = run("--family", "gpt", "--host", "codex", "--role", "review")
+    result = run("--family", "gpt", "--host", "codex")
 
-    cell = FAMILIES["gpt"]["review"]
-    assert result.out == (
-        f"review: model={cell['model']} effort={cell['effort']} source=default | codex: "
-        f"model={cell['model']} model_reasoning_effort={cell['effort']}\n"
-    )
+    assert result.out.splitlines() == [
+        f"{role}: model={FAMILIES['gpt'][role]['model']} effort={FAMILIES['gpt'][role]['effort']} "
+        f"source=default | codex: model={FAMILIES['gpt'][role]['model']} "
+        f"model_reasoning_effort={FAMILIES['gpt'][role]['effort']}"
+        for role in ROLES
+    ]
 
 
 def test_a_role_that_keeps_the_session_model_sets_no_model_on_the_host(run: Models) -> None:
     separate = run("--family", "mistral", "--host", "codex", "--json")
-    joined = run("--family", "mistral", "--host", "antigravity", "--role", "code")
+    joined = run("--model", "mistral-large-3", "--host", "antigravity")
+    as_json = run("--model", "mistral-large-3", "--host", "antigravity", "--json")
 
     assert roles(separate)["plan"]["host"] == {"model_reasoning_effort": "high"}
     assert roles(separate)["code"]["host"] == {"model_reasoning_effort": "medium"}
-    assert joined.out == (
-        "code: model=inherit effort=medium source=inherit | antigravity: nothing to set\n"
-    )
-    as_json = run("--family", "mistral", "--host", "antigravity", "--role", "code", "--json")
-    assert roles(as_json)["code"]["host"] == {}
+    assert joined.out.splitlines() == [
+        "plan: model=inherit effort=high source=inherit | antigravity: nothing to set",
+        "code: model=inherit effort=medium source=inherit | antigravity: nothing to set",
+        "review: model=inherit effort=high source=inherit | antigravity: nothing to set",
+    ]
+    assert [entry["host"] for entry in roles(as_json).values()] == [{}, {}, {}]
+    assert json.loads(as_json.out)["notes"] == []
 
 
 def test_an_override_reaches_the_form_of_the_host(run: Models, home: Path) -> None:
@@ -715,7 +983,7 @@ def test_an_unknown_host_exits_2_and_lists_the_known_ones(
 def test_a_developer_adds_a_host_in_the_override_file(run: Models, home: Path) -> None:
     own(home, '[hosts.cursor]\nmodel = "agent_model"\neffort_suffix = "@"\n')
 
-    result = run("--family", "claude", "--host", "cursor", "--role", "code", "--json")
+    result = run("--family", "claude", "--host", "cursor", "--json")
 
     cell = FAMILIES["claude"]["code"]
     assert roles(result)["code"]["host"] == {"agent_model": f"{cell['model']}@{cell['effort']}"}
@@ -899,17 +1167,135 @@ def test_check_stops_a_list_command_that_does_not_answer_and_what_it_started(
 ) -> None:
     started = tmp_path / "started.pid"
     add_script(bin_dir, "agy", f"/bin/sleep 60 &\necho $! > {shlex.quote(str(started))}\nwait")
-    monkeypatch.setattr(models, "LIST_TIMEOUT", 0.5)
+    monkeypatch.setattr(models, "LIST_TIMEOUT", 3)
     begun = time.monotonic()
 
     result = run("--check", "--host", "antigravity")
 
     assert result.code == 1
     assert result.out.splitlines() == [
-        "FAIL antigravity: 'agy models' did not answer within 0.5 seconds"
+        "FAIL antigravity: 'agy models' did not answer within 3 seconds"
     ]
     assert time.monotonic() - begun < 30
     assert _gone(int(started.read_text(encoding="utf-8")))
+
+
+LEFT_BEHIND = (
+    "import os, sys, time; os.setsid(); "
+    "open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(60)"
+)
+
+
+@pytest.fixture
+def leave_behind(tmp_path: Path) -> Iterator[str]:
+    """The shell line that starts a process in a session of its own, which keeps the pipes of
+    the script that started it open for a minute. The process is stopped after the test."""
+    pid_file = tmp_path / "left-behind.pid"
+    yield f"{PYTHON} -c {shlex.quote(LEFT_BEHIND)} {shlex.quote(str(pid_file))} &"
+    for _ in range(100):
+        if pid_file.exists() and pid_file.read_text(encoding="utf-8").isdecimal():
+            os.kill(int(pid_file.read_text(encoding="utf-8")), signal.SIGKILL)
+            return
+        time.sleep(0.05)
+    raise AssertionError("the process that was left behind never started")
+
+
+def test_check_does_not_wait_for_a_process_that_left_the_group_and_holds_the_pipes(
+    run: Models, bin_dir: Path, monkeypatch: pytest.MonkeyPatch, leave_behind: str
+) -> None:
+    add_script(bin_dir, "agy", f"{leave_behind}\nwait")
+    monkeypatch.setattr(models, "LIST_TIMEOUT", 3)
+    begun = time.monotonic()
+
+    result = run("--check", "--host", "antigravity")
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        "FAIL antigravity: 'agy models' did not answer within 3 seconds"
+    ]
+    assert time.monotonic() - begun < 20
+
+
+def test_check_reads_the_list_of_a_command_that_exited_and_left_a_process_on_its_pipes(
+    run: Models, bin_dir: Path, tmp_path: Path, leave_behind: str
+) -> None:
+    listed = tmp_path / "agy-list.txt"
+    listed.write_text(AGY_LIST, encoding="utf-8")
+    add_script(bin_dir, "agy", f"{leave_behind}\n/bin/cat {shlex.quote(str(listed))}")
+    begun = time.monotonic()
+
+    result = run("--check", "--host", "antigravity")
+
+    assert result.code == 0
+    assert result.out.startswith("PASS antigravity: ")
+    assert time.monotonic() - begun < 20
+
+
+def test_check_stops_a_list_command_that_prints_without_end(
+    run: Models, bin_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = tmp_path / "started.pid"
+    add_script(
+        bin_dir,
+        "agy",
+        f"echo $$ > {shlex.quote(str(started))}\nwhile :; do echo own-model; done",
+    )
+    monkeypatch.setattr(models, "LIST_LIMIT", 5000)
+    begun = time.monotonic()
+
+    result = run("--check", "--host", "antigravity")
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        "FAIL antigravity: 'agy models' printed more than 5000 bytes, too much for a model list"
+    ]
+    assert time.monotonic() - begun < 20
+    assert _gone(int(started.read_text(encoding="utf-8")))
+
+
+def test_check_reads_a_list_of_up_to_one_mebibyte(
+    run: Models, bin_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_agy(bin_dir, tmp_path, AGY_LIST)
+    monkeypatch.setattr(models, "LIST_LIMIT", len(AGY_LIST.encode()))
+
+    assert models.LIST_LIMIT != 1024 * 1024
+    assert run("--check", "--host", "antigravity").code == 0
+
+
+def test_check_does_not_search_or_show_a_very_long_line_of_a_list_command(
+    run: Models, home: Path, bin_dir: Path, searched: list[int]
+) -> None:
+    add_script(
+        bin_dir,
+        "other-host",
+        f"{PYTHON} -c \"import sys; sys.stderr.write('a' * 100000)\"\nexit 3",
+    )
+    own(home, '[hosts.other]\nmodels_command = ["other-host", "--list"]\n')
+
+    result = run("--check", "--host", "other")
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        "FAIL other: 'other-host --list' exited with 3: [100000 characters, not shown]"
+    ]
+    assert max(searched) <= 500
+
+
+def test_check_does_not_search_or_show_a_very_long_command(
+    run: Models, home: Path, bin_dir: Path, searched: list[int]
+) -> None:
+    add_script(bin_dir, "other-host", "exit 4")
+    words = ", ".join(['"other-host"', *['"' + "w" * 199 + '"'] * 20])
+    own(home, f"[hosts.other]\nmodels_command = [{words}]\n")
+
+    result = run("--check", "--host", "other")
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        "FAIL other: '[4010 characters, not shown]' exited with 4: it printed nothing"
+    ]
+    assert max(searched) <= 500
 
 
 def _gone(pid: int) -> bool:
@@ -1008,9 +1394,7 @@ def test_check_names_both_what_is_missing_and_what_could_not_be_read(
     ]
 
 
-@pytest.mark.parametrize(
-    "extra", [["--json"], ["--family", "gemini"], ["--model", "gemini-x"], ["--role", "code"]]
-)
+@pytest.mark.parametrize("extra", [["--json"], ["--family", "gemini"], ["--model", "gemini-x"]])
 def test_check_takes_no_other_option_than_the_host(run: Models, extra: list[str]) -> None:
     result = run("--check", *extra)
 
@@ -1032,7 +1416,7 @@ def test_check_takes_no_other_option_than_the_host(run: Models, extra: list[str]
         ["--family", "gemini", "--host", "cursor"],
         ["--check"],
         ["--check", "--json"],
-        ["--role"],
+        ["--host"],
         ["--help"],
     ],
 )

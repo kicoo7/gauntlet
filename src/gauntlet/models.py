@@ -8,9 +8,11 @@ import importlib.resources
 import json
 import os
 import re
+import selectors
 import shutil
 import signal
 import subprocess
+import time
 import tomllib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import suppress
@@ -27,6 +29,11 @@ INHERIT = "inherit"
 USER_FILE = "~/.gauntlet/models.toml"
 BUILT_IN = "the built-in models.toml"
 LIST_TIMEOUT = 60.0
+LIST_LIMIT = 1024 * 1024
+LONGEST_NAME = 200
+_LONGEST_SHOWN = 500
+_CHUNK = 65536
+_POLL = 0.05
 _AGAIN = "gauntlet-next models"
 
 type Key = tuple[str, ...]
@@ -52,7 +59,6 @@ _LABELS = {"pass": "PASS", "fail": "FAIL", "unread": "FAIL", "skip": "SKIP"}
 class Options(NamedTuple):
     family: str | None
     model: str | None
-    role: str | None
     host: str | None
     json: bool
     check: bool
@@ -105,8 +111,20 @@ class _Unread(Exception):
     """The command that prints a host's models gave no list."""
 
 
+class _TooLong(Exception):
+    """A command wrote more than LIST_LIMIT bytes to one of its streams."""
+
+
+def _safe(text: str) -> str:
+    """`text` with its credentials hidden. A long text is not shown at all: the search for
+    credentials takes time that grows with the square of its length."""
+    if len(text) > _LONGEST_SHOWN:
+        return f"[{len(text)} characters, not shown]"
+    return secret_scan.redact(text)
+
+
 def _shown(value: object) -> str:
-    return secret_scan.redact(json.dumps(value, default=str))
+    return _safe(json.dumps(value, default=str))
 
 
 def _bad(file: str, message: str, fix: str) -> UsageError:
@@ -114,7 +132,7 @@ def _bad(file: str, message: str, fix: str) -> UsageError:
 
 
 def _is_name(value: object) -> bool:
-    if not isinstance(value, str) or not _NAME.fullmatch(value):
+    if not isinstance(value, str) or len(value) > LONGEST_NAME or not _NAME.fullmatch(value):
         return False
     return secret_scan.redact(value) == value
 
@@ -128,7 +146,9 @@ def _is_suffix(value: object) -> bool:
 
 
 def _is_word(value: object) -> bool:
-    return isinstance(value, str) and bool(value.strip()) and value.isprintable()
+    if not isinstance(value, str) or len(value) > LONGEST_NAME:
+        return False
+    return bool(value.strip()) and value.isprintable()
 
 
 def _is_words(value: object) -> bool:
@@ -138,10 +158,13 @@ def _is_words(value: object) -> bool:
 
 
 _KINDS: dict[str, tuple[Callable[[object], bool], str]] = {
-    "name": (_is_name, "a name made of letters, digits and . _ : / @ + - [ ]"),
+    "name": (
+        _is_name,
+        f"a name of at most {LONGEST_NAME} letters, digits and . _ : / @ + - [ ]",
+    ),
     "effort": (_is_effort, f"one of {', '.join(EFFORTS)}"),
     "suffix": (_is_suffix, "one of the characters . _ : / @ -"),
-    "words": (_is_words, "a list of words"),
+    "words": (_is_words, f"a list of words of at most {LONGEST_NAME} characters"),
 }
 
 
@@ -155,11 +178,13 @@ def _leaves(value: object, trail: Key = ()) -> Iterator[tuple[Key, object]]:
 
 def _slot(part: str, slot: str) -> str | None:
     """`part` as a setting's key holds it, or None when it does not fit `slot`. A role's other
-    name becomes the role."""
+    name becomes the role, and a family's name is held in lower case."""
     if slot == _ROLE:
         role = ALIASES.get(part, part)
         return role if role in ROLES else None
-    if slot.startswith("<"):
+    if slot == _FAMILY:
+        return part.lower() if _is_name(part) else None
+    if slot == _HOST:
         return part if _is_name(part) else None
     return part if part == slot else None
 
@@ -203,8 +228,8 @@ def _twice(file: str, first: Key, second: Key) -> UsageError:
     names = f"{_shown('.'.join(first))} and {_shown('.'.join(second))}"
     return _bad(
         file,
-        f"{names} set the same value, because {', '.join(ALIASES)} are other names of "
-        f"{', '.join(ALIASES.values())}",
+        f"{names} set the same value: the case of a family's name does not count, and "
+        f"{', '.join(ALIASES)} are other names of {', '.join(ALIASES.values())}",
         f"keep one of {names}",
     )
 
@@ -221,7 +246,7 @@ def _settings(text: str, file: str) -> dict[Key, Value]:
     try:
         raw = tomllib.loads(text)
     except ValueError as error:
-        why = secret_scan.redact(str(error))
+        why = _safe(str(error))
         raise _bad(file, f"it cannot be read as TOML: {why}", "correct the TOML") from error
     found: dict[Key, Value] = {}
     named: dict[Key, Key] = {}
@@ -259,12 +284,13 @@ def load() -> Table:
 
 
 def _by_prefix(table: Table, model: str) -> str | None:
-    """The family whose prefix starts the model ID: the one with the longest prefix when
-    several do."""
+    """The family whose prefix starts the model ID, whatever the case of the two: the one with
+    the longest prefix when several do."""
     found = [
         (len(prefix), family)
         for family in table.names("families")
-        if (prefix := table.text("families", family, "prefix")) and model.startswith(prefix)
+        if (prefix := table.text("families", family, "prefix"))
+        and model.lower().startswith(prefix.lower())
     ]
     return max(found)[1] if found else None
 
@@ -293,12 +319,14 @@ def _refuse_unusable(table: Table, options: Options) -> None:
 
 
 def _family(table: Table, options: Options) -> str | None:
+    """The family of the session in lower case, or None when the model ID names none."""
     _refuse_unusable(table, options)
+    asked = options.family.lower() if options.family is not None else None
     if options.model is None:
-        return _named(options.family)
+        return _named(asked)
     inferred = _by_prefix(table, options.model)
-    if inferred is None or options.family in (None, inferred):
-        return options.family or inferred
+    if inferred is None or asked in (None, inferred):
+        return asked or inferred
     raise UsageError(
         f"--family {_shown(options.family)} and --model {_shown(options.model)} disagree: the "
         f"prefix of the model ID names the family {inferred}",
@@ -349,10 +377,30 @@ def _known_host(table: Table, host: str) -> str:
     return host
 
 
-def _notes(table: Table, host: str | None) -> list[str]:
-    if host is None or table.text("hosts", host, "effort"):
+def _runs(table: Table, host: str) -> list[str] | None:
+    """The families the host runs, in lower case, or None for a host that names none."""
+    families = table.words("hosts", host, "families")
+    return None if families is None else [family.lower() for family in families]
+
+
+def _foreign(table: Table, host: str | None, family: str | None) -> bool:
+    """Whether the host names the families it runs and the family is not one of them."""
+    if host is None or family is None:
+        return False
+    runs = _runs(table, host)
+    return runs is not None and family not in runs
+
+
+def _notes(table: Table, host: str | None, family: str | None) -> list[str]:
+    if host is None:
         return []
-    if table.text("hosts", host, "effort_suffix"):
+    if _foreign(table, host, family):
+        runs = ", ".join(_runs(table, host) or ())
+        return [
+            f"{host} does not run the models of the family {family} (it runs {runs}): its "
+            "subagents keep the session model"
+        ]
+    if table.text("hosts", host, "effort") or table.text("hosts", host, "effort_suffix"):
         return []
     return [f"{host} has no effort setting: give a subagent its model only"]
 
@@ -368,6 +416,11 @@ def _with_defaults(table: Table) -> list[str]:
 def _next(table: Table, options: Options, family: str | None, roles: Mapping[str, Role]) -> str:
     kept = [name for name, role in roles.items() if role.model == INHERIT]
     given = [name for name in roles if name not in kept]
+    if given and _foreign(table, options.host, family):
+        return (
+            f"keep the session model for every subagent and say so: {options.host} does not run "
+            f"the models of the family {family}"
+        )
     if not kept:
         return (
             "give each subagent the model and the effort of its role; where the host cannot set "
@@ -388,11 +441,13 @@ def _next(table: Table, options: Options, family: str | None, roles: Mapping[str
     )
 
 
-def _forms(table: Table, host: str | None, roles: Mapping[str, Role]) -> dict[str, dict[str, str]]:
-    """{role: its settings on the host}, and nothing without a host."""
-    if host is None:
+def _forms(
+    table: Table, host: str | None, family: str | None, roles: Mapping[str, Role]
+) -> dict[str, dict[str, str]]:
+    """{role: its settings on the host}, and nothing without a host or on a host that does not
+    run the family."""
+    if host is None or _foreign(table, _known_host(table, host), family):
         return {}
-    _known_host(table, host)
     return {name: _host_form(table, host, role) for name, role in roles.items()}
 
 
@@ -413,10 +468,9 @@ def _line(name: str, role: Role, host: str | None, form: Mapping[str, str] | Non
 
 def _show(table: Table, options: Options) -> Verdict:
     family = _family(table, options)
-    asked = [options.role] if options.role else list(ROLES)
-    roles = {name: _role(table, family, ALIASES.get(name, name)) for name in asked}
-    forms = _forms(table, options.host, roles)
-    notes = _notes(table, options.host)
+    roles = {name: _role(table, family, name) for name in ROLES}
+    forms = _forms(table, options.host, family, roles)
+    notes = _notes(table, options.host, family)
     if options.json:
         entries = {name: _entry(role, forms.get(name)) for name, role in roles.items()}
         print(json.dumps({"family": family, "roles": entries, "notes": notes}))
@@ -426,10 +480,57 @@ def _show(table: Table, options: Options) -> Verdict:
     return Verdict(True, _next(table, options, family, roles))
 
 
+def _release(process: subprocess.Popen[bytes]) -> None:
+    for stream in (process.stdout, process.stderr):
+        if stream is not None:
+            stream.close()
+
+
 def _stop(process: subprocess.Popen[bytes]) -> None:
-    with suppress(ProcessLookupError):
+    """Kill the command with everything in its process group and let go of its pipes: a process
+    that left the group may hold them open, and nobody waits for it."""
+    with suppress(OSError):
         os.killpg(process.pid, signal.SIGKILL)
-    process.communicate()
+    _release(process)
+    process.wait()
+
+
+def _left(command: Sequence[str], deadline: float) -> float:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise subprocess.TimeoutExpired(list(command), LIST_TIMEOUT)
+    return left
+
+
+def _take(selector: selectors.BaseSelector, key: selectors.SelectorKey) -> None:
+    """Move what the stream has ready into its buffer, and let go of a stream that ended."""
+    chunk = os.read(key.fd, _CHUNK)
+    if not chunk:
+        selector.unregister(key.fileobj)
+    buffer = cast(bytearray, key.data)
+    buffer.extend(chunk)
+    if len(buffer) > LIST_LIMIT:
+        raise _TooLong
+
+
+def _read(
+    process: subprocess.Popen[bytes], command: Sequence[str], deadline: float
+) -> tuple[bytes, bytes]:
+    """What the command wrote to stdout and stderr until both ended, or until it exited and
+    nothing more was ready: a process it left behind may hold them open for ever."""
+    out, err = bytearray(), bytearray()
+    with selectors.DefaultSelector() as selector:
+        for stream, buffer in ((process.stdout, out), (process.stderr, err)):
+            if stream is not None:
+                selector.register(stream, selectors.EVENT_READ, buffer)
+        while selector.get_map():
+            exited = process.poll() is not None
+            ready = selector.select(0 if exited else min(_left(command, deadline), _POLL))
+            if exited and not ready:
+                break
+            for key, _ in ready:
+                _take(selector, key)
+    return bytes(out), bytes(err)
 
 
 def _answer(command: Sequence[str]) -> tuple[int, str, str]:
@@ -442,17 +543,20 @@ def _answer(command: Sequence[str]) -> tuple[int, str, str]:
         stderr=subprocess.PIPE,
         start_new_session=True,
     )
+    deadline = time.monotonic() + LIST_TIMEOUT
     try:
-        out, err = process.communicate(timeout=LIST_TIMEOUT)
+        out, err = _read(process, command, deadline)
+        code = process.wait(timeout=_left(command, deadline))
     except BaseException:
         _stop(process)
         raise
-    return process.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+    _release(process)
+    return code, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 
 
 def _last_line(*outputs: str) -> str:
     lines = [line.strip() for output in outputs for line in output.splitlines() if line.strip()]
-    return lines[-1] if lines else "it printed nothing"
+    return _safe(lines[-1]) if lines else "it printed nothing"
 
 
 def _ids(out: str) -> set[str]:
@@ -461,12 +565,14 @@ def _ids(out: str) -> set[str]:
     return {word for word in first if _NAME.fullmatch(word)}
 
 
-def _listed(command: Sequence[str]) -> set[str]:
-    shown = " ".join(command)
+def _listed(command: Sequence[str], shown: str) -> set[str]:
     try:
         code, out, err = _answer(command)
     except subprocess.TimeoutExpired:
         raise _Unread(f"'{shown}' did not answer within {LIST_TIMEOUT:g} seconds") from None
+    except _TooLong:
+        why = f"printed more than {LIST_LIMIT} bytes, too much for a model list"
+        raise _Unread(f"'{shown}' {why}") from None
     except OSError as error:
         raise _Unread(f"'{shown}' could not start: {error}") from error
     if code != 0:
@@ -479,7 +585,7 @@ def _listed(command: Sequence[str]) -> set[str]:
 def _cells(table: Table, host: str) -> list[tuple[str, str, Role]]:
     """(family, role, what it runs on) for each role that has a model, in the families the
     host runs."""
-    families = table.words("hosts", host, "families") or table.names("families")
+    families = _runs(table, host) or table.names("families")
     cells = [(family, name, _role(table, family, name)) for family in families for name in ROLES]
     return [cell for cell in cells if cell[2].model != INHERIT]
 
@@ -511,11 +617,12 @@ def _check_host(table: Table, host: str) -> _Checked:
     if shutil.which(command[0]) is None:
         why = f"'{command[0]}' is not installed here, so its model list was not read"
         return _Checked(host, "skip", [why])
+    shown = _safe(" ".join(command))
     try:
-        listed = _listed(command)
+        listed = _listed(command, shown)
     except _Unread as error:
         return _Checked(host, "unread", [str(error)])
-    return _compared(table, host, listed, " ".join(command))
+    return _compared(table, host, listed, shown)
 
 
 def _hosts(done: Sequence[_Checked], *statuses: str) -> list[str]:
@@ -559,7 +666,7 @@ def _check(table: Table, options: Options) -> Verdict:
 def run(options: Options) -> Verdict:
     if not options.check:
         return _show(load(), options)
-    if options.family or options.model or options.role or options.json:
+    if options.family or options.model or options.json:
         raise UsageError(
             "--check takes no other option than --host",
             f"run {_AGAIN} --check, or {_AGAIN} --check --host <name> for one host",
@@ -571,11 +678,6 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--family", metavar="NAME", help="the model family of the session")
     parser.add_argument(
         "--model", metavar="ID", help="the model ID of the session: its prefix names the family"
-    )
-    parser.add_argument(
-        "--role",
-        choices=(*ROLES, *ALIASES),
-        help="print this role only (verifier runs on review, qa on code)",
     )
     parser.add_argument(
         "--host",
