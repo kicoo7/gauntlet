@@ -38,12 +38,43 @@ _ON_BASE = {
 }
 _NOW = {"failed": "fails", "skipped": "is skipped"}
 _MESSAGE_LIMIT = 200
-_SUPPORT_DIRS = frozenset(
-    {"test", "tests", "spec", "specs", "__tests__", "fixtures", "__fixtures__", "__mocks__"}
+_ERROR_LINE = re.compile(
+    r"^(?:E\s+)?([A-Za-z_]*Error|Cannot find|Failed to (?:load|resolve)|ENOENT)\b"
 )
-_SUPPORT_FILES = frozenset({"conftest.py"})
-_RELATIVE_SPEC = re.compile(r"(?<![A-Za-z0-9_./-])(\.\.?/[^\s'\"`()[\]{},;:]+)")
-_ERROR_LINE = re.compile(r"^(?:E\s+)?([A-Za-z_]*Error|Cannot find|Failed to load|ENOENT)\b")
+_JS_TO_TS = {".js": ".ts", ".jsx": ".tsx", ".mjs": ".mts", ".cjs": ".cts"}
+_ALIAS_PREFIXES = ("@/", "~/", "#/", "#")
+_LOAD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "js-missing",
+        re.compile(
+            r"Cannot find module ['\"](?P<spec>[^'\"]+)['\"] from ['\"](?P<importer>[^'\"]+)['\"]"
+        ),
+    ),
+    (
+        "js-missing",
+        re.compile(
+            r"Cannot find (?:module|package) ['\"](?P<spec>[^'\"]+)['\"]"
+            r"(?: imported from (?P<importer>\S+))?"
+        ),
+    ),
+    (
+        "js-missing",
+        re.compile(
+            r"Failed to resolve import ['\"](?P<spec>[^'\"]+)['\"] "
+            r"from ['\"](?P<importer>[^'\"]+)['\"]"
+        ),
+    ),
+    (
+        "js-missing",
+        re.compile(r"Failed to load url (?P<spec>\S+).*?(?:imported from|in) (?P<importer>\S+)"),
+    ),
+    ("py-missing", re.compile(r"No module named ['\"](?P<spec>[^'\"]+)['\"]")),
+    (
+        "py-symbol",
+        re.compile(r"cannot import name ['\"][^'\"]+['\"] from ['\"](?P<spec>[^'\"]+)['\"]"),
+    ),
+)
+_LINK_HINT = " (add gitignored generated files to linkPaths in .gauntlet.json if needed)"
 
 
 class _NoReport(Exception):
@@ -68,74 +99,161 @@ class _Base:
         return "mixed" if found else "absent"
 
 
-def _is_test_support(path: str) -> bool:
-    parts = PurePosixPath(path).parts
-    if parts[-1] in _SUPPORT_FILES:
-        return True
-    return any(part.lower() in _SUPPORT_DIRS for part in parts[:-1])
-
-
-def _test_support_files(context: Context) -> list[str]:
+def _product_changes(context: Context, promoted: frozenset[str]) -> tuple[list[str], list[str]]:
+    """(all changed product files, newly added product files absent from the base commit)."""
     tests = set(context.tests)
-    return [name for name in context.changed if name not in tests and _is_test_support(name)]
+    changed = [
+        name
+        for name in context.changed
+        if name not in tests and (not is_test_support(name) or name in promoted)
+    ]
+    base_files = set(git_ops.files_at(context.root, context.base))
+    added = [name for name in changed if name not in base_files]
+    return changed, added
 
 
-def _product_changes(context: Context) -> list[str]:
-    tests = set(context.tests)
-    return [name for name in context.changed if name not in tests and not _is_test_support(name)]
+def _strip_tree(text: str, tree_root: Path | None) -> str:
+    if tree_root is None:
+        return text
+    for prefix in dict.fromkeys((f"{tree_root}/", f"{tree_root.resolve()}/")):
+        text = text.replace(prefix, "")
+    return text
 
 
-def _error_summary(error: LoadError) -> str:
-    if error.text:
+def _main_error_line(error: LoadError, tree_root: Path | None = None) -> str:
+    for block in (error.text, error.message):
+        if not block:
+            continue
         matched = [
             line.strip().removeprefix("E").strip()
-            for line in error.text.splitlines()
+            for line in block.splitlines()
             if _ERROR_LINE.match(line.strip())
         ]
         if matched:
-            return matched[-1][:_MESSAGE_LIMIT]
-    return error.message[:_MESSAGE_LIMIT]
+            return _strip_tree(matched[-1], tree_root)
+    return _strip_tree(error.message.splitlines()[0] if error.message else "", tree_root)
 
 
-def _file_identifiers(path: str) -> set[str]:
+def _clean_importer(raw: str, tree_root: Path | None) -> str:
+    cleaned = _strip_tree(raw.strip().strip("'\"`(),:;"), tree_root)
+    cleaned = cleaned.removeprefix("file://")
+    cleaned = _strip_tree(cleaned, tree_root)
+    return cleaned.removeprefix("./")
+
+
+def _js_stems(path: str) -> set[str]:
     pure = PurePosixPath(path)
     no_ext = path[: -len(pure.suffix)] if pure.suffix else path
-    names = {path, no_ext}
+    stems = {path, no_ext}
     if pure.stem == "index" and pure.parent != PurePosixPath("."):
-        names.add(pure.parent.as_posix())
-    if path.endswith(".py"):
-        mod = no_ext.removesuffix("/__init__")
-        names.add(mod.replace("/", "."))
-        if mod.startswith("src/"):
-            names.add(mod[4:].replace("/", "."))
-    return {name for name in names if name}
+        stems.add(pure.parent.as_posix())
+    return stems
 
 
-def _names_changed_file(test_file: str, text: str, changed: Sequence[str]) -> bool:
-    if not changed:
-        return False
-    idents = {ident for path in changed for ident in _file_identifiers(path)}
-    for ident in idents:
-        if re.search(rf"(?<![A-Za-z0-9_./-]){re.escape(ident)}(?![A-Za-z0-9_./-])", text):
-            return True
-    base_dir = posixpath.dirname(test_file)
-    for found in _RELATIVE_SPEC.findall(text):
-        resolved = posixpath.normpath(posixpath.join(base_dir, found)).removeprefix("./")
-        if resolved in idents:
-            return True
+def _js_spec_variants(spec: str) -> set[str]:
+    pure = PurePosixPath(spec)
+    variants = {spec}
+    if pure.suffix in _JS_TO_TS:
+        stem = spec[: -len(pure.suffix)]
+        variants.add(stem)
+        variants.add(stem + _JS_TO_TS[pure.suffix])
+    return variants
+
+
+def _strip_alias(spec: str) -> str:
+    for prefix in _ALIAS_PREFIXES:
+        if spec.startswith(prefix):
+            return spec[len(prefix) :].removeprefix("./")
+    return spec.removeprefix("./")
+
+
+def _matches_js(spec: str, importer: str, candidates: Sequence[str]) -> bool:
+    stems = {stem for path in candidates for stem in _js_stems(path)}
+    if spec.startswith("."):
+        base_dir = posixpath.dirname(importer)
+        return any(
+            posixpath.normpath(posixpath.join(base_dir, v)).removeprefix("./") in stems
+            for v in _js_spec_variants(spec)
+        )
+    return any(
+        v in stems or any(stem.endswith(f"/{v}") for stem in stems)
+        for v in _js_spec_variants(_strip_alias(spec))
+    )
+
+
+def _py_modules(path: str) -> set[str]:
+    if not path.endswith(".py"):
+        return set()
+    mod = path[:-3].removesuffix("/__init__")
+    parts = [part for part in mod.split("/") if part]
+    modules: set[str] = set()
+    for index in range(len(parts)):
+        dotted = ".".join(parts[index:])
+        modules.add(dotted)
+    return modules
+
+
+def _matches_py(spec: str, candidates: Sequence[str]) -> bool:
+    modules = {mod for path in candidates for mod in _py_modules(path)}
+    return spec in modules or any(mod.startswith(f"{spec}.") for mod in modules)
+
+
+def _importer_allowed(
+    importer: str, test_file: str, changed: set[str], promoted: frozenset[str]
+) -> bool:
+    if importer == test_file:
+        return True
+    return importer in changed and is_test_support(importer) and importer not in promoted
+
+
+def _is_expected_load_error(
+    error: LoadError,
+    context: Context,
+    product_changed: Sequence[str],
+    product_added: Sequence[str],
+    promoted: frozenset[str],
+    tree_root: Path | None,
+) -> bool:
+    line = _main_error_line(error, tree_root)
+    for kind, pattern in _LOAD_PATTERNS:
+        match = pattern.search(line)
+        if match is None:
+            continue
+        spec = match.group("spec")
+        raw_imp = match.groupdict().get("importer")
+        importer = _clean_importer(raw_imp, tree_root) if raw_imp else error.file
+        if not _importer_allowed(importer, error.file, set(context.changed), promoted):
+            return False
+        if kind == "js-missing":
+            return _matches_js(spec, importer, product_added)
+        if kind == "py-missing":
+            return _matches_py(spec, product_added)
+        return _matches_py(spec, product_changed)
     return False
 
 
-def _base(report: Report, changed: Sequence[str]) -> _Base:
+def _base(
+    report: Report,
+    context: Context,
+    product_changed: Sequence[str],
+    product_added: Sequence[str],
+    promoted: frozenset[str],
+    tree_root: Path | None,
+) -> _Base:
     states: dict[tuple[str, str], frozenset[str]] = {}
     for case in report.tests:
         key = (case.file, case.full_name)
         states[key] = states.get(key, frozenset()) | {case.status}
-    unloaded = {error.file: _error_summary(error) for error in report.load_errors}
+    unloaded = {
+        error.file: _main_error_line(error, tree_root)[:_MESSAGE_LIMIT]
+        for error in report.load_errors
+    }
     accepted = frozenset(
         error.file
         for error in report.load_errors
-        if _names_changed_file(error.file, f"{error.message}\n{error.text}", changed)
+        if _is_expected_load_error(
+            error, context, product_changed, product_added, promoted, tree_root
+        )
     )
     return _Base(unloaded, accepted, states)
 
@@ -165,13 +283,12 @@ def _place_test(source: Path, target: Path, inside: Path) -> None:
     shutil.copyfile(source, target)
 
 
-def _copy_tests(context: Context, tree: Path) -> None:
+def _copy_tests(context: Context, tree: Path, promoted: frozenset[str]) -> None:
     inside = tree.resolve()
     names = dict.fromkeys(
         [
             *context.tests,
-            *(n for n in context.changed if is_test_support(n)),
-            *_test_support_files(context),
+            *(n for n in context.changed if is_test_support(n) and n not in promoted),
         ]
     )
     for name in names:
@@ -183,15 +300,15 @@ def _copy_tests(context: Context, tree: Path) -> None:
             ) from error
 
 
-def _base_report(context: Context, line: str) -> Report:
+def _base_report(context: Context, line: str, promoted: frozenset[str]) -> tuple[Report, Path]:
     name = f"gate-{context.base[:12]}-{secrets.token_hex(3)}"
     settings = context.settings
     tree = git_ops.create_tree(
         context.root, context.base, name, settings.dep_dirs, settings.link_paths
     )
     try:
-        _copy_tests(context, tree)
-        return _run(context, line, tree, "the base commit", "base")
+        _copy_tests(context, tree, promoted)
+        return _run(context, line, tree, "the base commit", "base"), tree
     finally:
         git_ops.remove_tree(context.root, name, settings.dep_dirs)
 
@@ -216,7 +333,7 @@ def _run_locked_tree(
     promoted: frozenset[str],
     side: str,
     tag: str,
-) -> Report:
+) -> tuple[Report, Path]:
     settings = context.settings
     name = f"gate-{tag}-{secrets.token_hex(3)}"
     tree = git_ops.create_tree(
@@ -225,7 +342,7 @@ def _run_locked_tree(
     try:
         present = _test_and_support_at(context.root, settings, base_commit, promoted)
         git_ops.rewind_files(tree, lock_sha, sorted(present - lock_files), sorted(lock_files))
-        return _run(context, line, tree, side, tag)
+        return _run(context, line, tree, side, tag), tree
     finally:
         git_ops.remove_tree(context.root, name, settings.dep_dirs)
 
@@ -255,9 +372,11 @@ def _tests_of(scenario: Scenario, head: Report) -> list[Case]:
 
 def _base_detail(case: Case, base: _Base) -> str:
     state = base.state(case)
-    label = _ON_BASE[state]
-    message = base.unloaded.get(case.file, "")
-    return f"{label}: {message}" if message else label
+    text = _ON_BASE[state]
+    if state in ("unloaded", "unloaded-unrelated") and (message := base.unloaded.get(case.file)):
+        hint = _LINK_HINT if state == "unloaded-unrelated" else ""
+        return f"{text}: {message}{hint}"
+    return text
 
 
 def _unproven(scenario: Scenario, head: Report, base: _Base) -> str | None:
@@ -301,19 +420,21 @@ def _group_by_lock(
 def _run_group(
     context: Context, line: str, lock_sha: str | None, group_files: tuple[str, ...]
 ) -> tuple[Report, _Base]:
-    product = _product_changes(context)
-    if lock_sha is None:
-        return _run(context, line, context.root, "HEAD", "head"), _base(
-            _base_report(context, line), product
-        )
     promoted = product_support_files(context.root, context.settings, context.changed)
+    product_changed, product_added = _product_changes(context, promoted)
+    if lock_sha is None:
+        head = _run(context, line, context.root, "HEAD", "head")
+        base_report, base_tree = _base_report(context, line, promoted)
+        return head, _base(
+            base_report, context, product_changed, product_added, promoted, base_tree
+        )
     run_ctx = replace(context, tests=group_files)
     lock_support = _test_and_support_at(context.root, context.settings, lock_sha, promoted)
     head_sha = git_ops.git("rev-parse", "HEAD", cwd=context.root).strip()
-    head = _run_locked_tree(
+    head, _ = _run_locked_tree(
         run_ctx, line, head_sha, lock_sha, lock_support, promoted, "HEAD", f"head-{lock_sha[:8]}"
     )
-    base_report = _run_locked_tree(
+    base_report, base_tree = _run_locked_tree(
         run_ctx,
         line,
         context.base,
@@ -323,7 +444,7 @@ def _run_group(
         "the base commit",
         f"base-{lock_sha[:8]}",
     )
-    return head, _base(base_report, product)
+    return head, _base(base_report, context, product_changed, product_added, promoted, base_tree)
 
 
 def _unloaded_entries(found: Sequence[Scenario], head: Report, base: _Base) -> list[str]:

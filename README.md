@@ -647,7 +647,7 @@ A test belongs to scenario `S1` when its full name holds `S1` as a whole word: `
 
 The gate runs `commands.scenarioTest` twice: in the checkout, and in a throwaway tree of the base commit that got the present version of every changed test file. Both runs write a report to `{out}` in the JSON shape that Jest (`--json`) and Vitest (`--reporter=json`) share. Only the reports count, the command's exit code does not.
 
-- Every test of a scenario must pass now and fail on the base commit. A test file that does not load on the base commit counts as failing there.
+- Every test of a scenario must pass now and fail on the base commit. A test file that does not load on the base commit counts as failing there only when the load error is a missing or newly exported product module added by the branch (and the error is printed); an unrelated base load error fails the check and suggests adding gitignored generated files to `linkPaths`.
 - Every test of a scenario tagged `@passes-on-base` on the line above it must pass now and on the base commit. Use the tag for behaviour that exists already and must stay.
 - A scenario without a test fails, and so does a story that changed no test file.
 

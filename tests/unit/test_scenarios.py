@@ -653,3 +653,121 @@ def test_a_python_test_failing_to_load_an_unrelated_module_fails(
     assert result.code == 1
     assert "does not load on the base for an unrelated reason" in result.out
     assert "No module named 'generated'" in result.out
+    assert "linkPaths" in result.out
+
+
+def test_ac1_jest_code_frame_and_product_importing_generated_fail(
+    js_repo: Repo, run_cli: RunCli, tmp_path: Path
+) -> None:
+    # A Jest load error whose code frame mentions changed src/discount.ts, while the real error
+    # is an unrelated missing module (generated/client) OR imported from src/discount.ts.
+    report_script = tmp_path / "jest_like.py"
+    report_script.write_text(
+        "import json, pathlib, sys\n"
+        "out, test_file = pathlib.Path(sys.argv[1]), sys.argv[2]\n"
+        "abs_test = str(pathlib.Path(test_file).resolve())\n"
+        "if pathlib.Path('src/discount.ts').is_file():\n"
+        "    c = {'ancestorTitles': [], 'title': 'S1 ok', 'fullName': 'S1 ok',\n"
+        "         'status': 'passed', 'failureMessages': []}\n"
+        "    res = {'name': abs_test, 'status': 'passed', 'message': '', 'assertionResults': [c]}\n"
+        "else:\n"
+        "    msg = (\n"
+        '        "● Test suite failed to run\\n\\n"\n'
+        "        \"Cannot find module './generated/client' from 'src/discount.ts'\\n\"\n"
+        "        \"  1 | import { discount } from '../src/discount';\\n\"\n"
+        "    )\n"
+        "    res = {'name': abs_test, 'status': 'failed', 'message': msg, 'assertionResults': []}\n"
+        "out.write_text(json.dumps({'testResults': [res]}), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(report_script))} {{out}} {{tests}}"
+    story(js_repo, S1, plan="```gherkin\nScenario: S1 ok\n```\n", command=cmd)
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 1
+    assert "does not load on the base for an unrelated reason" in result.out
+    assert "linkPaths" in result.out
+
+
+@pytest.mark.parametrize(
+    ("spec", "product_file"),
+    [
+        ("@/lib/discount", "src/lib/discount.ts"),
+        ("../src/discount.js", "src/discount.ts"),
+    ],
+    ids=["at-alias", "nodenext-js-to-ts"],
+)
+def test_ac2_aliases_and_nodenext_js_specifiers_are_accepted(
+    js_repo: Repo, run_cli: RunCli, tmp_path: Path, spec: str, product_file: str
+) -> None:
+    report_script = tmp_path / "vitest_like.py"
+    report_script.write_text(
+        "import json, pathlib, sys\n"
+        "out, test_file = pathlib.Path(sys.argv[1]), sys.argv[2]\n"
+        "abs_test = str(pathlib.Path(test_file).resolve())\n"
+        f"if pathlib.Path({product_file!r}).is_file():\n"
+        "    c = {'ancestorTitles': [], 'title': 'S1 ok', 'fullName': 'S1 ok',\n"
+        "         'status': 'passed', 'failureMessages': []}\n"
+        "    res = {'name': abs_test, 'status': 'passed', 'message': '', 'assertionResults': [c]}\n"
+        "else:\n"
+        f'    msg = f"Failed to load url {spec} (resolved id: {spec}) in {{abs_test}}"\n'
+        "    res = {'name': abs_test, 'status': 'failed', 'message': msg, 'assertionResults': []}\n"
+        "out.write_text(json.dumps({'testResults': [res]}), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(report_script))} {{out}} {{tests}}"
+    js_repo.story_branch()
+    js_repo.write(".gauntlet.json", json.dumps({"commands": {"scenarioTest": cmd}}))
+    js_repo.write(product_file, "export const discount = (n: number) => n * 0.9;\n")
+    js_repo.write("tests/discount.test.ts", "// test\n")
+    js_repo.commit("Add product and test")
+    js_repo.write(".gauntlet/plan.md", "```gherkin\nScenario: S1 ok\n```\n")
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 0
+    assert "does not load on the base" in result.out
+    # AC5: throwaway tree path is stripped from the printed error.
+    assert "gauntlet/trees/" not in result.out
+
+
+def test_ac2_uv_workspace_python_layout_is_accepted(python_repo: Repo, run_cli: RunCli) -> None:
+    pytest_cmd = (
+        f"PYTHONPATH=packages/a/src {shlex.quote(sys.executable)} -m pytest -q -p no:cacheprovider "
+        "--continue-on-collection-errors --junitxml={out} {tests}"
+    )
+    python_repo.story_branch()
+    python_repo.write(".gauntlet.json", json.dumps({"commands": {"scenarioTest": pytest_cmd}}))
+    python_repo.write("packages/a/src/pkg/__init__.py", "")
+    python_repo.write("packages/a/src/pkg/discount.py", "def apply(x: int) -> int:\n    return x\n")
+    python_repo.write(
+        "tests/test_pkg.py",
+        "from pkg.discount import apply\n\ndef test_s1_ws() -> None:\n    assert apply(1) == 1\n",
+    )
+    python_repo.commit("Add workspace package")
+    python_repo.write(".gauntlet/plan.md", "```gherkin\nScenario: S1 ws\n```\n")
+
+    result = gate(run_cli, python_repo)
+
+    assert result.code == 0
+    assert "No module named 'pkg'" in result.out
+
+
+def test_ac3_src_fixtures_product_file_is_not_copied_to_base_tree(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    # src/fixtures/prices.ts is product code (not test support), so it must NOT be copied to base.
+    js_repo.story_branch()
+    js_repo.write(".gauntlet.json", json.dumps({"commands": {"scenarioTest": SCENARIO_TEST}}))
+    js_repo.write("src/fixtures/prices.ts", "export const PRICES = [100];\n")
+    js_repo.write(
+        TEST_FILE,
+        "test S1 reads prices | src/fixtures/prices.ts | PRICES\n",
+    )
+    js_repo.commit("Add product file under src/fixtures")
+    js_repo.write(".gauntlet/plan.md", "```gherkin\nScenario: S1 reads prices\n```\n")
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 0
