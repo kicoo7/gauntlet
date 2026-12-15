@@ -226,6 +226,24 @@ def test_a_running_clock_past_the_cap_stops_a_status(
     assert "more than 5 (coderTimeboxMin)" in result.out
 
 
+def test_the_caps_are_reached_only_beyond_them(
+    js_repo: Repo, run_cli: RunCli, fake_time: FakeTime
+) -> None:
+    story(js_repo)
+    run(run_cli, js_repo, "clock", "resume")
+    fake_time.wait(60)
+
+    at_the_caps = run(run_cli, js_repo, "clock", "pause", "--tokens", "1000000")
+    one_more = run(run_cli, js_repo, "clock", "pause", "--tokens", "1")
+
+    assert at_the_caps.code == 0
+    assert at_the_caps.out.startswith(
+        f"Coder clock of part 1 of '{BRANCH}': paused, 60.0 of 60 minutes, 1000000 of 1000000"
+    )
+    assert one_more.code == 3
+    assert "more than 1000000 (coderTokenCap)" in one_more.out
+
+
 def test_tokens_must_be_a_whole_number_and_go_with_a_pause_only(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
@@ -336,6 +354,7 @@ def test_a_failing_gate_beyond_the_time_cap_stops(
         "STOP: the Coder worked 75.0 minutes, more than 60 (coderTimeboxMin)"
     )
     assert result.next_lines[0].startswith(STOP)
+    assert json.loads(as_json.out)["ok"] is False
     assert json.loads(as_json.out)["stop"] == [
         "the Coder worked 75.0 minutes, more than 60 (coderTimeboxMin)"
     ]
@@ -414,6 +433,7 @@ def test_no_token_notice_once_a_pause_passed_a_token_count_or_without_a_clock(
     js_repo.write(js_repo.source, "export const total = 1;\n")
     js_repo.commit("Change the cart")
     without = run(run_cli, js_repo, "gate", "--fast")
+    run(run_cli, js_repo, "clock", "resume")
     run(run_cli, js_repo, "clock", "pause", "--tokens", "5", "--part", "2")
 
     counted = run(run_cli, js_repo, "gate", "--fast")
@@ -512,6 +532,8 @@ def test_approve_plan_records_the_plan_the_local_files_and_the_commit(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     story(js_repo)
+    js_repo.write(".env.example", "TOKEN=\n")
+    js_repo.commit("Show the settings")
     js_repo.write(".env", "TOKEN=abc\n")
     js_repo.write(".env.local", "X=1\n")
     head = js_repo.head()
