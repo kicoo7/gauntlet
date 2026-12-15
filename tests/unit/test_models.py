@@ -1,3 +1,4 @@
+import gc
 import importlib.resources
 import json
 import os
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import time
 import tomllib
+import warnings
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -702,6 +704,20 @@ def test_a_very_long_option_value_is_not_searched_or_shown(
     assert max(searched) <= 500
 
 
+@pytest.mark.parametrize(
+    ("length", "shown"), [(498, '"' + "m" * 498 + '"'), (499, "[501 characters, not shown]")]
+)
+def test_a_text_of_up_to_500_characters_is_shown(run: Models, length: int, shown: str) -> None:
+    result = run("--model", "m" * length, "--json")
+
+    assert result.code == 0
+    assert result.next_lines == [
+        f"next: keep the session model for every subagent and say so: the prefix of the model "
+        f"{shown} names no family with defaults (the families with defaults are "
+        f"{', '.join(FAMILIES)})"
+    ]
+
+
 @pytest.mark.parametrize(("length", "code"), [(200, 0), (201, 2)])
 def test_a_name_is_at_most_200_characters_long(
     run: Models, home: Path, length: int, code: int
@@ -1253,49 +1269,92 @@ def test_check_stops_a_list_command_that_prints_without_end(
     assert _gone(int(started.read_text(encoding="utf-8")))
 
 
-def test_check_reads_a_list_of_up_to_one_mebibyte(
+def test_check_reads_a_list_that_is_as_long_as_the_limit(
     run: Models, bin_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     install_agy(bin_dir, tmp_path, AGY_LIST)
     monkeypatch.setattr(models, "LIST_LIMIT", len(AGY_LIST.encode()))
 
-    assert models.LIST_LIMIT != 1024 * 1024
     assert run("--check", "--host", "antigravity").code == 0
 
 
-def test_check_does_not_search_or_show_a_very_long_line_of_a_list_command(
-    run: Models, home: Path, bin_dir: Path, searched: list[int]
+def test_check_reads_at_most_one_mebibyte_from_a_list_command() -> None:
+    assert models.LIST_LIMIT == 1024 * 1024
+
+
+def test_check_stops_a_list_command_that_closed_its_output_and_stays(
+    run: Models, bin_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    started = tmp_path / "started.pid"
     add_script(
-        bin_dir,
-        "other-host",
-        f"{PYTHON} -c \"import sys; sys.stderr.write('a' * 100000)\"\nexit 3",
+        bin_dir, "agy", f"echo $$ > {shlex.quote(str(started))}\nexec >&- 2>&-\n/bin/sleep 60"
     )
-    own(home, '[hosts.other]\nmodels_command = ["other-host", "--list"]\n')
+    monkeypatch.setattr(models, "LIST_TIMEOUT", 3)
+    begun = time.monotonic()
 
-    result = run("--check", "--host", "other")
+    result = run("--check", "--host", "antigravity")
 
     assert result.code == 1
     assert result.out.splitlines() == [
-        "FAIL other: 'other-host --list' exited with 3: [100000 characters, not shown]"
+        "FAIL antigravity: 'agy models' did not answer within 3 seconds"
     ]
-    assert max(searched) <= 500
+    assert time.monotonic() - begun < 20
+    assert _gone(int(started.read_text(encoding="utf-8")))
 
 
-def test_check_does_not_search_or_show_a_very_long_command(
-    run: Models, home: Path, bin_dir: Path, searched: list[int]
+def test_check_reports_the_time_limit_when_the_group_of_the_command_refuses_the_signal(
+    run: Models, bin_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    add_script(bin_dir, "other-host", "exit 4")
-    words = ", ".join(['"other-host"', *['"' + "w" * 199 + '"'] * 20])
-    own(home, f"[hosts.other]\nmodels_command = [{words}]\n")
+    def refuse(group: int, sent: int) -> None:
+        raise PermissionError(1, "Operation not permitted")
 
-    result = run("--check", "--host", "other")
+    add_script(bin_dir, "agy", "/bin/sleep 2")
+    monkeypatch.setattr(models, "LIST_TIMEOUT", 1)
+    monkeypatch.setattr(os, "killpg", refuse)
+
+    result = run("--check", "--host", "antigravity")
 
     assert result.code == 1
     assert result.out.splitlines() == [
-        "FAIL other: '[4010 characters, not shown]' exited with 4: it printed nothing"
+        "FAIL antigravity: 'agy models' did not answer within 1 seconds"
     ]
-    assert max(searched) <= 500
+
+
+def unclosed(run: Models) -> list[str]:
+    """What Python warns of after a check of Antigravity: an open pipe, or a command that was
+    not waited for."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        run("--check", "--host", "antigravity")
+        gc.collect()
+    return [str(one.message) for one in caught if one.category is ResourceWarning]
+
+
+def test_check_leaves_no_pipe_open_after_it_read_a_list(
+    run: Models, bin_dir: Path, tmp_path: Path
+) -> None:
+    install_agy(bin_dir, tmp_path, AGY_LIST)
+
+    assert unclosed(run) == []
+
+
+def test_check_leaves_no_pipe_open_when_a_process_of_the_command_still_holds_it(
+    run: Models, bin_dir: Path, tmp_path: Path, leave_behind: str
+) -> None:
+    listed = tmp_path / "agy-list.txt"
+    listed.write_text(AGY_LIST, encoding="utf-8")
+    add_script(bin_dir, "agy", f"{leave_behind}\n/bin/cat {shlex.quote(str(listed))}")
+
+    assert unclosed(run) == []
+
+
+def test_check_leaves_no_pipe_open_and_no_command_running_after_the_time_limit(
+    run: Models, bin_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_script(bin_dir, "agy", "/bin/sleep 60")
+    monkeypatch.setattr(models, "LIST_TIMEOUT", 1)
+
+    assert unclosed(run) == []
 
 
 def _gone(pid: int) -> bool:
@@ -1356,6 +1415,20 @@ def test_check_compares_every_family_on_a_host_that_names_none(
         if FAMILIES[family][role]["model"] not in listed
     ]
     assert "gpt plan" in result.out
+
+
+def test_check_takes_the_families_of_a_host_in_any_case(
+    run: Models, home: Path, bin_dir: Path, tmp_path: Path
+) -> None:
+    install_agy(bin_dir, tmp_path, AGY_LIST)
+    own(home, '[hosts.antigravity]\nfamilies = ["Gemini"]\n')
+
+    result = run("--check", "--host", "antigravity")
+
+    assert result.code == 0
+    assert result.out.splitlines() == [
+        "PASS antigravity: 'agy models' lists the model of each of the 3 roles of gemini"
+    ]
 
 
 def test_check_skips_a_host_whose_families_have_no_model(
