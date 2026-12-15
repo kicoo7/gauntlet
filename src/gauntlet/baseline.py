@@ -184,7 +184,9 @@ def _type_errors(root: Path, tree: Path, settings: Config, base_sha: str, line: 
         context = Context(tree, settings, base_sha, (), (), (), Path(scratch).resolve())
         try:
             expanded = gate_checks.expand(line, context, context.scratch / "types.json")
-            ran = gate_checks.run_shell(expanded, tree, settings.env_keep)
+            ran = gate_checks.run_shell(
+                expanded, tree, settings.env_keep, git_ops.tree_env(root, tree, settings.dep_dirs)
+            )
         except UsageError as error:
             return BaseTypes(unmeasured=str(error))
     found = type_reports.diagnostics(ran.output, tree, root)

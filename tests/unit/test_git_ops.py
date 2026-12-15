@@ -1069,3 +1069,187 @@ def test_tree_create_rejects_reserved_gate_and_baseline_prefixes(
         res = run_cli("tree", "create", "--ref", "HEAD", "--name", bad, cwd=js_repo.root)
         assert res.code == 2
         assert "reserved prefix" in res.err
+
+
+def test_tree_env_returns_empty_when_venv_is_not_linked(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    tree = tmp_path / "tree"
+    root.mkdir()
+    tree.mkdir()
+    (root / ".venv").mkdir()
+    (root / ".venv" / "pyvenv.cfg").write_text("version = 3.12.0\n", encoding="utf-8")
+
+    # Absent .venv in tree
+    assert git_ops.tree_env(root, tree) == {}
+
+    # Unlinked (real directory) .venv in tree is also ignored
+    (tree / ".venv").mkdir()
+    (tree / ".venv" / "pyvenv.cfg").write_text("version = 3.12.0\n", encoding="utf-8")
+    assert git_ops.tree_env(root, tree) == {}
+
+
+def test_tree_env_sets_uv_no_sync_and_maps_editable_pth_paths_into_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "root"
+    tree = tmp_path / "tree"
+    outside = tmp_path / "outside"
+    for folder in (root / "src", root / "extra", tree / "src", tree / "extra", outside):
+        folder.mkdir(parents=True)
+    (root / ".venv").mkdir()
+    (root / ".venv" / "pyvenv.cfg").write_text("version = 3.12.0\n", encoding="utf-8")
+    site_dir = root / ".venv" / "lib" / "python3.12" / "site-packages"
+    site_dir.mkdir(parents=True)
+    # Includes duplicate entry and a venv-internal path (which must be skipped).
+    (site_dir / "editable.pth").write_text(
+        f"# editable install\n"
+        f"{(root / 'src').resolve()}\n"
+        f"{(root / 'src').resolve()}\n"
+        f"../../../../extra\n"
+        f"{site_dir.resolve()}\n"
+        f"{outside.resolve()}\n",
+        encoding="utf-8",
+    )
+    (tree / ".venv").symlink_to((root / ".venv").resolve())
+    monkeypatch.setenv("PYTHONPATH", "/existing/lib")
+
+    env = git_ops.tree_env(root, tree)
+
+    assert env["UV_NO_SYNC"] == "1"
+    entries = env["PYTHONPATH"].split(os.pathsep)
+    assert entries == [
+        str((tree.parent / f".{tree.name}.py").resolve()),
+        str((tree / "src").resolve()),
+        str((tree / "extra").resolve()),
+        "/existing/lib",
+    ]
+    assert (Path(entries[0]) / "sitecustomize.py").is_file()
+
+
+def test_tree_env_detects_nested_linked_venv(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    tree = tmp_path / "tree"
+    (root / "backend" / ".venv").mkdir(parents=True)
+    (root / "backend" / ".venv" / "pyvenv.cfg").write_text("version = 3.12.0\n", encoding="utf-8")
+    (tree / "backend").mkdir(parents=True)
+    (tree / "backend" / ".venv").symlink_to((root / "backend" / ".venv").resolve())
+
+    env = git_ops.tree_env(root, tree, dep_dirs=("backend/.venv",))
+
+    assert env["UV_NO_SYNC"] == "1"
+    assert "PYTHONPATH" in env
+    assert git_ops.tree_env(root, tree) == {}
+
+
+def test_tree_env_maps_setuptools_and_editables_finders_and_fails_on_strict_or_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    real_root = tmp_path / "real_root"
+    link_root = tmp_path / "link_root"
+    tree = tmp_path / "tree"
+    for folder in (real_root / "src" / "pkg", real_root / "ns" / "sub", tree / "src" / "pkg"):
+        folder.mkdir(parents=True)
+    (real_root / "lib" / "newpkg").mkdir(parents=True)
+    link_root.symlink_to(real_root)
+    (real_root / ".venv").mkdir()
+    (real_root / ".venv" / "pyvenv.cfg").write_text("version = 3.12.0\n", encoding="utf-8")
+    site_dir = real_root / ".venv" / "lib" / "python3.12" / "site-packages"
+    site_dir.mkdir(parents=True)
+    (tree / ".venv").symlink_to((real_root / ".venv").resolve())
+
+    # 1. Setuptools MAPPING + NAMESPACES finder + new HEAD-only folder (must NOT raise)
+    (site_dir / "__editable__.pkg.pth").write_text(
+        "import __editable___pkg_finder; __editable___pkg_finder.install()\n", encoding="utf-8"
+    )
+    (site_dir / "__editable___pkg_finder.py").write_text(
+        f"MAPPING: dict[str, str] = {{\n"
+        f"    'pkg': {str((real_root / 'src' / 'pkg' / '__init__.py').resolve())!r},\n"
+        f"    'newpkg': {str((real_root / 'lib' / 'newpkg' / '__init__.py').resolve())!r},\n"
+        f"}}\n"
+        f"NAMESPACES: dict[str, list[str]] = {{\n"
+        f"    'ns': [{str((real_root / 'ns').resolve())!r}],\n"
+        f"}}\n",
+        encoding="utf-8",
+    )
+    env = git_ops.tree_env(link_root, tree)
+    # Finder installs stay isolated via the shim without exposing unlisted sibling modules.
+    assert env["PYTHONPATH"].split(os.pathsep) == [
+        str((tree.parent / f".{tree.name}.py").resolve())
+    ]
+
+    # 2. Hatchling editables RedirectingFinder
+    (site_dir / "__editable__.pkg.pth").unlink()
+    (site_dir / "__editable___pkg_finder.py").unlink()
+    (site_dir / "_editable_impl_pkg.pth").write_text(
+        "import _editable_impl_pkg\n", encoding="utf-8"
+    )
+    (site_dir / "_editable_impl_pkg.py").write_text(
+        f"F.map_package('pkg', {str((real_root / 'src' / 'pkg').resolve())!r})\n",
+        encoding="utf-8",
+    )
+    env2 = git_ops.tree_env(link_root, tree)
+    assert env2["PYTHONPATH"].split(os.pathsep) == [
+        str((tree.parent / f".{tree.name}.py").resolve())
+    ]
+
+    # 3. Unknown custom finder mentioning checkout path -> UsageError
+    (site_dir / "_editable_impl_pkg.py").write_text(
+        f"CUSTOM = {str(real_root.resolve())!r}\n", encoding="utf-8"
+    )
+    with pytest.raises(UsageError, match="cannot be redirected"):
+        git_ops.tree_env(link_root, tree)
+
+    # 4. Real setuptools strict mode writes a plain-path .pth line under build/__editable__.*
+    (site_dir / "_editable_impl_pkg.pth").unlink()
+    (site_dir / "_editable_impl_pkg.py").unlink()
+    strict_dir = real_root / "build" / "__editable__.pkg-0.1.0-py3-none-any"
+    strict_dir.mkdir(parents=True)
+    (site_dir / "__editable__.pkg-0.1.0.pth").write_text(
+        f"{strict_dir.resolve()}\n", encoding="utf-8"
+    )
+    with pytest.raises(UsageError, match="setuptools strict mode"):
+        git_ops.tree_env(link_root, tree)
+
+
+def test_tree_create_removes_tree_when_tree_env_fails(python_repo: Repo, run_cli: RunCli) -> None:
+    site_dir = python_repo.root / ".venv" / "lib" / "python3.12" / "site-packages"
+    site_dir.mkdir(parents=True, exist_ok=True)
+    strict_dir = python_repo.root / "build" / "__editable__.shop-0.1.0-py3-none-any"
+    strict_dir.mkdir(parents=True, exist_ok=True)
+    (site_dir / "__editable__.shop-0.1.0.pth").write_text(
+        f"{strict_dir.resolve()}\n", encoding="utf-8"
+    )
+
+    failed = run_cli("tree", "create", "--ref", "HEAD", "--name", "badtree", cwd=python_repo.root)
+
+    assert failed.code == 2
+    assert "setuptools strict mode" in failed.err
+    assert "uv sync --reinstall-package" in failed.err
+    assert trees(python_repo) == []
+
+
+def test_sweep_stale_trees_prunes_orphan_python_shim_directory(python_repo: Repo) -> None:
+    folder = git_ops.trees_dir(python_repo.root)
+    orphan_shim = folder / ".gate-dead123456-000001.py"
+    orphan_shim.mkdir(parents=True)
+    (orphan_shim / "sitecustomize.py").write_text("# orphan\n", encoding="utf-8")
+
+    git_ops.sweep_stale_trees(python_repo.root, (".venv",))
+
+    assert not orphan_shim.exists()
+    assert not folder.exists()
+
+
+def test_tree_create_prints_export_env_on_stderr_when_venv_is_linked(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    created = run_cli("tree", "create", "--ref", "HEAD", "--name", "pyt", cwd=python_repo.root)
+
+    assert created.code == 0
+    tree = Path(created.out.strip())
+    assert tree.is_dir()
+    assert "export UV_NO_SYNC=1 PYTHONPATH=" in created.err
+    assert "export the variables above" in created.next_lines[0]
+    assert run_cli("tree", "remove", "pyt", cwd=python_repo.root).code == 0
+    assert not (tree.parent / ".pyt.py").exists()

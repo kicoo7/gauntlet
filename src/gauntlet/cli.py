@@ -1,5 +1,6 @@
 import argparse
 import secrets
+import shlex
 import signal
 import sys
 from collections.abc import Callable, Generator, Sequence
@@ -64,7 +65,21 @@ def _tree_create(args: argparse.Namespace) -> Outcome:
             "pick a --name that does not start with 'gate-' or 'baseline-'",
         )
     name = args.name or f"{commit[:12]}-{secrets.token_hex(3)}"
-    print(git_ops.create_tree(root, commit, name, settings.dep_dirs, settings.link_paths))
+    tree = git_ops.create_tree(root, commit, name, settings.dep_dirs, settings.link_paths)
+    try:
+        env = git_ops.tree_env(root, tree, settings.dep_dirs)
+    except BaseException:
+        git_ops.remove_tree(root, name, settings.dep_dirs)
+        raise
+    print(tree)
+    if env:
+        exports = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
+        print(f"export {exports}", file=sys.stderr)
+        return Outcome(
+            EXIT_OK,
+            f"export the variables above before running uv or Python in that folder, then remove "
+            f"it with {PROG} tree remove {name}",
+        )
     return Outcome(
         EXIT_OK,
         f"run what you need inside that folder, then remove it with {PROG} tree remove {name}",

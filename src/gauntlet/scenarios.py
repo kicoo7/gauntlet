@@ -273,9 +273,16 @@ def _report_problem(error: Exception) -> str:
     return f"wrote a report that cannot be read as Jest/Vitest JSON or pytest JUnit XML ({error})"
 
 
-def _run(context: Context, line: str, cwd: Path, side: str, tag: str) -> Report:
+def _run(
+    context: Context,
+    line: str,
+    cwd: Path,
+    side: str,
+    tag: str,
+    env: Mapping[str, str] | None = None,
+) -> Report:
     out = context.scratch / f"{NAME}-{tag}.json"
-    ran = run_shell(expand(line, context, out), cwd, context.settings.env_keep)
+    ran = run_shell(expand(line, context, out), cwd, context.settings.env_keep, env)
     try:
         return test_reports.read(out, cwd)
     except (OSError, ValueError) as error:
@@ -317,7 +324,17 @@ def _base_report(context: Context, line: str, promoted: frozenset[str]) -> tuple
     )
     try:
         _copy_tests(context, tree, promoted)
-        return _run(context, line, tree, "the base commit", "base"), tree
+        return (
+            _run(
+                context,
+                line,
+                tree,
+                "the base commit",
+                "base",
+                git_ops.tree_env(context.root, tree, settings.dep_dirs),
+            ),
+            tree,
+        )
     finally:
         git_ops.remove_tree(context.root, name, settings.dep_dirs)
 
@@ -351,7 +368,17 @@ def _run_locked_tree(
     try:
         present = _test_and_support_at(context.root, settings, base_commit, promoted)
         git_ops.rewind_files(tree, lock_sha, sorted(present - lock_files), sorted(lock_files))
-        return _run(context, line, tree, side, tag), tree
+        return (
+            _run(
+                context,
+                line,
+                tree,
+                side,
+                tag,
+                git_ops.tree_env(context.root, tree, settings.dep_dirs),
+            ),
+            tree,
+        )
     finally:
         git_ops.remove_tree(context.root, name, settings.dep_dirs)
 

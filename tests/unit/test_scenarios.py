@@ -941,3 +941,401 @@ def test_python_cannot_import_new_symbol_from_existing_changed_module_passes(
     assert result.code == 0
     assert "does not load on the base" in result.out
     assert "cannot import name 'discounted' from 'shop.cart'" in result.out
+
+
+def test_base_run_sets_uv_no_sync_without_setting_it_on_head(
+    js_repo: Repo, run_cli: RunCli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("UV_NO_SYNC", raising=False)
+    (js_repo.root / ".venv").mkdir(exist_ok=True)
+    (js_repo.root / ".venv" / "pyvenv.cfg").write_text("version = 3.12.0\n", encoding="utf-8")
+    log = tmp_path / "uv_env.txt"
+    record = f'printf "%s\\n" "${{UV_NO_SYNC:-unset}}" >> {shlex.quote(str(log))}'
+    story(js_repo, S1 + S2, command=f"{record}; {SCENARIO_TEST}")
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 0
+    assert log.read_text(encoding="utf-8").splitlines() == ["unset", "1"]
+
+
+def test_base_run_omits_uv_no_sync_when_venv_is_not_in_dep_dirs(
+    js_repo: Repo, run_cli: RunCli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("UV_NO_SYNC", raising=False)
+    (js_repo.root / ".venv").mkdir(exist_ok=True)
+    (js_repo.root / ".venv" / "pyvenv.cfg").write_text("version = 3.12.0\n", encoding="utf-8")
+    log = tmp_path / "uv_env.txt"
+    record = f'printf "%s\\n" "${{UV_NO_SYNC:-unset}}" >> {shlex.quote(str(log))}'
+    js_repo.story_branch()
+    js_repo.write(
+        ".gauntlet.json",
+        json.dumps(
+            {
+                "commands": {"scenarioTest": f"{record}; {SCENARIO_TEST}"},
+                "depDirs": ["node_modules"],
+            }
+        ),
+    )
+    js_repo.write("src/cart.ts", CART)
+    js_repo.write(MODULE, "export const discount = (total) => total * 0.9;\n")
+    js_repo.write(TEST_FILE, S1 + S2)
+    js_repo.commit("Implement story without .venv in depDirs")
+    js_repo.write(".gauntlet/plan.md", PLAN)
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 0
+    assert log.read_text(encoding="utf-8").splitlines() == ["unset", "unset"]
+
+
+def test_locked_story_sets_uv_no_sync_in_both_head_and_base_trees(
+    js_repo: Repo, run_cli: RunCli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("UV_NO_SYNC", raising=False)
+    log = tmp_path / "uv_env.txt"
+    record = f'printf "%s\\n" "${{UV_NO_SYNC:-unset}}" >> {shlex.quote(str(log))}'
+    configured_on_the_base(js_repo, scenarioTest=f"{record}; {SCENARIO_TEST}")
+    js_repo.story_branch()
+    js_repo.write(
+        TEST_FILE,
+        as_comments(S1 + S2)
+        + 'it("S1 applies the discount", () => {});\nit("S2 adds the prices", () => {});\n',
+    )
+    js_repo.commit("Write scenario tests before implementation")
+    js_repo.write(".gauntlet/plan.md", PLAN)
+    locked = run_cli("lock", "tests", cwd=js_repo.root)
+    assert locked.code == 0
+    js_repo.write("src/cart.ts", CART)
+    js_repo.write(MODULE, "export const discount = (total) => total * 0.9;\n")
+    js_repo.commit("Implement discount after lock")
+    (js_repo.root / ".venv").mkdir(exist_ok=True)
+    (js_repo.root / ".venv" / "pyvenv.cfg").write_text("version = 3.12.0\n", encoding="utf-8")
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 0
+    assert log.read_text(encoding="utf-8").splitlines() == ["1", "1"]
+
+
+def test_base_run_imports_base_tree_code_even_when_linked_venv_pth_points_at_checkout(
+    python_repo: Repo, run_cli: RunCli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.delenv("UV_NO_SYNC", raising=False)
+    site_dir = python_repo.root / ".venv" / "lib" / "python3.12" / "site-packages"
+    site_dir.mkdir(parents=True, exist_ok=True)
+    pth = site_dir / "shop.pth"
+    pth_content = f"{(python_repo.root / 'src').resolve()}\n"
+    pth.write_text(pth_content, encoding="utf-8")
+
+    # Simulates `uv run pytest`: site.addsitedir loads the linked `.venv`'s `.pth` (pointing at the
+    # checkout), while PYTHONPATH (set by git_ops.tree_env) comes earlier on sys.path.
+    runner = tmp_path / "run_pytest_with_venv.py"
+    runner.write_text(
+        "import pathlib, site, sys, pytest\n"
+        "site.addsitedir(str((pathlib.Path('.venv') / 'lib' / 'python3.12' / 'site-packages')"
+        ".resolve()))\n"
+        "sys.exit(pytest.main(['-q', '-p', 'no:cacheprovider', *sys.argv[1:]]))\n",
+        encoding="utf-8",
+    )
+    cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(runner))} --junitxml={{out}} {{tests}}"
+    python_repo.story_branch()
+    python_repo.write(".gauntlet.json", json.dumps({"commands": {"scenarioTest": cmd}}))
+    python_repo.write(
+        "src/shop/cart.py",
+        "def total(prices: list[float]) -> float:\n    return sum(prices) * 0.9\n",
+    )
+    python_repo.write(
+        "tests/test_discount.py",
+        "from shop.cart import total\n\n\n"
+        "def test_s1_applies_discount() -> None:\n    assert total([10.0]) == 9.0\n",
+    )
+    python_repo.commit("Apply 10% discount in shop.cart")
+
+    # Honest story must pass (base returns 10.0 -> fails on base; HEAD returns 9.0 -> passes).
+    python_repo.write(".gauntlet/plan.md", "```gherkin\nScenario: S1 applies discount\n```\n")
+    honest = gate(run_cli, python_repo)
+    assert honest.code == 0
+    assert pth.read_text(encoding="utf-8") == pth_content
+
+    # False @passes-on-base tag must fail because the base tree actually fails the test.
+    python_repo.write(
+        ".gauntlet/plan.md",
+        "```gherkin\n@passes-on-base\nScenario: S1 applies discount\n```\n",
+    )
+    false_tag = gate(run_cli, python_repo)
+    assert false_tag.code == 1
+    assert "fails on the base" in false_tag.out
+
+
+def test_sitecustomize_shim_rewrites_sys_path_and_finder_maps_and_chains_project_sc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import subprocess
+
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    root = tmp_path / "root"
+    tree = tmp_path / "tree"
+    project_extra = tmp_path / "project_extra"
+    for folder in (root / "src", root / "only_on_head", root / "ns", tree / "src", project_extra):
+        folder.mkdir(parents=True)
+    (root / "src" / "mod.py").write_text("X = 'head'\n", encoding="utf-8")
+    (tree / "src" / "mod.py").write_text("X = 'base'\n", encoding="utf-8")
+    (root / "only_on_head" / "ghost.py").write_text("Y = 1\n", encoding="utf-8")
+    (project_extra / "sitecustomize.py").write_text(
+        "import os; os.environ['PROJECT_SC_RAN'] = 'yes'\n", encoding="utf-8"
+    )
+    (root / ".venv").mkdir()
+    (root / ".venv" / "pyvenv.cfg").write_text("version = 3.12.0\n", encoding="utf-8")
+    (tree / ".venv").symlink_to((root / ".venv").resolve())
+
+    monkeypatch.setenv(
+        "PYTHONPATH",
+        f"{root / 'only_on_head'}{os.pathsep}{root / 'src'}{os.pathsep}{project_extra}",
+    )
+    env = {**os.environ, **git_ops.tree_env(root, tree)}
+    shim_file = Path(env["PYTHONPATH"].split(os.pathsep)[0]) / "sitecustomize.py"
+    # Pin all three shim mechanisms: dropping absent sys.path, rewriting MAPPING/NAMESPACES,
+    # and rewriting editables' class-attribute _redirections.
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        "import json, os, runpy, sys, types\n"
+        f"root = {str(root.resolve())!r}\n"
+        "fmod = types.ModuleType('_fake_setuptools_finder')\n"
+        "fmod.MAPPING = {'mod': f'{root}/src/mod.py', 'ghost': f'{root}/only_on_head/ghost.py'}\n"
+        "fmod.NAMESPACES = {\n"
+        "    'ns': [f'{root}/src', f'{root}/ns'], 'dead': [f'{root}/only_on_head'],\n"
+        "}\n"
+        "sys.modules['_fake_setuptools_finder'] = fmod\n"
+        "class FakeSetuptoolsFinder:\n"
+        "    __module__ = '_fake_setuptools_finder'\n"
+        "class FakeRedirectingFinder:\n"
+        "    _redirections = {\n"
+        "        'mod': f'{root}/src/mod.py', 'ghost': f'{root}/only_on_head/ghost.py',\n"
+        "    }\n"
+        "sys.meta_path.extend([FakeSetuptoolsFinder, FakeRedirectingFinder])\n"
+        f"runpy.run_path({str(shim_file)!r})\n"
+        "print(json.dumps({\n"
+        "    'sc_ran': os.environ.get('PROJECT_SC_RAN', 'no'),\n"
+        "    'dropped_head_path': all('only_on_head' not in p for p in sys.path),\n"
+        "    'mapping': fmod.MAPPING,\n"
+        "    'namespaces': fmod.NAMESPACES,\n"
+        "    'redirections': FakeRedirectingFinder._redirections,\n"
+        "}))\n",
+        encoding="utf-8",
+    )
+    ran = subprocess.run(
+        [sys.executable, str(probe)],
+        cwd=tree,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = json.loads(ran.stdout)
+    tree_str = str(tree.resolve())
+    assert data["sc_ran"] == "yes"
+    assert data["dropped_head_path"] is True
+    assert data["mapping"] == {"mod": f"{tree_str}/src/mod.py"}
+    assert data["namespaces"] == {"ns": [f"{tree_str}/src"]}
+    assert data["redirections"] == {"mod": f"{tree_str}/src/mod.py"}
+
+
+@pytest.mark.parametrize(
+    ("backend", "pkg_dir", "pyproject"),
+    [
+        (
+            "setuptools-flat",
+            "shop",
+            "[build-system]\n"
+            'requires = ["setuptools"]\n'
+            'build-backend = "setuptools.build_meta"\n'
+            "[project]\n"
+            'name = "demo-flat"\n'
+            'version = "0.1.0"\n'
+            'requires-python = ">=3.12"\n'
+            'dependencies = ["pytest"]\n'
+            "[tool.setuptools]\n"
+            'packages = ["shop"]\n',
+        ),
+        (
+            "hatchling-exact",
+            "src/shop",
+            "[build-system]\n"
+            'requires = ["hatchling", "editables"]\n'
+            'build-backend = "hatchling.build"\n'
+            "[project]\n"
+            'name = "demo-exact"\n'
+            'version = "0.1.0"\n'
+            'requires-python = ">=3.12"\n'
+            'dependencies = ["pytest", "editables"]\n'
+            "[tool.hatch.build]\n"
+            "dev-mode-exact = true\n"
+            "[tool.hatch.build.targets.wheel]\n"
+            'packages = ["src/shop"]\n',
+        ),
+    ],
+    ids=["setuptools-flat", "hatchling-dev-mode-exact"],
+)
+def test_real_uv_finder_editable_installs_isolate_base_and_new_top_level_modules(
+    python_repo: Repo,
+    run_cli: RunCli,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+    pkg_dir: str,
+    pyproject: str,
+) -> None:
+    import shutil
+    import subprocess
+
+    uv_bin = shutil.which("uv")
+    if uv_bin is None:
+        pytest.skip("uv is not installed")
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.delenv("UV_NO_SYNC", raising=False)
+
+    shutil.rmtree(python_repo.root / ".venv", ignore_errors=True)
+    python_repo.write(".gitignore", ".venv/\n*.egg-info/\nuv.lock\n")
+    python_repo.write("pyproject.toml", pyproject)
+    python_repo.write(f"{pkg_dir}/__init__.py", "")
+    python_repo.write(
+        f"{pkg_dir}/cart.py", "def total(prices: list[float]) -> float:\n    return sum(prices)\n"
+    )
+    python_repo.write(
+        ".gauntlet.json",
+        json.dumps(
+            {
+                "commands": {
+                    "scenarioTest": (
+                        "uv run python -m pytest -q -p no:cacheprovider "
+                        "--continue-on-collection-errors --junitxml={out} {tests}"
+                    )
+                }
+            }
+        ),
+    )
+    python_repo.commit(f"Add real {backend} package")
+    python_repo.git("push", "origin", "main")
+    try:
+        subprocess.run([uv_bin, "sync"], cwd=python_repo.root, check=True, capture_output=True)
+    except subprocess.CalledProcessError:
+        pytest.skip("uv sync failed (offline or missing cache)")
+    pths = sorted((python_repo.root / ".venv").glob("lib/python*/site-packages/*editable*.pth"))
+    assert pths, f"expected editable .pth for {backend}"
+    if backend == "hatchling-exact":
+        finders = list(
+            (python_repo.root / ".venv").glob("lib/python*/site-packages/_editable_impl_*.py")
+        )
+        assert finders, "expected hatchling editables RedirectingFinder module"
+    before_pth = {p: p.read_text(encoding="utf-8") for p in pths}
+
+    # Story modifies cart.py AND adds a brand-new top-level module discounts.py.
+    python_repo.story_branch()
+    python_repo.write(
+        f"{pkg_dir}/cart.py",
+        "def total(prices: list[float]) -> float:\n    return sum(prices) * 0.9\n",
+    )
+    python_repo.write("discounts.py", "def half(x: float) -> float:\n    return x * 0.5\n")
+    python_repo.write(
+        "tests/test_story.py",
+        "from shop.cart import total\n\n\n"
+        "def test_s1_applies_discount() -> None:\n    assert total([10.0]) == 9.0\n",
+    )
+    python_repo.write(
+        "tests/test_new_top.py",
+        "from discounts import half\n\n\n"
+        "def test_s2_new_top_level() -> None:\n    assert half(10.0) == 5.0\n",
+    )
+    python_repo.commit("Modify cart and add new top-level module")
+
+    plan = "```gherkin\nScenario: S1 applies discount\nScenario: S2 new top level\n```\n"
+    python_repo.write(".gauntlet/plan.md", plan)
+    honest = gate(run_cli, python_repo)
+    assert honest.code == 0, honest.out + honest.err
+    assert {p: p.read_text(encoding="utf-8") for p in pths} == before_pth
+
+    false_plan = (
+        "```gherkin\n"
+        "@passes-on-base\n"
+        "Scenario: S1 applies discount\n"
+        "@passes-on-base\n"
+        "Scenario: S2 new top level\n"
+        "```\n"
+    )
+    python_repo.write(".gauntlet/plan.md", false_plan)
+    false_tag = gate(run_cli, python_repo)
+    assert false_tag.code == 1
+    assert "fails on the base" in false_tag.out
+    assert "does not load on the base" in false_tag.out
+
+
+def test_real_uv_finder_does_not_expose_unlisted_sibling_package_in_locked_tree(
+    python_repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+    import subprocess
+
+    uv_bin = shutil.which("uv")
+    if uv_bin is None:
+        pytest.skip("uv is not installed")
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.delenv("UV_NO_SYNC", raising=False)
+
+    shutil.rmtree(python_repo.root / ".venv", ignore_errors=True)
+    python_repo.write(".gitignore", ".venv/\n*.egg-info/\nuv.lock\n")
+    python_repo.write(
+        "pyproject.toml",
+        "[build-system]\n"
+        'requires = ["setuptools"]\n'
+        'build-backend = "setuptools.build_meta"\n'
+        "[project]\n"
+        'name = "demo-unlisted"\n'
+        'version = "0.1.0"\n'
+        'requires-python = ">=3.12"\n'
+        'dependencies = ["pytest"]\n'
+        "[tool.setuptools]\n"
+        'packages = ["shop"]\n',
+    )
+    python_repo.write("shop/__init__.py", "")
+    python_repo.write(
+        "shop/cart.py", "def total(prices: list[float]) -> float:\n    return sum(prices)\n"
+    )
+    python_repo.write(
+        ".gauntlet.json",
+        json.dumps(
+            {
+                "commands": {
+                    "scenarioTest": (
+                        ".venv/bin/pytest -q -p no:cacheprovider "
+                        "--continue-on-collection-errors --junitxml={out} {tests}"
+                    )
+                }
+            }
+        ),
+    )
+    python_repo.commit("Add setuptools flat package with only shop listed")
+    python_repo.git("push", "origin", "main")
+    try:
+        subprocess.run([uv_bin, "sync"], cwd=python_repo.root, check=True, capture_output=True)
+    except subprocess.CalledProcessError:
+        pytest.skip("uv sync failed (offline or missing cache)")
+
+    python_repo.story_branch()
+    python_repo.write(
+        "tests/test_unlisted.py",
+        "from discounts import half\n\n\n"
+        "def test_s1_unlisted() -> None:\n    assert half(10.0) == 5.0\n",
+    )
+    python_repo.commit("Commit locked scenario test for unlisted package")
+    python_repo.write(".gauntlet/plan.md", "```gherkin\nScenario: S1 unlisted\n```\n")
+    assert run_cli("lock", "tests", cwd=python_repo.root).code == 0
+
+    python_repo.write("discounts/__init__.py", "def half(x: float) -> float:\n    return x * 0.5\n")
+    python_repo.commit("Add unlisted discounts package without adding it to pyproject.toml")
+
+    result = gate(run_cli, python_repo)
+
+    assert result.code == 1
+    assert "does not load now" in result.out

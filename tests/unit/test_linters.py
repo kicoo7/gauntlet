@@ -1318,3 +1318,31 @@ def test_real_ast_grep_without_a_project_config_fails_the_check(
 
     assert result.code == 1
     assert result.out.startswith("FAIL rules: ast-grep printed no JSON diagnostics on HEAD (exit ")
+
+
+def test_rules_sets_uv_no_sync_only_on_the_base_side_when_venv_is_linked(
+    python_repo: Repo, run_cli: RunCli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("UV_NO_SYNC", raising=False)
+    (python_repo.root / ".venv").mkdir(exist_ok=True)
+    log = tmp_path / "uv_env.txt"
+    wrapper = tmp_path / "record_ruff.py"
+    wrapper.write_text(
+        "import json, os, pathlib, sys\n"
+        f"with pathlib.Path({str(log)!r}).open('a', encoding='utf-8') as f:\n"
+        "    f.write(os.environ.get('UV_NO_SYNC', 'unset') + '\\n')\n"
+        "print(json.dumps([{'filename': sys.argv[-1], 'code': 'F401', 'message': 'unused',\n"
+        "                   'location': {'row': 1, 'column': 1}}]))\n",
+        encoding="utf-8",
+    )
+    cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(wrapper))}"
+    story(
+        python_repo,
+        {"ruff": cmd},
+        {"src/shop/cart.py": "def total(x: int) -> int:\n    return x\n"},
+    )
+
+    result = rules(run_cli, python_repo)
+
+    assert result.code == 0
+    assert log.read_text(encoding="utf-8").splitlines() == ["unset", "1"]
