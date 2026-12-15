@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
@@ -38,6 +38,33 @@ class Layer:
 
 
 @dataclass(frozen=True)
+class Mutation:
+    """How the `mutation` check runs: at most `workers` throwaway trees side by side, and no
+    longer than `timeout_sec` seconds in all."""
+
+    workers: int = 4
+    timeout_sec: int = 1800
+
+
+@dataclass(frozen=True)
+class Metric:
+    """One budget of the `bench` check: the highest value the metric may have, and the unit it
+    is measured in."""
+
+    max: float
+    unit: str = ""
+
+
+@dataclass(frozen=True)
+class Bench:
+    """The `bench` check: `command` prints one JSON object of metric values on stdout, and each
+    of `metrics` must stay within its budget."""
+
+    command: str
+    metrics: Mapping[str, Metric]
+
+
+@dataclass(frozen=True)
 class Config:
     default_branch: str = "main"
     crap_max: int = 6
@@ -65,6 +92,9 @@ class Config:
     coverage_report: str | None = None
     env_keep: tuple[str, ...] = ()
     layers: tuple[Layer, ...] = ()
+    mutation: Mutation = Mutation()
+    repeat_count: int = 3
+    bench: Bench | None = None
     extra: Mapping[str, Json] = field(default_factory=dict[str, Json])
 
 
@@ -238,6 +268,54 @@ def _linters(key: str, value: Json) -> dict[str, str | None]:
     return {name: _linter(f"{key}.{name}", line) for name, line in value.items()}
 
 
+def _repeat_count(key: str, value: Json) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 2:
+        raise _invalid(key, "a whole number of 2 or more", value)
+    return value
+
+
+def _object(key: str, value: Json, known: Sequence[str], expected: str) -> dict[str, Json]:
+    if not isinstance(value, dict):
+        raise _invalid(key, expected, value)
+    unknown = sorted(set(value) - set(known))
+    if unknown:
+        raise UsageError(
+            f"{CONFIG_FILE}: '{key}.{unknown[0]}' is not a setting, it takes {', '.join(known)}",
+            FIX,
+        )
+    return value
+
+
+def _mutation(key: str, value: Json) -> Mutation:
+    found = _object(key, value, ("workers", "timeoutSec"), "an object with workers, timeoutSec")
+    workers = found.get("workers", Mutation.workers)
+    timeout = found.get("timeoutSec", Mutation.timeout_sec)
+    return Mutation(
+        _whole_number(f"{key}.workers", workers), _whole_number(f"{key}.timeoutSec", timeout)
+    )
+
+
+def _metric(key: str, value: Json) -> Metric:
+    found = _object(key, value, ("max", "unit"), 'an object like {"max": 200, "unit": "kB"}')
+    limit, unit = found.get("max"), found.get("unit", "")
+    if isinstance(limit, bool) or not isinstance(limit, int | float):
+        raise _invalid(f"{key}.max", "a number", limit)
+    if not isinstance(unit, str):
+        raise _invalid(f"{key}.unit", "a text", unit)
+    return Metric(float(limit), unit)
+
+
+def _bench(key: str, value: Json) -> Bench:
+    found = _object(key, value, ("command", "metrics"), "an object with command and metrics")
+    command = _command(f"{key}.command", found.get("command"))
+    metrics = found.get("metrics")
+    if not isinstance(metrics, dict) or not metrics:
+        raise _invalid(f"{key}.metrics", "an object of one or more metric budgets", metrics)
+    return Bench(
+        command, {name: _metric(f"{key}.metrics.{name}", m) for name, m in metrics.items()}
+    )
+
+
 _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "defaultBranch": ("default_branch", _branch),
     "crapMax": ("crap_max", _whole_number),
@@ -255,6 +333,9 @@ _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "coverageReport": ("coverage_report", _coverage_report),
     "envKeep": ("env_keep", _env_keep),
     "layers": ("layers", _layers),
+    "mutation": ("mutation", _mutation),
+    "repeatCount": ("repeat_count", _repeat_count),
+    "bench": ("bench", _bench),
 }
 
 

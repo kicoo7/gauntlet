@@ -46,7 +46,9 @@ def _gate(args: argparse.Namespace) -> Outcome:
             "create a story branch (git switch -c <branch-name>), commit the work there, then "
             f"run {PROG} gate again",
         )
-    options = gate.Options(args.base, args.only, args.json, args.no_baseline_cache, args.part)
+    options = gate.Options(
+        args.base, args.only, args.json, args.no_baseline_cache, args.part, args.fast
+    )
     verdict = gate.run(root, settings, options)
     return Outcome(EXIT_OK if verdict.ok else EXIT_CHECK_FAILED, verdict.next_step)
 
@@ -184,6 +186,11 @@ def _add_gate_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--json", action="store_true", help="print one JSON object instead of a line per check"
+    )
+    parser.add_argument(
+        "--fast",
+        action="store_true",
+        help="leave out the slow checks: mutation, unit-repeat and bench",
     )
     parser.add_argument(
         "--no-baseline-cache",

@@ -903,7 +903,7 @@ def test_a_failed_plan_check_does_not_stop_the_later_checks_but_skips_the_scenar
     shown = check_lines(result)
     assert result.code == 1
     assert [name.split(":")[0] for name in failed(shown)] == ["FAIL plan-drift"]
-    assert [name.split(":")[0] for name in shown[-9:]] == [
+    assert [name.split(":")[0] for name in shown[-12:]] == [
         "PASS lint",
         "SKIP rules",
         "SKIP types",
@@ -913,8 +913,11 @@ def test_a_failed_plan_check_does_not_stop_the_later_checks_but_skips_the_scenar
         "SKIP coverage",
         "SKIP crap",
         "SKIP scenarios",
+        "SKIP mutation",
+        "SKIP unit-repeat",
+        "SKIP bench",
     ]
-    assert shown[-1] == "SKIP scenarios: earlier checks failed"
+    assert shown[-4] == "SKIP scenarios: earlier checks failed"
 
 
 def test_the_plan_checks_leave_the_checkout_clean(js_repo: Repo, run_cli: RunCli) -> None:

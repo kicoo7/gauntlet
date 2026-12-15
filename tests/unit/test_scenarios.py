@@ -86,12 +86,15 @@ def test_scenarios_that_fail_on_the_base_or_are_tagged_as_passing_there_are_prov
     configured_on_the_base(js_repo, scenarioTest=SCENARIO_TEST)
     story(js_repo, as_comments(S1 + S2), plan=WHOLE_PLAN)
 
-    result = run_cli("gate", cwd=js_repo.root)
+    result = run_cli("gate", "--fast", cwd=js_repo.root)
 
     assert result.code == 0
-    assert result.out.splitlines()[-1] == (
-        "PASS scenarios: 2 scenarios: 1 fail on the base and pass now, 1 pass on both"
-    )
+    assert result.out.splitlines()[-4:] == [
+        "PASS scenarios: 2 scenarios: 1 fail on the base and pass now, 1 pass on both",
+        "SKIP mutation: skipped by --fast",
+        "SKIP unit-repeat: skipped by --fast",
+        "SKIP bench: skipped by --fast",
+    ]
     assert check_lines(result)[0] == "PASS clean-tree: nothing uncommitted or untracked"
     assert trees(js_repo) == []
 
@@ -446,7 +449,7 @@ def test_the_check_is_skipped_after_a_failed_command_check(js_repo: Repo, run_cl
     assert [line for line in check_lines(result) if line.startswith("FAIL")] == [
         "FAIL test: exit code 1: false"
     ]
-    assert result.out.splitlines()[-1] == "SKIP scenarios: earlier checks failed"
+    assert result.out.splitlines()[-4] == "SKIP scenarios: earlier checks failed"
     assert "failing 'test' check" in result.next_lines[0]
 
 

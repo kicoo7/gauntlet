@@ -167,6 +167,15 @@ class Ran(NamedTuple):
     output: str
 
 
+class Timed(NamedTuple):
+    """One run of a command with a time limit: its exit code, None when it ran out of time and
+    was stopped, what it printed and how long it took."""
+
+    code: int | None
+    output: str
+    seconds: float
+
+
 class RanApart(NamedTuple):
     code: int
     stdout: str
@@ -365,6 +374,49 @@ def run_shell_apart(
         done.stdout.decode("utf-8", errors="replace"),
         done.stderr.decode("utf-8", errors="replace"),
     )
+
+
+def _stop_group(process: subprocess.Popen[bytes]) -> None:
+    with suppress(OSError):
+        os.killpg(process.pid, signal.SIGKILL)
+
+
+def _wait(process: subprocess.Popen[bytes], timeout: float) -> tuple[int | None, bytes]:
+    try:
+        out, _ = process.communicate(timeout=max(timeout, 0.0))
+        return process.returncode, out
+    except subprocess.TimeoutExpired:
+        _stop_group(process)
+        out, _ = process.communicate()
+        return None, out
+    except BaseException:
+        _stop_group(process)
+        process.communicate()
+        raise
+
+
+def run_shell_timed(
+    line: str, cwd: Path, keep: Sequence[str], timeout: float, extra: Mapping[str, str]
+) -> Timed:
+    """Like `run_shell`, stopped with everything it started when it runs longer than `timeout`
+    seconds or when this process is interrupted. `extra` holds variables to add to the
+    environment. Raises UsageError when the shell cannot start."""
+    started = time.monotonic()
+    try:
+        process = subprocess.Popen(
+            line,
+            shell=True,
+            cwd=cwd,
+            env={**child_env(keep), **extra},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    except OSError as error:
+        raise UsageError(f"the shell could not start in {cwd}: {error}") from error
+    code, out = _wait(process, timeout)
+    return Timed(code, out.decode("utf-8", errors="replace"), time.monotonic() - started)
 
 
 def tail(output: str, lines: int = TAIL_LINES) -> str:

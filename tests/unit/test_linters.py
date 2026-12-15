@@ -1017,7 +1017,7 @@ def test_rules_runs_right_after_lint_and_its_failure_skips_the_scenarios(
         "FAIL rules: 1 files, 0 existing hits kept, 1 new: "
         "src/tax.ts: 1 hit of no-debugger (eslint), 0 on the base commit"
     ]
-    assert [line.split(":")[0] for line in check_lines(result)[-10:]] == [
+    assert [line.split(":")[0] for line in check_lines(result)[-13:]] == [
         "SKIP lint",
         "FAIL rules",
         "src/tax.ts",
@@ -1028,8 +1028,12 @@ def test_rules_runs_right_after_lint_and_its_failure_skips_the_scenarios(
         "SKIP coverage",
         "SKIP crap",
         "SKIP scenarios",
+        "SKIP mutation",
+        "SKIP unit-repeat",
+        "SKIP bench",
     ]
-    assert result.out.splitlines()[-1] == "SKIP scenarios: earlier checks failed"
+    assert result.out.splitlines()[-4] == "SKIP scenarios: earlier checks failed"
+    assert result.out.splitlines()[-1] == "SKIP bench: earlier checks failed"
 
 
 def test_a_story_without_a_file_for_any_tool_skips_the_check(
@@ -1089,7 +1093,7 @@ def test_real_ruff_passes_a_whole_gate_when_a_story_removes_a_hit(
     result = run_cli("gate", cwd=python_repo.root)
 
     assert result.code == 0
-    assert check_lines(result)[-9:] == [
+    assert check_lines(result)[-12:] == [
         "SKIP lint: no command configured",
         "PASS rules: 1 files, 1 existing hits kept, 0 new",
         "SKIP types: no command configured",
@@ -1099,6 +1103,9 @@ def test_real_ruff_passes_a_whole_gate_when_a_story_removes_a_hit(
         "SKIP coverage: no coverage command configured",
         "SKIP crap: no coverage command configured",
         "SKIP scenarios: no .gauntlet/plan.md",
+        "SKIP mutation: no commands.scenarioTest with {tests} and {out} configured",
+        "SKIP unit-repeat: no commands.scenarioTest with {tests} and {out} configured",
+        "SKIP bench: no bench configured",
     ]
 
 
