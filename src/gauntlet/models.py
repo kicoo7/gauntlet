@@ -3,7 +3,7 @@ import subprocess
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from gauntlet.errors import UsageError
 
@@ -49,18 +49,16 @@ def _read(path: Path) -> Table:
 def _merge(base: Table, extra: Table) -> Table:
     merged = dict(base)
     for key, value in extra.items():
-        found = merged.get(key)
-        merged[key] = (
-            _merge(found if isinstance(found, dict) else {}, value)
-            if isinstance(value, dict)
-            else value
-        )
+        if isinstance(value, dict):
+            merged[key] = _merge(_table(merged, key), cast(Table, value))
+        else:
+            merged[key] = value
     return merged
 
 
 def _table(parent: Table, key: str) -> Table:
     found = parent.get(key, {})
-    return found if isinstance(found, dict) else {}
+    return cast(Table, found) if isinstance(found, dict) else {}
 
 
 def load(home: Path) -> tuple[Table, Table]:
@@ -103,6 +101,15 @@ def _inherited(name: str, table: Table, own: Table) -> Role:
     return Role(name, INHERIT, effort, name in _table(own, "inherit"))
 
 
+def _pick_family(family: str | None, model: str | None, table: Table) -> tuple[str, str]:
+    """The family and where it came from."""
+    if family is not None:
+        if family != NO_FAMILY and family not in _table(table, "families"):
+            raise UsageError(f"unknown model family '{family}'", "use a family the file knows")
+        return family, f"--family {family}"
+    return family_of(model or "", table), f"--model {model}"
+
+
 def choose(family: str | None, model: str | None, home: Path, host: str | None = None) -> Choice:
     if family is None and model is None:
         raise UsageError(
@@ -111,19 +118,12 @@ def choose(family: str | None, model: str | None, home: Path, host: str | None =
             "<the session's model id>",
         )
     table, own = load(home)
-    if family is None:
-        assert model is not None
-        found, origin = family_of(model, table), f"--model {model}"
-    else:
-        found, origin = family, f"--family {family}"
-        if found != NO_FAMILY and found not in _table(table, "families"):
-            raise UsageError(f"unknown model family '{found}'", "use a family the file knows")
+    found, origin = _pick_family(family, model, table)
     roles = tuple(
         _inherited(name, table, own) if found == NO_FAMILY else _role(name, found, table, own)
         for name in ROLES
     )
-    settings = _host_settings(table, host, found)
-    return Choice(found, origin, roles, host, settings)
+    return Choice(found, origin, roles, host, _host_settings(table, host, found))
 
 
 def _host_settings(table: Table, host: str | None, family: str) -> Table | None:
@@ -197,16 +197,23 @@ def _wanted(table: Table, own: Table, settings: Table) -> set[str]:
     }
 
 
-def _listed(command: list[str]) -> set[str] | str:
-    """The ids the host's list command printed, or why it could not be read."""
+def _run(command: list[str]) -> subprocess.CompletedProcess[str] | str:
+    shown = f"'{' '.join(command)}'"
     try:
-        done = subprocess.run(
+        return subprocess.run(
             command, capture_output=True, text=True, timeout=LIST_TIMEOUT, check=False
         )
     except subprocess.TimeoutExpired:
-        return f"'{' '.join(command)}' did not finish in {LIST_TIMEOUT} seconds"
+        return f"{shown} did not finish in {LIST_TIMEOUT} seconds"
     except OSError as error:
-        return f"'{' '.join(command)}' could not run: {error}"
+        return f"{shown} could not run: {error}"
+
+
+def _listed(command: list[str]) -> set[str] | str:
+    """The ids the host's list command printed, or why it could not be read."""
+    done = _run(command)
+    if isinstance(done, str):
+        return done
     if done.returncode != 0:
         return f"'{' '.join(command)}' failed with exit code {done.returncode}"
     return {line.split()[0] for line in done.stdout.splitlines() if line.strip()}
