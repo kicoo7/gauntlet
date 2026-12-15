@@ -27,8 +27,9 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next hook-api` | Prints the hook API version. |
 | `gauntlet-next version` | Prints the version. |
 | `gauntlet-next check-freshness [--json]` | Says whether `.gauntlet/setup.md` still describes the code. See [Setup freshness](#setup-freshness). |
+| `gauntlet-next init-scan [--json]` | Lists the facts of the repository the setup skill writes `.gauntlet/setup.md` from. See [Repository scan](#repository-scan). |
 
-The other commands (`init-scan`, `checks`, `guard`, `stats`, `models`) are routed and answer "not built yet".
+The other commands (`checks`, `guard`, `stats`, `models`) are routed and answer "not built yet".
 
 Every command ends with one line on stderr that starts with `next: ` and tells the agent what to do next. Exit codes: `0` success, `1` a check failed, `2` wrong usage or environment, `3` stop and ask the user, `129`/`130`/`143` interrupted by `SIGHUP`/`SIGINT`/`SIGTERM` (after cleaning up throwaway trees and child process groups).
 
@@ -83,6 +84,19 @@ A tree holds the files of its commit, so a file that git ignores is missing ther
 | `fresh` | Nothing else: no file changed, or only a few while the scan is young |
 
 When `<git-common-dir>/gauntlet/last_scan` names a commit that descends from the setup commit and is an ancestor of `HEAD`, the changes are counted from it instead. Any other `last_scan` is ignored, and a `note:` line says why. With `--json` the command prints one object with `status`, `setupCommit` (the commit counted from), `reason`, `changed` and `limitDays`.
+
+## Repository scan
+
+`gauntlet-next init-scan` lists the facts of the repository the setup skill writes `.gauntlet/setup.md` from, so the skill does not have to guess them. It only reads: it writes no file in the checkout or the git folder, the git index included, and it does not read `.gauntlet.json`. It prints one line per fact, with `none` for a fact it found nothing for, and exits with 0:
+
+```
+languages: Python (2 files), TypeScript (1 file)
+manifests: package.json, packages/ui/package.json, pyproject.toml
+workspaces: packages/* (package.json workspaces)
+agent files: CLAUDE.md (12 lines), AGENTS.md (3 lines)
+```
+
+`languages` counts the files git tracks by their extension, the most used language first. `manifests` lists the tracked `package.json`, `pyproject.toml` and `requirements*.txt` files. `workspaces` lists the workspace patterns of the root `package.json` (`workspaces`), `pnpm-workspace.yaml` (`packages`) and `pyproject.toml` (`[tool.uv.workspace]` `members`); a file that does not parse is skipped. `agent files` lists the root `CLAUDE.md`, `AGENTS.md` and `GEMINI.md` that git tracks, with their line counts. With `--json` the command prints one object with `languages` (`name`, `files`), `manifests`, `workspaces` (`pattern`, `source`) and `agentFiles` (`path`, `lines`).
 
 ## The gate
 
