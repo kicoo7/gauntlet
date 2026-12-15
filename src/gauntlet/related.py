@@ -1,0 +1,151 @@
+"""Which test files are about a source file: the ones that import it, the ones that import a
+file that imports it, and the ones named after it. Used to run only the tests that can catch a
+change to one file."""
+
+import re
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from pathlib import Path, PurePosixPath
+
+from gauntlet import ast_engine
+from gauntlet.ast_engine import Edge
+from gauntlet.errors import UsageError
+from gauntlet.gate_checks import is_test_support
+
+_FOLDER_NAMED = frozenset({"index", "__init__", "mod", "main"})
+_TEST_AFFIX = re.compile(r"^test_|_test$|_spec$")
+
+type Graph = Mapping[str, frozenset[str]]
+
+
+def _stem(path: str) -> str:
+    """The name a source file goes by: its file name up to the first dot, or the name of its
+    folder for an `index`, `__init__`, `mod` or `main` file."""
+    pure = PurePosixPath(path)
+    name = pure.name.split(".")[0]
+    if name in _FOLDER_NAMED:
+        return pure.parent.name or name
+    return name
+
+
+def _test_stem(path: str) -> str:
+    """The name of the source file a test file is named after: `cart` for `cart.spec.ts`,
+    `test_cart.py` and `cart_test.py`."""
+    return _TEST_AFFIX.sub("", PurePosixPath(path).name.split(".")[0])
+
+
+def _test_home(path: str) -> str:
+    """The folder a test file is beside: its own, or the one its `__tests__` folder is in."""
+    folder = PurePosixPath(path).parent
+    return folder.parent.as_posix() if folder.name == "__tests__" else folder.as_posix()
+
+
+def _imports_stem(text: str, stem: str, python: bool) -> bool:
+    """Whether the source text imports a module called `stem`, read from the import lines
+    alone: for a file the syntax engine cannot resolve."""
+    name = re.escape(stem)
+    if python:
+        pattern = (
+            rf"(?m)^\s*(?:from\s+[\w.]*\b{name}\b[\w.]*\s+import|import\s+[\w.]*\b{name}\b"
+            rf"|from\s+[\w.]+\s+import\s+.*\b{name}\b)"
+        )
+    else:
+        pattern = (
+            r"""(?:from\s+|require\(\s*|import\(\s*|import\s+)['"][^'"]*(?:/|^|['"])"""
+            rf"""{name}(?:\.\w+)?(?:/index(?:\.\w+)?)?['"]"""
+        )
+    return re.search(pattern, text) is not None
+
+
+def _edges(root: Path, files: Sequence[str]) -> list[Edge]:
+    try:
+        return ast_engine.resolve_imports(root, files)
+    except (ast_engine.SyntaxEngineError, UsageError):
+        if len(files) == 1:
+            return []
+    return [edge for name in files for edge in _edges(root, [name])]
+
+
+def importers(root: Path, files: Sequence[str]) -> Graph:
+    """{file: the files that import it at run time} over `files`, read with the syntax engine.
+    A file that does not parse imports nothing."""
+    found: dict[str, set[str]] = {}
+    for edge in _edges(root, files):
+        if not edge.type_only and edge.source != edge.target:
+            found.setdefault(edge.target, set()).add(edge.source)
+    return {target: frozenset(sources) for target, sources in found.items()}
+
+
+def _by_graph(graph: Graph, source: str, is_test: Callable[[str], bool]) -> set[str]:
+    """The test files that import `source`, or import a non-test file that imports it."""
+    direct = graph.get(source, frozenset())
+    middle = [name for name in direct if not is_test(name)]
+    reached = set(direct).union(*(graph.get(name, frozenset()) for name in middle))
+    return {name for name in reached if is_test(name)}
+
+
+def _in_test_tree(test: str) -> bool:
+    """Whether the test file lies in a folder of tests of its own, such as `tests/` or the
+    `test/` folder of a workspace package, rather than in a `__tests__` folder beside some
+    other source file."""
+    return is_test_support(test) and "__tests__" not in PurePosixPath(test).parts
+
+
+def _named_after(source: str, test: str) -> bool:
+    """Whether the test file is named after the source file and stands beside it, in its
+    `__tests__` folder or in a folder of tests."""
+    if _test_stem(test) != _stem(source):
+        return False
+    return _test_home(test) == PurePosixPath(source).parent.as_posix() or _in_test_tree(test)
+
+
+def _frontier(source: str, sources: Iterable[str], read: Callable[[str], str]) -> set[str]:
+    """The names of `source` and of every source file whose import lines name it."""
+    stem = _stem(source)
+    names = {stem}
+    for other in sources:
+        if _stem(other) != stem and _imports_stem(read(other), stem, other.endswith(".py")):
+            names.add(_stem(other))
+    return names
+
+
+def _by_name(
+    source: str, tests: Iterable[str], sources: Iterable[str], read: Callable[[str], str]
+) -> set[str]:
+    names = _frontier(source, sources, read)
+    found: set[str] = set()
+    for test in tests:
+        python = test.endswith(".py")
+        if _named_after(source, test) or any(_imports_stem(read(test), n, python) for n in names):
+            found.add(test)
+    return found
+
+
+def _reader(root: Path) -> Callable[[str], str]:
+    cache: dict[str, str] = {}
+
+    def read(name: str) -> str:
+        if name not in cache:
+            try:
+                cache[name] = (root / name).read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                cache[name] = ""
+        return cache[name]
+
+    return read
+
+
+def related_specs(
+    root: Path,
+    source: str,
+    files: Collection[str],
+    is_test: Callable[[str], bool],
+    graph: Graph,
+) -> list[str]:
+    """The test files among `files` that are about `source`, sorted: the ones the import
+    `graph` (from `importers`) shows importing it directly or through one other file, the ones
+    named after it, and the ones whose import lines name it or a file whose import lines name
+    it, for the imports the syntax engine cannot resolve."""
+    tests = [name for name in files if is_test(name)]
+    sources = [name for name in files if not is_test(name)]
+    found = _by_graph(graph, source, is_test) | _by_name(source, tests, sources, _reader(root))
+    return sorted(found & set(tests))

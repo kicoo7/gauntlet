@@ -57,8 +57,8 @@ def test_scenario_an_unrelated_flaky_test_is_reported_without_failing_the_gate(
     )
     story(js_repo, {"src/cart.ts": CART})
 
-    as_lines = run_cli("gate", cwd=js_repo.root)
-    as_json = run_cli("gate", "--json", cwd=js_repo.root)
+    as_lines = run_cli("gate", "--fast", cwd=js_repo.root)
+    as_json = run_cli("gate", "--fast", "--json", cwd=js_repo.root)
 
     assert (as_lines.code, as_json.code) == (0, 0)
     assert f"PASS test: passed; flaky when run together: {MODAL}" in check_lines(as_lines)

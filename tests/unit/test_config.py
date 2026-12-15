@@ -130,9 +130,9 @@ def test_a_command_the_gate_does_not_run_is_refused(repo: Repo) -> None:
 
 
 def test_unknown_keys_are_kept(repo: Repo) -> None:
-    repo.write(".gauntlet.json", '{"crapMax": 6, "owners": ["src/auth/**"], "bench": null}')
+    repo.write(".gauntlet.json", '{"crapMax": 6, "owners": ["src/auth/**"], "notes": null}')
 
-    assert config.load(repo.root).extra == {"owners": ["src/auth/**"], "bench": None}
+    assert config.load(repo.root).extra == {"owners": ["src/auth/**"], "notes": None}
 
 
 @pytest.mark.parametrize(
@@ -390,3 +390,104 @@ def test_a_wrong_env_keep_or_report_path_is_refused_with_what_it_must_be(repo: R
         ".gauntlet.json: 'coverageReport' must be the path of a file inside the checkout, not "
         '"../coverage.json"'
     )
+
+
+def test_the_slow_checks_have_defaults(repo: Repo) -> None:
+    found = config.load(repo.root)
+
+    assert (found.mutation, found.repeat_count, found.bench) == (config.Mutation(4, 1800), 3, None)
+
+
+def test_the_file_sets_the_slow_checks(repo: Repo) -> None:
+    repo.write(
+        ".gauntlet.json",
+        '{"mutation": {"workers": 2, "timeoutSec": 600}, "repeatCount": 5, "bench": '
+        '{"command": "node bench.js", "metrics": {"bundle": {"max": 200, "unit": "kB"}, '
+        '"startup": {"max": 1.5}}}}',
+    )
+
+    found = config.load(repo.root)
+
+    assert found.mutation == config.Mutation(workers=2, timeout_sec=600)
+    assert found.repeat_count == 5
+    assert found.bench == config.Bench(
+        "node bench.js",
+        {"bundle": config.Metric(200.0, "kB"), "startup": config.Metric(1.5, "")},
+    )
+    assert found.extra == {}
+
+
+@pytest.mark.parametrize(
+    ("text", "workers", "timeout"),
+    [('{"mutation": {}}', 4, 1800), ('{"mutation": {"workers": 1}}', 1, 1800)],
+)
+def test_a_mutation_setting_left_out_keeps_its_default(
+    repo: Repo, text: str, workers: int, timeout: int
+) -> None:
+    repo.write(".gauntlet.json", text)
+
+    assert config.load(repo.root).mutation == config.Mutation(workers, timeout)
+
+
+@pytest.mark.parametrize(
+    ("key", "text"),
+    [
+        ("mutation", '{"mutation": 4}'),
+        ("mutation", '{"mutation": [4]}'),
+        ("mutation.workers", '{"mutation": {"workers": 0}}'),
+        ("mutation.workers", '{"mutation": {"workers": "4"}}'),
+        ("mutation.workers", '{"mutation": {"workers": true}}'),
+        ("mutation.timeoutSec", '{"mutation": {"timeoutSec": 0}}'),
+        ("mutation.timeoutSec", '{"mutation": {"timeoutSec": 1.5}}'),
+        ("repeatCount", '{"repeatCount": 1}'),
+        ("repeatCount", '{"repeatCount": true}'),
+        ("repeatCount", '{"repeatCount": "3"}'),
+        ("bench", '{"bench": "node bench.js"}'),
+        ("bench.command", '{"bench": {"metrics": {"a": {"max": 1}}}}'),
+        ("bench.command", '{"bench": {"command": " ", "metrics": {"a": {"max": 1}}}}'),
+        ("bench.metrics", '{"bench": {"command": "x"}}'),
+        ("bench.metrics", '{"bench": {"command": "x", "metrics": {}}}'),
+        ("bench.metrics", '{"bench": {"command": "x", "metrics": [1]}}'),
+        ("bench.metrics.a", '{"bench": {"command": "x", "metrics": {"a": 1}}}'),
+        ("bench.metrics.a.max", '{"bench": {"command": "x", "metrics": {"a": {}}}}'),
+        ("bench.metrics.a.max", '{"bench": {"command": "x", "metrics": {"a": {"max": "1"}}}}'),
+        ("bench.metrics.a.max", '{"bench": {"command": "x", "metrics": {"a": {"max": false}}}}'),
+        (
+            "bench.metrics.a.unit",
+            '{"bench": {"command": "x", "metrics": {"a": {"max": 1, "unit": 2}}}}',
+        ),
+    ],
+)
+def test_a_wrong_slow_check_setting_fails_and_names_its_key(
+    repo: Repo, key: str, text: str
+) -> None:
+    repo.write(".gauntlet.json", text)
+
+    with pytest.raises(UsageError, match=f"'{key}' must be"):
+        config.load(repo.root)
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        (
+            '{"mutation": {"workers": 2, "threads": 4}}',
+            "'mutation.threads' is not a setting, it takes workers, timeoutSec",
+        ),
+        (
+            '{"bench": {"command": "x", "metrics": {"a": {"max": 1}}, "baseline": true}}',
+            "'bench.baseline' is not a setting, it takes command, metrics",
+        ),
+        (
+            '{"bench": {"command": "x", "metrics": {"a": {"max": 1, "min": 0}}}}',
+            "'bench.metrics.a.min' is not a setting, it takes max, unit",
+        ),
+    ],
+)
+def test_an_unknown_slow_check_setting_is_refused(repo: Repo, text: str, message: str) -> None:
+    repo.write(".gauntlet.json", text)
+
+    with pytest.raises(UsageError) as raised:
+        config.load(repo.root)
+
+    assert str(raised.value) == f".gauntlet.json: {message}"

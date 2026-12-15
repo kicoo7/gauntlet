@@ -1,0 +1,280 @@
+import os
+from collections.abc import Mapping
+from pathlib import Path
+
+import pytest
+
+from gauntlet import workers
+from gauntlet.workers import Runner
+
+ROOT = Path("/nowhere")
+NO_ENV: dict[str, str] = {}
+
+
+def cgroups(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, listing: str, files: Mapping[str, str]
+) -> None:
+    """Stand-ins for /proc/self/cgroup, holding `listing`, and for /sys/fs/cgroup, holding
+    `files`."""
+    for name, text in files.items():
+        path = folder / "sys" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="ascii")
+    (folder / "sys").mkdir(exist_ok=True)
+    (folder / "cgroup").write_text(listing, encoding="ascii")
+    monkeypatch.setenv("GAUNTLET_CGROUP_ROOT", str(folder / "sys"))
+    monkeypatch.setenv("GAUNTLET_PROC_CGROUP", str(folder / "cgroup"))
+
+
+def test_a_cgroup_v2_quota_rounds_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cgroups(tmp_path, monkeypatch, "0::/box\n", {"box/cpu.max": "150000 100000\n"})
+
+    assert workers.quota_cpus() == 2
+
+
+def test_the_tightest_quota_up_to_the_root_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {
+        "cpu.max": "800000 100000\n",
+        "outer/cpu.max": "300000 100000\n",
+        "outer/inner/cpu.max": "max 100000\n",
+    }
+    cgroups(tmp_path, monkeypatch, "0::/outer/inner\n", files)
+
+    assert workers.quota_cpus() == 3
+
+
+def test_the_root_quota_counts_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    files = {"cpu.max": "100000 100000\n", "outer/cpu.max": "400000 100000\n"}
+    cgroups(tmp_path, monkeypatch, "0::/outer\n", files)
+
+    assert workers.quota_cpus() == 1
+
+
+def test_a_cgroup_v1_quota(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    files = {
+        "cpu,cpuacct/job/cpu.cfs_quota_us": "250000\n",
+        "cpu,cpuacct/job/cpu.cfs_period_us": "100000\n",
+    }
+    listing = "4:memory:/job\n3:cpu,cpuacct:/job\n"
+    cgroups(tmp_path, monkeypatch, listing, files)
+
+    assert workers.quota_cpus() == 3
+
+
+def test_a_cgroup_v1_controller_folder_of_its_own_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {"cpu/job/cpu.cfs_quota_us": "50000\n", "cpu/job/cpu.cfs_period_us": "100000\n"}
+    cgroups(tmp_path, monkeypatch, "3:cpuacct,cpu:/job\n", files)
+
+    assert workers.quota_cpus() == 1
+
+
+@pytest.mark.parametrize(
+    ("listing", "files"),
+    [
+        ("0::/box\n", {}),
+        ("0::/box\n", {"box/cpu.max": "max 100000\n"}),
+        ("0::/box\n", {"box/cpu.max": "-1 100000\n"}),
+        ("0::/box\n", {"box/cpu.max": "0 100000\n"}),
+        ("0::/box\n", {"box/cpu.max": "100000 0\n"}),
+        ("0::/box\n", {"box/cpu.max": "lots 100000\n"}),
+        ("0::/box\n", {"box/cpu.max": "100000\n"}),
+        ("3:cpu:/job\n", {"cpu/job/cpu.cfs_quota_us": "-1\n", "cpu/job/cpu.cfs_period_us": "1\n"}),
+        ("3:cpu:/job\n", {"cpu/job/cpu.cfs_quota_us": "100000\n"}),
+        ("4:memory:/job\n", {"memory/job/cpu.cfs_quota_us": "1\n"}),
+        ("3:cpu:/job\n", {}),
+        ("garbage\n", {"cpu.max": "100000 100000\n"}),
+        (
+            "3:cpuacct:/job\n",
+            {"cpuacct/job/cpu.cfs_quota_us": "1\n", "cpuacct/job/cpu.cfs_period_us": "1\n"},
+        ),
+    ],
+)
+def test_no_quota(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: str, files: Mapping[str, str]
+) -> None:
+    cgroups(tmp_path, monkeypatch, listing, files)
+
+    assert workers.quota_cpus() is None
+
+
+def test_no_cgroup_listing_means_no_quota(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GAUNTLET_PROC_CGROUP", str(tmp_path / "missing"))
+
+    assert workers.quota_cpus() is None
+
+
+def test_usable_cpus_are_held_to_the_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    monkeypatch.delattr(os, "sched_getaffinity", raising=False)
+    monkeypatch.setattr(workers, "quota_cpus", lambda: 3)
+
+    assert workers.usable_cpus() == 3
+
+
+def test_usable_cpus_without_a_quota_are_the_machines(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    monkeypatch.delattr(os, "sched_getaffinity", raising=False)
+    monkeypatch.setattr(workers, "quota_cpus", lambda: None)
+
+    assert workers.usable_cpus() == 8
+
+
+def test_usable_cpus_follow_the_affinity(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+
+    def two(pid: int) -> set[int]:
+        return {0, 1}
+
+    monkeypatch.setattr(os, "sched_getaffinity", two, raising=False)
+    monkeypatch.setattr(workers, "quota_cpus", lambda: 4)
+
+    assert workers.usable_cpus() == 2
+
+
+def test_usable_cpus_are_at_least_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refused(pid: int) -> set[int]:
+        raise OSError("not allowed")
+
+    monkeypatch.setattr(os, "cpu_count", lambda: None)
+    monkeypatch.setattr(os, "sched_getaffinity", refused, raising=False)
+    monkeypatch.setattr(workers, "quota_cpus", lambda: None)
+
+    assert workers.usable_cpus() == 1
+
+
+@pytest.mark.parametrize(
+    ("line", "found"),
+    [
+        ("npx jest --json --outputFile={out} {tests}", ("jest", None)),
+        ("npx jest --runInBand {tests}", ("jest", "1")),
+        ("npx jest -i {tests}", ("jest", "1")),
+        ("npx jest --maxWorkers=50% {tests}", ("jest", "50%")),
+        ("npx jest -w 3 {tests}", ("jest", "3")),
+        ("npx jest -w3 {tests}", ("jest", "3")),
+        ("npx jest --maxWorkers {tests}", ("jest", "")),
+        ("npx jest --maxWorkers=2 --maxWorkers=5", ("jest", "5")),
+        ("npx vitest run --reporter=json {tests}", ("vitest", None)),
+        ("npx vitest run --no-file-parallelism", ("vitest", "1")),
+        ("npx vitest run --fileParallelism=false", ("vitest", "1")),
+        ("npx vitest run --maxWorkers 2", ("vitest", "2")),
+        ("./node_modules/.bin/vitest run", ("vitest", None)),
+        ("pytest --junitxml={out} {tests}", ("pytest", "1")),
+        ("uv run pytest -n 4 {tests}", ("pytest", None)),
+        ("uv run pytest --numprocesses=auto", ("pytest", None)),
+    ],
+)
+def test_what_the_gate_reads_of_a_test_command(line: str, found: tuple[str, str | None]) -> None:
+    read = workers.read(line, ROOT)
+
+    assert (read.name, read.own) == found
+    assert read.tokens is not None
+
+
+def test_a_command_the_gate_does_not_know_is_not_read() -> None:
+    assert workers.read("python run_tests.py {tests}", ROOT) == Runner(None)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "npm run build && npx jest {tests}",
+        "npx jest $(cat list) {tests}",
+        "npx jest `cat list`",
+        "npx jest 'unclosed",
+        "npx jest {tests} | tee log",
+    ],
+)
+def test_more_than_one_command_is_not_read(line: str) -> None:
+    assert workers.read(line, ROOT) == Runner("jest")
+
+
+def test_pytest_runs_in_workers_when_xdist_is_configured(tmp_path: Path) -> None:
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -n auto\n", encoding="utf-8")
+
+    assert workers.read("pytest {tests}", tmp_path).own is None
+
+
+def test_pytest_runs_in_workers_when_its_options_say_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-q -n 4")
+
+    assert workers.read("pytest {tests}", ROOT).own is None
+
+
+@pytest.mark.parametrize(
+    ("runner", "found"),
+    [
+        ("jest", (["--maxWorkers=2"], NO_ENV)),
+        (
+            "vitest",
+            (
+                ["--maxWorkers=2"],
+                {
+                    "VITEST_MAX_THREADS": "2",
+                    "VITEST_MAX_FORKS": "2",
+                    "VITEST_MIN_THREADS": "1",
+                    "VITEST_MIN_FORKS": "1",
+                },
+            ),
+        ),
+        ("pytest", (["-n", "2"], NO_ENV)),
+    ],
+)
+def test_the_arguments_that_cap_a_runner(
+    runner: str, found: tuple[list[str], dict[str, str]]
+) -> None:
+    assert workers.cap(runner, 2) == found
+
+
+@pytest.mark.parametrize(
+    ("tokens", "found"),
+    [
+        (["npm", "run", "test", "a.ts"], ["--", "-w"]),
+        (["npm", "test"], ["--", "-w"]),
+        (["/usr/bin/npm", "t"], ["--", "-w"]),
+        (["npm", "run", "test", "--", "a.ts"], ["-w"]),
+        (["npm", "exec", "jest"], ["-w"]),
+        (["npm"], ["-w"]),
+        (["pnpm", "run", "test"], ["-w"]),
+        (["npx", "jest"], ["-w"]),
+    ],
+)
+def test_arguments_go_past_npm_to_the_runner(tokens: list[str], found: list[str]) -> None:
+    assert workers.after(tokens, ["-w"]) == found
+
+
+def test_no_arguments_need_no_separator() -> None:
+    assert workers.after(["npm", "test"], []) == []
+
+
+@pytest.mark.parametrize(
+    ("line", "found"),
+    [
+        ("npx jest {tests}", ("npx jest {tests} --maxWorkers=2", NO_ENV)),
+        ("npx jest -w 4 {tests}", ("npx jest -w 4 {tests} --maxWorkers=2", NO_ENV)),
+        ("npx jest -w 50% {tests}", ("npx jest -w 50% {tests} --maxWorkers=2", NO_ENV)),
+        ("npx jest -w 2 {tests}", ("npx jest -w 2 {tests}", NO_ENV)),
+        ("npx jest -w 1 {tests}", ("npx jest -w 1 {tests}", NO_ENV)),
+        ("npx jest --runInBand {tests}", ("npx jest --runInBand {tests}", NO_ENV)),
+        ("pytest {tests}", ("pytest {tests}", NO_ENV)),
+        ("pytest -n 8 {tests}", ("pytest -n 8 {tests} -n 2", NO_ENV)),
+        ("npm run jest {tests}", ("npm run jest {tests} -- --maxWorkers=2", NO_ENV)),
+        ("npm run test {tests}", ("npm run test {tests}", NO_ENV)),
+        ("python run.py {tests}", ("python run.py {tests}", NO_ENV)),
+        ("make test && npx jest", ("make test && npx jest", NO_ENV)),
+    ],
+)
+def test_a_command_capped_to_its_share(line: str, found: tuple[str, dict[str, str]]) -> None:
+    assert workers.capped(line, ROOT, 2) == found
+
+
+def test_a_vitest_command_is_capped_through_its_environment_too() -> None:
+    line, env = workers.capped("npx vitest run {tests}", ROOT, 3)
+
+    assert line == "npx vitest run {tests} --maxWorkers=3"
+    assert env["VITEST_MAX_THREADS"] == "3"

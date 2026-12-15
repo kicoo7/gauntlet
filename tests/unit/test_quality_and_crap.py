@@ -70,7 +70,7 @@ def complexity(source: str, name: str = "applyDiscount") -> int:
 
 def test_the_gate_runs_the_quality_checks_in_this_order() -> None:
     assert quality.NAMES == ("types", "deps", "deps-audit", "test", "coverage", "crap")
-    assert gate.CHECKS[-8:] == ("lint", "rules", *quality.NAMES)[1:] + ("scenarios",)
+    assert gate.CHECKS[-11:-3] == ("lint", "rules", *quality.NAMES)[1:] + ("scenarios",)
     assert gate.CHECKS.index("lint") + 1 == gate.CHECKS.index("rules")
     assert set(quality.NAMES) < set(gate.ONLY)
 
@@ -406,9 +406,9 @@ def test_a_coverage_run_that_writes_no_report_fails_coverage_and_skips_crap(
 
     shown = check_lines(result)
     assert result.code == 1
-    assert shown[-5].startswith("FAIL test: exit code 1: ")
-    assert shown[-4] == f"coverage run broke off: no {SPEC}"
-    assert shown[-3:] == [
+    assert shown[-8].startswith("FAIL test: exit code 1: ")
+    assert shown[-7] == f"coverage run broke off: no {SPEC}"
+    assert shown[-6:-3] == [
         f"FAIL coverage: {reason}",
         f"SKIP crap: {reason}",
         "SKIP scenarios: earlier checks failed",
@@ -463,7 +463,7 @@ def test_the_coverage_command_runs_once_for_the_three_checks_of_a_gate_run(
     result = run_cli("gate", cwd=js_repo.root)
 
     assert result.code == 1
-    assert check_lines(result)[-4:] == [
+    assert check_lines(result)[-7:-3] == [
         f"PASS test: {counted(log)}",
         "PASS coverage: 17 executable changed lines, all covered",
         "FAIL crap: 1 changed function above CRAP 6: src/discount.ts: applyDiscount (line 1): "
@@ -515,7 +515,7 @@ def test_a_failed_quality_check_skips_the_scenarios(js_repo: Repo, run_cli: RunC
 
     result = run_cli("gate", cwd=js_repo.root)
 
-    assert check_lines(result)[-3:] == [
+    assert check_lines(result)[-6:-3] == [
         "FAIL coverage: 1 changed line not covered: src/tax.ts:1",
         "SKIP crap: no function on a changed line",
         "SKIP scenarios: earlier checks failed",

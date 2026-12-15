@@ -34,6 +34,14 @@ NO_COVERAGE = [
     "SKIP coverage: no coverage command configured",
     "SKIP crap: no coverage command configured",
 ]
+SLOW = ("mutation", "unit-repeat", "bench")
+SLOW_UNCONFIGURED = [
+    "SKIP mutation: no commands.scenarioTest with {tests} and {out} configured",
+    "SKIP unit-repeat: no commands.scenarioTest with {tests} and {out} configured",
+    "SKIP bench: no bench configured",
+]
+SLOW_AFTER_FAILURE = [f"SKIP {name}: earlier checks failed" for name in SLOW]
+SLOW_ON_TIER_ZERO = [f"SKIP {name}: tier 0: docs only" for name in SLOW]
 
 
 def configure(repo: Repo, **commands: str) -> None:
@@ -85,6 +93,7 @@ def test_a_story_branch_with_nothing_configured_passes_with_skips(
         "SKIP test: no command configured",
         *NO_COVERAGE,
         NO_PLAN,
+        *SLOW_UNCONFIGURED,
     ]
     assert result.next_lines == ["next: the gate passed, continue to review"]
 
@@ -106,6 +115,7 @@ def test_every_command_that_exits_with_0_passes(repo: Repo, run_cli: RunCli) -> 
         "PASS test: echo fine",
         *NO_COVERAGE,
         NO_PLAN,
+        *SLOW_UNCONFIGURED,
     ]
 
 
@@ -129,6 +139,7 @@ def test_a_failing_command_fails_the_gate_and_later_checks_still_run(
         "FAIL test: exit code 1: false",
         *NO_COVERAGE,
         "SKIP scenarios: earlier checks failed",
+        *SLOW_AFTER_FAILURE,
     ]
     assert result.next_lines == [
         "next: fix the cause of the failing 'lint' check in product code, then run "
@@ -188,7 +199,7 @@ def test_clean_tree_does_not_stop_the_other_checks(js_repo: Repo, run_cli: RunCl
     result = run_cli("gate", cwd=js_repo.root)
 
     assert result.code == 1
-    assert check_lines(result)[-9:] == [
+    assert check_lines(result)[-12:] == [
         "PASS lint: true",
         NO_LINTER,
         "SKIP types: no command configured",
@@ -196,6 +207,7 @@ def test_clean_tree_does_not_stop_the_other_checks(js_repo: Repo, run_cli: RunCl
         "SKIP test: no command configured",
         *NO_COVERAGE,
         NO_PLAN,
+        *SLOW_AFTER_FAILURE,
     ]
 
 
@@ -286,7 +298,7 @@ def test_a_command_with_an_empty_list_is_skipped_with_the_reason(
     result = run_cli("gate", cwd=js_repo.root)
 
     assert result.code == 0
-    assert check_lines(result)[-9:] == [
+    assert check_lines(result)[-12:] == [
         "SKIP lint: no changed source file",
         NO_LINTER,
         "PASS types: no errors",
@@ -295,6 +307,7 @@ def test_a_command_with_an_empty_list_is_skipped_with_the_reason(
         "SKIP test: no changed test file",
         *NO_COVERAGE,
         NO_PLAN,
+        *SLOW_ON_TIER_ZERO,
     ]
 
 
@@ -348,7 +361,7 @@ def test_only_refuses_an_unknown_check(js_repo: Repo, run_cli: RunCli) -> None:
         "clean-tree, secrets, no-skip-only, no-suppressions, checks-unchanged, protected-files, "
         "test-count, assertions-kept, plan, plan-unchanged, plan-drift, part-size, "
         "scenario-tests-locked, lint, rules, types, deps, deps-audit, test, coverage, crap, "
-        "scenarios, review-quotes"
+        "scenarios, mutation, unit-repeat, bench, review-quotes"
     ) in result.err.replace("'", "")
     assert result.out == ""
 
@@ -390,6 +403,7 @@ def test_json_prints_one_object_and_keeps_the_next_line_on_stderr(
             {"name": "test", "status": "skip", "detail": "no command configured"},
             *as_json(NO_COVERAGE),
             {"name": "scenarios", "status": "skip", "detail": "earlier checks failed"},
+            *as_json(SLOW_AFTER_FAILURE),
         ],
         "approvalsUsed": [],
         "envScrubbed": 0,

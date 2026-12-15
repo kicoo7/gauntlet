@@ -11,6 +11,7 @@ from gauntlet import (
     baseline,
     gate_checks,
     git_ops,
+    harden,
     linters,
     locks,
     plan_checks,
@@ -40,9 +41,11 @@ CHECKS = (
     linters.NAME,
     *quality.NAMES,
     scenarios.NAME,
+    *harden.NAMES,
 )
 ONLY = (*CHECKS, review_quotes.NAME)
-_STOP_SCENARIOS = CHECKS[1:-1]
+_STOP_SCENARIOS = CHECKS[1 : CHECKS.index(scenarios.NAME)]
+_BEFORE_SLOW = CHECKS[: CHECKS.index(harden.NAMES[0])]
 _AGAIN = "gauntlet-next gate"
 
 
@@ -52,17 +55,28 @@ class Verdict(NamedTuple):
 
 
 class _Run(NamedTuple):
-    """What the checks of one gate run work with: the story, and what the quality checks
-    share."""
+    """What the checks of one gate run work with: the story, what the quality checks share,
+    whether `--fast` leaves out the slow checks and the risk tier, None for a run of one
+    check."""
 
     story: Story
     session: Session
+    fast: bool = False
+    tier: Tier | None = None
 
 
 def _scenarios(story: Story, done: Sequence[Result]) -> Result:
     if any(result.status == "fail" and result.name in _STOP_SCENARIOS for result in done):
         return Result(scenarios.NAME, "skip", "earlier checks failed")
     return scenarios.check(story)
+
+
+def _slow(name: str, run: _Run, done: Sequence[Result]) -> Result:
+    failed = any(result.status == "fail" and result.name in _BEFORE_SLOW for result in done)
+    reason = harden.skip_reason(run.fast, failed, run.tier)
+    if reason:
+        return Result(name, "skip", reason)
+    return harden.check(name, run.session)
 
 
 def _lint(name: str, run: _Run) -> Result:
@@ -85,6 +99,8 @@ _RUNNERS: tuple[tuple[tuple[str, ...], Callable[[str, _Run], Result]], ...] = (
 def _check(name: str, run: _Run, done: Sequence[Result]) -> Result:
     if name == scenarios.NAME:
         return _scenarios(run.story, done)
+    if name in harden.NAMES:
+        return _slow(name, run, done)
     runner = next(runner for names, runner in _RUNNERS if name in names)
     return runner(name, run)
 
@@ -142,6 +158,13 @@ _FIXES = {
     **dict.fromkeys((*anticheat.NAMES, *_PLAN, quality.DEPS_AUDIT), _ASK),
     **dict.fromkeys(anticheat.NEVER_APPROVED, _UNDO),
     quality.COVERAGE: "write tests that run the lines the failing '{name}' check names",
+    harden.MUTATION: (
+        "write tests that fail on each mutant the failing '{name}' check names, or stop and ask "
+        "the user to approve a mutant no test can tell from the code"
+    ),
+    harden.UNIT_REPEAT: (
+        "make the tests the failing '{name}' check names give the same outcome on every run"
+    ),
     quality.CRAP: (
         "simplify the functions the failing '{name}' check names, or write tests that run them"
     ),
@@ -155,6 +178,26 @@ _FIXES = {
     ),
 }
 _PRODUCT = "fix the cause of the failing '{name}' check in product code"
+_DETAIL_FIXES: tuple[tuple[str, Callable[[str], bool], str], ...] = (
+    (
+        "clean-tree",
+        lambda detail: detail.startswith("local Gauntlet path is tracked by git:"),
+        "remove the tracked local Gauntlet paths with git rm --cached and commit that",
+    ),
+    (
+        harden.MUTATION,
+        lambda detail: harden.MUTATION_IN_TREE in detail,
+        "make the tests the failing '{name}' check could not use pass on their own in a "
+        "throwaway tree of HEAD, as its detail says, or stop and ask the user to set that up",
+    ),
+)
+
+
+def _fix(result: Result) -> str:
+    for name, matches, fix in _DETAIL_FIXES:
+        if result.name == name and matches(result.detail):
+            return fix.format(name=name)
+    return _FIXES.get(result.name, _PRODUCT).format(name=result.name)
 
 
 def _again(only: str | None) -> str:
@@ -164,14 +207,7 @@ def _again(only: str | None) -> str:
 def _verdict(done: Sequence[Result], only: str | None) -> Verdict:
     failed = [result for result in done if result.status == "fail"]
     if failed:
-        first = failed[0]
-        if first.name == "clean-tree" and first.detail.startswith(
-            "local Gauntlet path is tracked by git:"
-        ):
-            fix = "remove the tracked local Gauntlet paths with git rm --cached and commit that"
-        else:
-            fix = _FIXES.get(first.name, _PRODUCT).format(name=first.name)
-        return Verdict(False, f"{fix}, then run {_again(only)} again")
+        return Verdict(False, f"{_fix(failed[0])}, then run {_again(only)} again")
     if only == review_quotes.NAME:
         return Verdict(True, "work on the bugs of the review, each one quotes a changed line")
     if only:
@@ -183,13 +219,15 @@ def _verdict(done: Sequence[Result], only: str | None) -> Verdict:
 class Options(NamedTuple):
     """How one gate run was asked for. `base_ref` moves the comparison to where HEAD left that
     ref, `only` names the one check to run, `fresh_baseline` measures the base commit again
-    instead of reading its cached baseline and `part` names the part of the plan to check."""
+    instead of reading its cached baseline, `part` names the part of the plan to check and
+    `fast` leaves out the slow checks."""
 
     base_ref: str | None = None
     only: str | None = None
     as_json: bool = False
     fresh_baseline: bool = False
     part: int | None = None
+    fast: bool = False
 
 
 def _reads_baseline(name: str, settings: Config) -> bool:
@@ -247,8 +285,8 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
         context = gate_checks.context(root, settings, base, Path(scratch).resolve())
         scope = _scope(context, approved, measured)
         story = Story(scope, plan, branch, options.part, approved.plan_hash)
-        run = _Run(story, Session(scope, measured))
         tier = _tier(scope, options)
+        run = _Run(story, Session(scope, measured), options.fast, tier)
         for name in [options.only] if options.only else CHECKS:
             done.append(_check(name, run, done))
             if not options.as_json:

@@ -15,7 +15,7 @@ This repository is under construction. Until the first release the command is in
 |---|---|
 | `gauntlet-next tree create [--ref <ref>] [--name <name>]` | Checks a commit out as a throwaway git worktree, links the checkout's dependency folders into it, copies the checkout's `linkPaths` into it and prints its path (plus an `export` line on stderr when a Python virtual environment is linked, to isolate `uv` and editable imports). Without `--ref` it takes the commit where the branch left `origin/<defaultBranch>`. The `gate-` and `baseline-` prefixes are reserved for the gate's own managed trees (swept automatically on startup when their owning process has died). |
 | `gauntlet-next tree remove <name>` | Deletes that tree and its git worktree record. Dependency links are unlinked first, so the folders they lead to are never touched. |
-| `gauntlet-next gate [--base <ref>] [--only <check>] [--part <n>] [--json] [--no-baseline-cache]` | Runs the checks described under [The gate](#the-gate) on a story branch and prints one line per check. |
+| `gauntlet-next gate [--base <ref>] [--only <check>] [--part <n>] [--fast] [--json] [--no-baseline-cache]` | Runs the checks described under [The gate](#the-gate) on a story branch and prints one line per check. |
 | `gauntlet-next lock tests [--base <ref>]` | Records the scenario tests as they are now, before any product code is written. See [Locked scenario tests](#locked-scenario-tests). |
 | `gauntlet-next exclude-local` | Adds Gauntlet's local `.gauntlet/` paths to the clone's `.git/info/exclude` so git keeps them untracked. |
 | `gauntlet-next rule verify <id>` | Checks a custom lint rule: its reason, its replacement and its test cases. See [Custom rules](#custom-rules). |
@@ -49,6 +49,9 @@ Gauntlet reads `.gauntlet.json` from the root of the repository it runs in. Ever
 | `coverageReport` | none | Path of the coverage report that `commands.coverage` writes, from the root of the repository. See [The coverage check](#the-coverage-check) |
 | `layers` | `[]` | Rules about which files must not import which. See [The deps check](#the-deps-check) |
 | `envKeep` | `[]` | Names of environment variables that hold a credential and that the commands get all the same. See [The environment of the commands](#the-environment-of-the-commands) |
+| `mutation` | `{"workers": 4, "timeoutSec": 1800}` | How many throwaway trees the mutation check runs side by side, and how many seconds it may take in all. See [The mutation check](#the-mutation-check) |
+| `repeatCount` | `3` | How many times the unit-repeat check runs the tests, at least 2. See [The unit-repeat check](#the-unit-repeat-check) |
+| `bench` | none | The benchmark command and the budget of each metric it prints. See [The bench check](#the-bench-check) |
 
 Keys Gauntlet does not know are kept. A value of the wrong type stops the command with a message that names the key. A key named `model` or `models` is refused: a repository never pins a model.
 
@@ -86,16 +89,19 @@ A tree holds the files of its commit, so a file that git ignores is missing ther
 | `coverage` | A test runs every changed line that can run |
 | `crap` | No changed function has a CRAP score above `crapMax` |
 | `scenarios` | Every scenario of the story plan has a test that fails on the base commit and passes now |
+| `mutation` | Every small change to a changed line of product code makes a test fail |
+| `unit-repeat` | The changed tests give the same outcome on every one of `repeatCount` runs |
+| `bench` | Every metric the benchmark command prints is within its budget |
 
-The first line on stdout is about the baseline: `baseline <sha>: measured in <seconds>s` or `baseline <sha>: cached`, with the first 12 characters of the base commit. The second line names the risk tier. Then each check prints one line: `PASS <name>: <detail>`, `FAIL <name>: <detail>` or `SKIP <name>: <reason>`. A failed command is followed by the last 40 lines of what it printed. A check without a configured command is skipped. Later checks still run after a failure, except `scenarios`, which is skipped when any check from `secrets` to `crap` failed. The seven checks from `secrets` to `assertions-kept` are described under [Anti-cheat checks](#anti-cheat-checks), the four from `plan` to `part-size` under [The plan checks](#the-plan-checks), `scenario-tests-locked` under [Locked scenario tests](#locked-scenario-tests) and the six from `types` to `crap` under [The quality checks](#the-quality-checks). When a check let an approved exception through, the lines end with a section `Approvals used:` that lists each approval id on a line of its own.
+The first line on stdout is about the baseline: `baseline <sha>: measured in <seconds>s` or `baseline <sha>: cached`, with the first 12 characters of the base commit. The second line names the risk tier. Then each check prints one line: `PASS <name>: <detail>`, `FAIL <name>: <detail>` or `SKIP <name>: <reason>`. A failed command is followed by the last 40 lines of what it printed. A check without a configured command is skipped. Later checks still run after a failure, except `scenarios`, which is skipped when any check from `secrets` to `crap` failed, and the three [slow checks](#the-slow-checks) at the end, which are skipped when any check before them failed, with `--fast` and on a change of tier 0. The seven checks from `secrets` to `assertions-kept` are described under [Anti-cheat checks](#anti-cheat-checks), the four from `plan` to `part-size` under [The plan checks](#the-plan-checks), `scenario-tests-locked` under [Locked scenario tests](#locked-scenario-tests) and the six from `types` to `crap` under [The quality checks](#the-quality-checks). When a check let an approved exception through, the lines end with a section `Approvals used:` that lists each approval id on a line of its own.
 
-`--only <check>` runs one check. It loads the baseline and prints the line about it only for the checks that read it: `test-count`, `assertions-kept`, `deps`, and `types` when `commands.types` is configured. It never prints the line about the risk tier. `test`, `coverage` and `crap` each run the test command themselves when they run alone. One check runs only this way: [`review-quotes`](#the-review-quotes-check). `--part <n>` names the part of the plan to check, see [The plan checks](#the-plan-checks). `--no-baseline-cache` measures the base commit again instead of reading its cached baseline. `--json` prints one JSON object instead of the lines:
+`--only <check>` runs one check. It loads the baseline and prints the line about it only for the checks that read it: `test-count`, `assertions-kept`, `deps`, and `types` when `commands.types` is configured. It never prints the line about the risk tier. `test`, `coverage` and `crap` each run the test command themselves when they run alone. A slow check run alone runs whatever the tier, unless `--fast` is given too. One check runs only this way: [`review-quotes`](#the-review-quotes-check). `--part <n>` names the part of the plan to check, see [The plan checks](#the-plan-checks). `--fast` leaves out the slow checks: `mutation`, `unit-repeat` and `bench`. `--no-baseline-cache` measures the base commit again instead of reading its cached baseline. `--json` prints one JSON object instead of the lines:
 
 ```json
 {"ok": false, "base": "<sha>", "baseline": {"sha": "<sha>", "cached": true}, "tier": {"level": 1, "files": []}, "checks": [{"name": "lint", "status": "fail", "detail": "...", "output": "..."}], "approvalsUsed": [], "envScrubbed": 3}
 ```
 
-`status` is `pass`, `fail` or `skip`, and `output` is there only for a check that has output to show. `baseline` is there only when a baseline was loaded, and `tier` only for a run of all checks. `approvalsUsed` lists the approval ids that let an exception through. `envScrubbed` is the number of environment variables the gate kept from the commands it ran, see [The environment of the commands](#the-environment-of-the-commands). Three checks add keys of their own to their entry: `test` adds `flaky`, `coverage` adds `uncovered` and `notInReport`, and `crap` adds `functions` and `alreadyOver`. Each is described with its check.
+`status` is `pass`, `fail` or `skip`, and `output` is there only for a check that has output to show. `baseline` is there only when a baseline was loaded, and `tier` only for a run of all checks. `approvalsUsed` lists the approval ids that let an exception through. `envScrubbed` is the number of environment variables the gate kept from the commands it ran, see [The environment of the commands](#the-environment-of-the-commands). Six checks add keys of their own to their entry: `test` adds `flaky`, `coverage` adds `uncovered` and `notInReport`, `crap` adds `functions` and `alreadyOver`, `mutation` adds `total`, `killed`, `timedOut`, `untested`, `unconfirmed` and `mutants`, `unit-repeat` adds `differ` and `files`, and `bench` adds `metrics`. Each is described with its check.
 
 Exit codes: `0` no check failed, `1` at least one check failed, `2` wrong usage or environment.
 
@@ -371,7 +377,7 @@ For a project tested with pytest:
 | `types` | [The types check](#the-types-check) reads the errors it prints, in the checkout and once on the base commit for [the baseline](#the-baseline) |
 | `test` | Runs the tests. [The test check](#the-test-check-and-flaky-tests) runs it when there is no `coverage` command |
 | `coverage` | Runs the tests with coverage on and writes its report to the path in `coverageReport`. The `test` check runs it in place of `test`, so the tests run once, and [the coverage check](#the-coverage-check) and [the crap check](#the-crap-check) read the report |
-| `scenarioTest` | Runs the test files in `{tests}` and writes a test report to `{out}`. [The scenarios check](#the-scenarios-check) runs it, and the `test` check runs it for each failed test file. Both read Jest/Vitest JSON and pytest JUnit XML reports |
+| `scenarioTest` | Runs the test files in `{tests}` and writes a test report to `{out}`. [The scenarios check](#the-scenarios-check) runs it, the `test` check runs it for each failed test file, and the [mutation](#the-mutation-check) and [unit-repeat](#the-unit-repeat-check) checks run it on the tests they pick. All of them read Jest/Vitest JSON and pytest JUnit XML reports |
 | `audit` | Prints the security advisories of the installed packages as JSON. [The deps-audit check](#the-deps-audit-check) runs it |
 
 Every command is optional, and a check without its command is skipped. Add the path in `coverageReport` to `.gitignore`: the report is still there after the gate has run, and an untracked file fails `clean-tree`.
@@ -388,7 +394,7 @@ Changed means different from the base commit, uncommitted and untracked work inc
 
 ### The environment of the commands
 
-A test, a linter or a type checker has no use for a deploy token, and a package it loads could send one away. So every command the gate runs gets the environment of the gate without the variables that hold credentials: `lint`, the tools of `linters`, `types`, `test`, `coverage`, `scenarioTest` and `audit`, in the checkout and in throwaway trees. A variable is left out when its name matches one of these patterns, where `*` stands for any text and letter case counts:
+A test, a linter or a type checker has no use for a deploy token, and a package it loads could send one away. So every command the gate runs gets the environment of the gate without the variables that hold credentials: `lint`, the tools of `linters`, `types`, `test`, `coverage`, `scenarioTest`, `audit` and `bench.command`, in the checkout and in throwaway trees. A variable is left out when its name matches one of these patterns, where `*` stands for any text and letter case counts:
 
 ```
 AWS_*  AZURE_*  GCP_*  GOOGLE_APPLICATION_CREDENTIALS
@@ -657,6 +663,123 @@ With `--part <n>` only the scenarios of that part count: the ones its header nam
 
 The check is skipped when the plan is absent or there is no `commands.scenarioTest`.
 
+### The slow checks
+
+Three checks run after all the others, because they take minutes where the others take seconds: `mutation`, `unit-repeat` and `bench`. Each is skipped, with the reason, when:
+
+| Reason | When |
+|---|---|
+| `skipped by --fast` | The gate runs with `--fast` |
+| `earlier checks failed` | A check from `clean-tree` to `scenarios` failed. A slow check that fails does not skip the other two |
+| `tier 0: docs only` | The change is of [risk tier](#risk-tiers) 0 |
+
+```
+SKIP mutation: earlier checks failed
+SKIP unit-repeat: earlier checks failed
+SKIP bench: earlier checks failed
+```
+
+The commands they run get the environment described under [The environment of the commands](#the-environment-of-the-commands), and none of them writes a setting into the repository. The settings for a project tested with Jest:
+
+```json
+{
+  "commands": {
+    "scenarioTest": "npx jest --json --outputFile={out} --runTestsByPath {tests}"
+  },
+  "mutation": {"workers": 4, "timeoutSec": 1800},
+  "repeatCount": 3,
+  "bench": {
+    "command": "npm run --silent bench",
+    "metrics": {
+      "bundle": {"max": 200, "unit": "kB"},
+      "startup": {"max": 1.5, "unit": "s"}
+    }
+  }
+}
+```
+
+For a project tested with pytest:
+
+```json
+{
+  "commands": {
+    "scenarioTest": "pytest -p no:cacheprovider --junitxml={out} {tests}"
+  },
+  "mutation": {"workers": 2, "timeoutSec": 900},
+  "repeatCount": 5,
+  "bench": {
+    "command": "python scripts/bench.py",
+    "metrics": {"import_ms": {"max": 300, "unit": "ms"}}
+  }
+}
+```
+
+`mutation` and `unit-repeat` run `commands.scenarioTest`, which must name `{tests}` and `{out}`, and read the report it writes: the JSON of Jest and Vitest or the JUnit XML of pytest, told apart by their content. Without such a command both are skipped with `no commands.scenarioTest with {tests} and {out} configured`.
+
+#### The mutation check
+
+A test that passes whatever the code does proves nothing. The `mutation` check makes small changes, called mutants, to the lines the branch added, one at a time, and runs the tests on each: a mutant that no test notices is a line no test really checks.
+
+The mutants are made by the [syntax engine](#syntax-engine) on the changed lines of the files the [coverage check](#the-coverage-check) reads, the changed source files that are product code: `>=` into `>`, `&&` into `||`, `+` into `-`, `true` into `false`, `!x` into `x`, a returned value into `null` or `None`. Nothing in comments, text, types or assertions is changed.
+
+1. For each file with mutants the check picks the tests about it: the test files that import it, or import a file that imports it, as the syntax engine resolves the imports; the test files named after it that stand beside it, in its `__tests__` folder or in a folder of tests (`cart.spec.ts` and `__tests__/cart.test.ts` for `src/cart.ts`, `tests/test_cart.py` for `src/shop/cart.py`); and the test files whose import lines name it, for imports the syntax engine cannot resolve. When no test file is about it, the check takes every changed test file.
+2. It checks `HEAD` out as throwaway trees: at most `mutation.workers` of them, no more than the CPUs the gate may use (its CPU affinity and its cgroup quota count) and no more than there are mutants. Each tree gets the dependency folders and the `linkPaths` of the checkout, like the trees of [the scenarios check](#locked-scenario-tests), and the checkout's text of the files to mutate. A `node_modules` folder is not one link to the checkout's folder but a folder of the tree's own that links to each entry of it, and so are its scopes such as `@shop` and its `.bin`, so caches tools write there, such as Vitest's results, stay in the tree. An entry that links to a workspace package of the checkout, as npm, Yarn and pnpm workspaces make them, leads to the tree's copy of that package instead, and so does the command of such a package in `.bin`, so tests that import the package or run its command get the mutant.
+3. A file whose tests would still import the checkout's copy of it is not tested: one a `node_modules` entry of the tree leads to in the checkout, or one of a package whose command in `.bin` leads to a file of the checkout that git tracks. The check fails for it and names the link, as no mutant there could ever be killed. A command of a file git does not track, such as a build output in an ignored `dist/`, does not count, as no mutant can change that file. Nor do the links pnpm keeps in `node_modules/.pnpm/node_modules`: a test reaches a workspace package through the `node_modules` of its own package, whose link leads to the tree's copy of the package once `depDirs` lists that folder. A Python file needs no such check: every test run in a tree gets the environment described under [The environment of the commands](#the-environment-of-the-commands), so an editable install of a linked virtual environment imports the tree's copy.
+4. The tests about each file first run once without a mutant. They must pass: when they fail, write no readable report or run no test, the mutants of that file are not tested and the check fails with the last 40 lines of the failures the run's report holds and the last 40 lines the run printed. A tree holds what `HEAD` tracks, the `linkPaths` and the `depDirs`, so a test that needs a file git ignores, such as generated code, fails there until `linkPaths` lists that file, and one that needs a dependency folder of its own package, such as the `node_modules` pnpm gives each workspace package, fails until `depDirs` lists that folder. The check names the dependency folders the checkout has beside the tests that `depDirs` does not list, and otherwise points to `linkPaths`.
+5. Then each mutant is written into a free tree and the same tests run. git in the tree takes the mutated file as unchanged, so a test cannot learn of the mutant from `git diff` or `git status`. The mutant is killed when the report holds a failed test or a test file that did not load, or when the run goes on past its time limit: the change made the code hang. A run that ends without a readable report or cannot start does not kill it. Afterwards the file gets its text back, every file git does not track that the run made is deleted, ignored files too but not the dependency folders and `linkPaths`, and the tree serves the next mutant.
+6. Last, the tests of each file run once more without a mutant in every tree where one of its mutants was killed. When they no longer pass there, something an earlier run left behind made them fail, so the kills of that file in that tree do not count: those mutants are not tested and the check fails.
+7. Every tree is removed at the end. When the check breaks off with an error or an interruption, such as Ctrl-C, it first stops every test run going on, then removes the trees without waiting for anything else. A gate that is killed outright cannot do this, and leaves its trees for `gauntlet-next tree remove`.
+
+A run on a mutant may take three times as long as the run without a mutant, and at least 30 seconds. The whole check may take `mutation.timeoutSec` seconds. The mutants left when that time is up are not tested, nor is a mutant whose run that time cut short, and the check fails with their number.
+
+So that the trees side by side do not overload the machine, each test run gets the usable CPUs divided by the number of trees: Jest and Vitest get `--maxWorkers=<n>` and Vitest the `VITEST_MAX_THREADS` and `VITEST_MAX_FORKS` variables as well, and pytest with pytest-xdist gets `-n <n>`. The flag goes at the end of the command line, after a `--` when the line runs an npm script without one. A command that runs its tests in one process (`--runInBand`, `--no-file-parallelism`, pytest without xdist) or sets a lower number keeps it, and so does a command line the gate cannot read: one without a `jest`, `vitest` or `pytest` word, or one that joins several commands. Python writes no bytecode files during these runs. A test run's output goes to a file, and whatever the run leaves in its process group is stopped when it ends, so a server a test setup starts in the background cannot hold the check. A process that leaves the group, such as a server a test setup starts with `detached: true`, cannot hold the check either, but the gate does not stop it: it keeps running after the gate ends.
+
+```
+PASS mutation: 12 mutants in 3 files: 12 killed
+PASS mutation: 12 mutants in 3 files: 12 killed (1 by running past their time limit)
+FAIL mutation: 1 of 12 mutants not killed: src/discount.ts:24: >= -> > [mutant:src/discount.ts:24:total >= 100#1:>=->>]
+FAIL mutation: 3 mutants of src/tax.ts not tested: its tests fail without a mutant in a throwaway tree of HEAD (src/tax.spec.ts); a throwaway tree holds what HEAD tracks and the linkPaths of .gauntlet.json, so a file the tests need that git ignores, such as generated code, is missing there unless linkPaths lists it
+FAIL mutation: 2 mutants of src/shop/cart.py not tested: its tests would import the checkout's copy of it through .venv/lib/python3.12/site-packages/_shop.pth, not the one in a throwaway tree of HEAD (tests/test_cart.py)
+FAIL mutation: 4 mutants of src/cart.ts not tested: its tests fail without a mutant in a throwaway tree of HEAD once its mutants ran there, so their kills do not count (src/cart.spec.ts)
+FAIL mutation: 40 mutants not tested: mutation.timeoutSec (1800s) ran out
+```
+
+A failure lists at most 20 mutants. With `--json`, `total`, `killed`, `timedOut` (the kills by running past the time limit), `untested` and `unconfirmed` (the kills a tree's last run did not confirm) count the mutants, and `mutants` lists every mutant that was tested and not killed: `{"file": "src/discount.ts", "line": 24, "kind": "comparison", "original": ">=", "replacement": ">", "status": "survived", "approval": "mutant:src/discount.ts:24:total >= 100#1:>=->>", "approved": false}`. `status` is `survived`, `no report` or `not started`.
+
+Some mutants change nothing a test could see, such as `total * 1` turned into `total / 1`. The user approves such a mutant with its id, `mutant:<file>:<line>:<code>#<n>:<original>-><replacement>`: `<code>` is the code the change is made in, the whole comparison, sum or condition for an operator, `<n>` counts the same change in the same code on that line from 1, each run of whitespace is one space, and a secret the `secrets` check of the [anti-cheat checks](#anti-cheat-checks) would find shows as `[redacted]`, in the id as in the rest of the output. Two mutants never share an id, so approving `len >= 0` on a line never approves `total >= 100` on the same line. An id names a place in the file, so it needs approving again when a line above it moves. An approved mutant that is not killed passes and is listed under `Approvals used:`.
+
+The check passes when the changed lines hold no code to mutate, and is skipped when the branch added no line to a source file. A changed file that does not parse fails it.
+
+#### The unit-repeat check
+
+A test that passes by chance proves nothing. The `unit-repeat` check runs the changed test files, together with the test files about the changed product files as the mutation check picks them, `repeatCount` times in a row in the checkout, and compares the outcome of every test between the runs: `passed`, `failed`, `skipped`, `does not load` for a test file that did not load, and `absent` for a test missing from a run.
+
+```
+PASS unit-repeat: 3 runs of 2 test files gave the same outcome for 14 tests
+FAIL unit-repeat: 1 test did not give the same outcome in 3 runs of 2 test files: src/cart.spec.ts: "adds the prices": passed, failed, passed
+```
+
+A failure names at most 10 tests. With `--json`, `differ` lists every test whose outcome changed and `files` the test files that ran. A test that fails on every run gives the same outcome each time: the [test check](#the-test-check-and-flaky-tests) reports it. A run that writes no readable report fails the check. The check is skipped when the branch changed no test file.
+
+#### The bench check
+
+The `bench` check holds measurements such as the size of a bundle or the time to start to a budget. `bench.command` runs in the checkout and prints one JSON object of numbers on stdout, such as `{"bundle": 230, "startup": 0.8}`. The gate reads all of stdout, or else its last line that is not empty, so a package manager may print lines of its own first. Each metric in `bench.metrics` has a `max` and an optional `unit`, which is only shown. A metric the command prints and `bench.metrics` does not name is ignored.
+
+| Fails when | Line |
+|---|---|
+| A metric is above its `max` | `FAIL bench: bundle: 230 kB, budget 200 kB (+30 kB, +15%)` |
+| A metric is missing or no number | `FAIL bench: startup: missing from the output` |
+| The output holds no JSON object | `FAIL bench: npm run --silent bench printed no JSON object of metric values on stdout` |
+| The command exits with another code than 0 | `FAIL bench: exit code 1: npm run --silent bench` |
+
+The last two show the last 40 lines the command printed.
+
+```
+PASS bench: 2 metrics within budget: bundle 180 kB of 200 kB, startup 0.8 s of 1.5 s
+```
+
+With `--json`, `metrics` lists each metric as `{"name": "bundle", "max": 200.0, "unit": "kB", "value": 230, "delta": 30.0}`. The budgets live in `.gauntlet.json` alone and the gate never writes one. The check is skipped when `bench` is not configured.
+
 ## Custom rules
 
 A custom rule is an [ast-grep](https://ast-grep.github.io/) rule that bans a pattern in this repository and names what to use instead. It lives in two files:
@@ -731,7 +854,7 @@ uv run pyright
 
 ### Syntax engine
 
-`gauntlet.ast_engine` reads source files for the checks of the gate. It parses them in-process with [tree-sitter](https://tree-sitter.github.io/tree-sitter/) and never starts `node` or any other program. [The baseline](#the-baseline) reads the tests and the imports of the base commit with it, the `no-skip-only`, `test-count` and `assertions-kept` checks read the changed test files with it, the `scenario-tests-locked` check finds and hashes the scenario tests with it, the `deps` check reads the imports of the checkout with it and the `crap` check the functions of the changed files.
+`gauntlet.ast_engine` reads source files for the checks of the gate. It parses them in-process with [tree-sitter](https://tree-sitter.github.io/tree-sitter/) and never starts `node` or any other program. [The baseline](#the-baseline) reads the tests and the imports of the base commit with it, the `no-skip-only`, `test-count` and `assertions-kept` checks read the changed test files with it, the `scenario-tests-locked` check finds and hashes the scenario tests with it, the `deps` check reads the imports of the checkout with it, the `crap` check the functions of the changed files and the `mutation` check makes its mutants with it.
 
 | Extension | Grammar |
 |---|---|

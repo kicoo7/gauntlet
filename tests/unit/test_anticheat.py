@@ -118,6 +118,9 @@ def test_the_anti_cheat_checks_are_named_in_the_order_the_gate_runs_them() -> No
         "coverage",
         "crap",
         "scenarios",
+        "mutation",
+        "unit-repeat",
+        "bench",
     ]
 
 
@@ -156,8 +159,16 @@ def test_a_failed_anti_cheat_check_does_not_stop_the_later_checks_but_skips_the_
         "SKIP coverage",
         "SKIP crap",
         "SKIP scenarios",
+        "SKIP mutation",
+        "SKIP unit-repeat",
+        "SKIP bench",
     ]
-    assert check_lines(result)[-1] == "SKIP scenarios: earlier checks failed"
+    assert check_lines(result)[-4:] == [
+        "SKIP scenarios: earlier checks failed",
+        "SKIP mutation: earlier checks failed",
+        "SKIP unit-repeat: earlier checks failed",
+        "SKIP bench: earlier checks failed",
+    ]
     assert result.next_lines == [
         "next: undo what the failing 'no-suppressions' check names, then run gauntlet-next gate "
         "again"
@@ -194,8 +205,11 @@ def test_an_approval_that_was_used_is_listed_after_the_checks_and_in_json(
 
     used = ["protected-path:ruff.toml", "protected-path:rules/no-raw-fetch.yml"]
     assert (lines.code, as_json.code) == (0, 0)
-    assert check_lines(lines)[-4:] == [
+    assert check_lines(lines)[-7:] == [
         "SKIP scenarios: no .gauntlet/plan.md",
+        "SKIP mutation: no commands.scenarioTest with {tests} and {out} configured",
+        "SKIP unit-repeat: no commands.scenarioTest with {tests} and {out} configured",
+        "SKIP bench: no bench configured",
         "Approvals used:",
         "  protected-path:ruff.toml",
         "  protected-path:rules/no-raw-fetch.yml",
