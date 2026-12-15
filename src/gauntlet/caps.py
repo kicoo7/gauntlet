@@ -42,10 +42,33 @@ class Limits:
         return f"{value} ({key}{times})"
 
 
-def committed(root: Path, settings: Config) -> Config:
-    """The settings the caps come from: `.gauntlet.json` as the base commit holds it, so an
-    edit on the branch or in the working tree cannot lift them."""
-    return config.load_at(root, git_ops.base_commit(root, settings.default_branch))
+class Source(NamedTuple):
+    """Where the caps come from: the settings, the commit they were read at (None for the
+    built-in caps) and a line that says so."""
+
+    settings: Config
+    base: str | None
+    line: str
+
+
+def committed(root: Path) -> Source:
+    """The settings the caps come from: `.gauntlet.json` as it is where HEAD left the default
+    branch, so an edit on the branch or in the working tree cannot lift them. The default
+    branch is the one `origin/HEAD` names, else `main`, never what `.gauntlet.json` says.
+    Without `origin/<default>` the local `<default>` stands in, and without that the built-in
+    caps."""
+    default = git_ops.origin_default_branch(root) or "main"
+    for ref, name in (
+        (f"refs/remotes/origin/{default}", f"origin/{default}"),
+        (f"refs/heads/{default}", default),
+    ):
+        found = git_ops.try_git("merge-base", "HEAD", ref, cwd=root)
+        if found:
+            base = found.strip()
+            line = f"caps from {config.CONFIG_FILE} at {base[:12]} ({name})"
+            return Source(config.load_at(root, base), base, line)
+    line = f"built-in caps: neither origin/{default} nor {default} shares a commit with HEAD"
+    return Source(Config(), None, line)
 
 
 def limits(settings: Config, approved: Approvals, part: int) -> Limits:
@@ -61,11 +84,11 @@ def limits(settings: Config, approved: Approvals, part: int) -> Limits:
     )
 
 
-def kept_for(root: Path, settings: Config, branch: str, part: int | None) -> tuple[str, int]:
+def kept_for(root: Path, base: str | None, branch: str, part: int | None) -> tuple[str, int]:
     """(the branch the counts of the story are kept for, the part a command counts for). The
-    counts belong to the branch the plan names when HEAD continues its story, so renaming the
-    branch does not reset them, and else to the branch HEAD is on. The part is
-    `part` when given, else the plan's first part; a story without a plan has only part 1."""
+    counts belong to the branch the plan names when HEAD's branch is that branch renamed, so
+    renaming does not reset them, and else to the branch HEAD is on. The part is `part` when
+    given, else the plan's first part; a story without a plan has only part 1."""
     path = root / plan_file.PLAN_FILE
     if not path.is_file():
         if part not in (None, 1):
@@ -76,20 +99,40 @@ def kept_for(root: Path, settings: Config, branch: str, part: int | None) -> tup
         return branch, 1
     plan = plan_file.parse(path.read_text(encoding="utf-8", errors="replace"))
     named = plan.branch
-    base = git_ops.base_commit(root, settings.default_branch)
-    renamed = named not in (None, branch) and plan_checks.is_renamed_from(root, base, named)
+    renamed = (
+        named is not None
+        and named != branch
+        and base is not None
+        and plan_checks.is_renamed_from(root, base, named)
+    )
     return named if named and renamed else branch, plan_file.select_part(plan, part)
 
 
-def story(root: Path, settings: Config, part: int | None) -> tuple[str, int]:
-    """(the branch the counts are kept for, the part a command counts for)."""
+class Counted(NamedTuple):
+    """What a command counts for: the branch and part, their caps and where those came from."""
+
+    branch: str
+    part: int
+    limit: Limits
+    source: str
+
+
+def counted(root: Path, branch: str, part: int | None) -> Counted:
+    source = committed(root)
+    kept, number = kept_for(root, source.base, branch, part)
+    limit = limits(source.settings, approvals.load(root, kept), number)
+    return Counted(kept, number, limit, source.line)
+
+
+def story(root: Path, part: int | None) -> Counted:
+    """What a command of the branch HEAD is on counts for."""
     branch = git_ops.current_branch(root)
     if branch is None:
         raise UsageError(
             "HEAD is on no branch, and returns and the Coder clock are kept per branch",
             "switch to the story branch, then run the same command again",
         )
-    return kept_for(root, settings, branch, part)
+    return counted(root, branch, part)
 
 
 def over(clock: Clock, limit: Limits, at: float) -> list[str]:
@@ -127,15 +170,14 @@ def _stopped(reasons: Sequence[str], part: int) -> Outcome:
     return Outcome(EXIT_ASK_USER, stop_step(part))
 
 
-def attempt(root: Path, settings: Config, step: str, part: int | None) -> Outcome:
+def attempt(root: Path, step: str, part: int | None) -> Outcome:
     """Record one return to the Coder from `step`. Stop when the step or the part reached its
     cap of returns; the return is recorded all the same."""
-    branch, number = story(root, settings, part)
-    limit = limits(committed(root, settings), approvals.load(root, branch), number)
+    branch, number, limit, source = story(root, part)
     counts = state.record_attempt(root, branch, number, step)
     print(
         f"return {counts.of(step)} of {limit.step_returns} from {step} on part {number} of "
-        f"'{branch}', {counts.total} of {limit.total_returns} returns in all",
+        f"'{branch}', {counts.total} of {limit.total_returns} returns in all\n{source}",
         flush=True,
     )
     show_extensions(limit.extensions)
@@ -185,17 +227,14 @@ def _act(root: Path, action: str, branch: str, part: int, tokens: int | None) ->
     return state.clock(root, branch, part)
 
 
-def clock(
-    root: Path, settings: Config, action: str, part: int | None, tokens: int | None
-) -> Outcome:
+def clock(root: Path, action: str, part: int | None, tokens: int | None) -> Outcome:
     """Resume, pause or show the Coder's clock of the part. Stop when its working time or its
     tokens are beyond their caps; a resume beyond them leaves the clock paused."""
-    branch, number = story(root, settings, part)
-    limit = limits(committed(root, settings), approvals.load(root, branch), number)
+    branch, number, limit, source = story(root, part)
     before = state.clock(root, branch, number)
     reasons = over(before, limit, state.now()) if action == "resume" else []
     found = before if reasons else _act(root, action, branch, number, tokens)
-    print(_clock_line(found, limit, branch, number), flush=True)
+    print(f"{_clock_line(found, limit, branch, number)}\n{source}", flush=True)
     show_extensions(limit.extensions)
     reasons = reasons or over(found, limit, state.now())
     if reasons:
@@ -226,13 +265,12 @@ def _notice(root: Path, branch: str) -> str | None:
     return NOTICE if state.claim_token_notice(root, branch) else None
 
 
-def for_gate(root: Path, settings: Config, branch: str | None, part: int | None) -> GateCaps:
+def for_gate(root: Path, branch: str | None, part: int | None) -> GateCaps:
     """The caps of the part a gate run checks."""
     if branch is None:
         return GateCaps()
     # The gate checks a story without a plan whatever part it names, and counts it as part 1.
     named = part if (root / plan_file.PLAN_FILE).is_file() else None
-    kept, number = kept_for(root, settings, branch, named)
-    limit = limits(committed(root, settings), approvals.load(root, kept), number)
+    kept, number, limit, _ = counted(root, branch, named)
     reasons = over(state.clock(root, kept, number), limit, state.now())
     return GateCaps(tuple(reasons), _notice(root, kept), limit.extensions)

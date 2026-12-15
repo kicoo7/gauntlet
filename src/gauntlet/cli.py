@@ -106,15 +106,15 @@ def _approve_plan(root: Path, settings: Config, branch: str, head: str) -> Outco
     )
 
 
-def _extend_caps(root: Path, settings: Config, branch: str, head: str, part: int | None) -> Outcome:
-    branch, number = caps.kept_for(root, settings, branch, part)
+def _extend_caps(root: Path, branch: str, head: str, part: int | None) -> Outcome:
+    branch, number, _, _ = caps.counted(root, branch, part)
     times = approvals.extend_caps(root, branch, number, head)
-    limit = caps.limits(caps.committed(root, settings), approvals.load(root, branch), number)
+    _, _, limit, source = caps.counted(root, branch, number)
     print(
         f"extended the caps of part {number} of '{branch}' at {head[:12]}, "
         f"{many(times, 'time')} in all: "
         f"{limit.step_returns} returns per step, {limit.total_returns} in all, "
-        f"{limit.minutes} Coder minutes, {limit.tokens} Coder tokens",
+        f"{limit.minutes} Coder minutes, {limit.tokens} Coder tokens\n{source}",
         flush=True,
     )
     return Outcome(
@@ -150,7 +150,7 @@ def _approve(args: argparse.Namespace) -> Outcome:
     if args.item == "plan" and args.scenario is None:
         return _approve_plan(root, settings, branch, head)
     if args.item == "extend-caps" and args.scenario is None:
-        return _extend_caps(root, settings, branch, head, args.part)
+        return _extend_caps(root, branch, head, args.part)
     item = _item(args)
     approvals.approve_item(root, branch, item, head)
     print(f"approved {item} on '{branch}' at {head[:12]}", flush=True)
@@ -159,14 +159,14 @@ def _approve(args: argparse.Namespace) -> Outcome:
 
 def _attempt(args: argparse.Namespace) -> Outcome:
     root = config.repo_root()
-    found = caps.attempt(root, config.load(root), args.step, args.part)
+    found = caps.attempt(root, args.step, args.part)
     return Outcome(found.code, found.next_step)
 
 
 def _clock(args: argparse.Namespace) -> Outcome:
     root = config.repo_root()
     tokens = getattr(args, "tokens", None)
-    found = caps.clock(root, config.load(root), args.action, args.part, tokens)
+    found = caps.clock(root, args.action, args.part, tokens)
     return Outcome(found.code, found.next_step)
 
 

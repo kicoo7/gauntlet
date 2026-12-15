@@ -193,7 +193,8 @@ HOLLOW = 'test("S1 — applies discount", () => {});\n'
 def moved(fixed: str) -> str:
     return (
         f"scenario test S1 was locked again at {fixed[:12]} by unlock-test:S1, which is not in "
-        "the history of HEAD [unlock-test:S1]"
+        "the history of HEAD, and no commit after the approval makes the same change "
+        "[unlock-test:S1]"
     )
 
 
@@ -274,3 +275,73 @@ def test_an_approval_given_before_the_base_commit_does_not_count(
         f"unlock-test:S1 was given at {before_base[:12]}, which is not a commit from the base "
         "commit to HEAD, so it does not count"
     )
+
+
+def test_the_correction_is_recorded_on_the_approval(js_repo: Repo, run_cli: RunCli) -> None:
+    given, fixed = corrected(js_repo, run_cli)
+
+    saved = json.loads((js_repo.root / ".gauntlet/approvals.json").read_text(encoding="utf-8"))
+
+    [entry] = saved[BRANCH]["items"]
+    assert (entry["id"], entry["commit"], entry["correction"]) == ("unlock-test:S1", given, fixed)
+    assert approvals.load(js_repo.root, BRANCH).latest("unlock-test:S1") == approvals.Given(
+        "unlock-test:S1", given, fixed, entry["patch"]
+    )
+
+
+def test_a_helper_edited_before_the_correction_is_not_the_correction(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    setup(js_repo)
+    commit(js_repo, "Add the scenario test", **{TEST: BROKEN})
+    commit(js_repo, "Apply the discount", **{MODULE: RIGHT})
+    unlock(run_cli, js_repo)
+    commit(js_repo, "Add a helper", **{"tests/helpers/util.js": "export const one = 1;\n"})
+    fixed = commit(js_repo, "Import the module the plan creates", **{TEST: S1})
+
+    result = only(run_cli, js_repo, LOCKED, "--json")
+    proof = scenarios(run_cli, js_repo)
+
+    assert result.code == proof.code == 0
+    assert checks(result)[LOCKED]["detail"].endswith(
+        f"S1 locked again at {fixed[:12]} by unlock-test:S1"
+    )
+
+
+def test_a_reworded_correction_still_counts(js_repo: Repo, run_cli: RunCli) -> None:
+    corrected(js_repo, run_cli)
+    js_repo.git("commit", "--amend", "--quiet", "--message", "Import the discount module")
+    reworded = js_repo.head()
+
+    result = only(run_cli, js_repo, LOCKED, "--json")
+
+    assert result.code == 0
+    assert checks(result)[LOCKED]["detail"].endswith(
+        f"S1 locked again at {reworded[:12]} by unlock-test:S1"
+    )
+    assert scenarios(run_cli, js_repo).code == 0
+
+
+def test_a_reworded_correction_under_rebased_product_commits_still_counts(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    given, _ = corrected(js_repo, run_cli)
+    js_repo.git("reset", "--hard", "--quiet", given)
+    js_repo.git("commit", "--allow-empty", "--quiet", "--message", "Note the discount")
+    commit(js_repo, "Import the module again", **{TEST: S1})
+
+    result = only(run_cli, js_repo, LOCKED, "--json")
+
+    assert result.code == 0
+
+
+def test_a_changed_correction_fails(js_repo: Repo, run_cli: RunCli) -> None:
+    _, fixed = corrected(js_repo, run_cli)
+    js_repo.write(TEST, S1.replace("toBe(90)", "toBeGreaterThan(0)"))
+    js_repo.git("add", "--all")
+    js_repo.git("commit", "--amend", "--no-edit", "--quiet")
+
+    result = only(run_cli, js_repo, LOCKED, "--json")
+
+    assert result.code == 1
+    assert checks(result)[LOCKED]["detail"] == moved(fixed)

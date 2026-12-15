@@ -227,11 +227,13 @@ def continues_record(root: Path, base: str, other: str, recorded_sha: str | None
 
 
 def is_renamed_from(root: Path, base: str, branch: str) -> bool:
-    """Whether HEAD continues the story of `branch`, as the plan approval or the lock record of
-    `branch` tells, so HEAD's branch is `branch` renamed."""
+    """Whether HEAD's branch is `branch` renamed: `branch` no longer exists, and HEAD continues
+    the commit its plan approval or its lock record holds. A missing branch alone proves
+    nothing, since anyone can write a name that never existed."""
     found = approvals.plan_records(root, base).get(branch)
     sha = (found[1] if found else None) or _lock_branch_commits(root).get(branch)
-    return continues_record(root, base, branch, sha)
+    exists = git_ops.try_git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=root)
+    return sha is not None and exists is None and continues_record(root, base, branch, sha)
 
 
 def _entry_commit(entries: object) -> str | None:

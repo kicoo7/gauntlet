@@ -32,6 +32,12 @@ def run(run_cli: RunCli, repo: Repo, *args: str) -> Result:
     return run_cli(*args, cwd=repo.root)
 
 
+def source(repo: Repo) -> str:
+    """The line that says where the caps come from, for a story off origin/main."""
+    base = repo.git("merge-base", "HEAD", "origin/main").strip()
+    return f"caps from .gauntlet.json at {base[:12]} (origin/main)"
+
+
 def saved(repo: Repo) -> dict[str, dict[str, object]]:
     return json.loads((repo.root / APPROVALS_FILE).read_text(encoding="utf-8"))
 
@@ -57,7 +63,7 @@ def test_scenario_the_coder_clock_counts_only_the_coder_turns(
     assert status.code == 0
     assert status.out == (
         f"Coder clock of part 1 of '{BRANCH}': paused, 22.0 of 60 minutes, 0 of 1000000 "
-        f"tokens{UNENFORCED}\n"
+        f"tokens{UNENFORCED}\n{source(js_repo)}\n"
     )
     assert status.next_lines == ["next: continue with the next step of the story"]
 
@@ -72,14 +78,17 @@ def test_scenario_the_third_return_from_one_step_stops_and_nothing_resets_it(
     fourth = run(run_cli, js_repo, "attempt", "gate")
 
     assert (first.code, second.code) == (0, 0)
-    assert second.out == f"return 2 of 3 from gate on part 1 of '{BRANCH}', 2 of 6 returns in all\n"
+    assert second.out == (
+        f"return 2 of 3 from gate on part 1 of '{BRANCH}', 2 of 6 returns in all\n"
+        f"{source(js_repo)}\n"
+    )
     assert second.next_lines == [
         "next: return to the Coder with what gate found, then run gauntlet-next gate again"
     ]
     assert third.code == 3
     assert third.out == (
         f"return 3 of 3 from gate on part 1 of '{BRANCH}', 3 of 6 returns in all\n"
-        "STOP: gate reached 3 (maxStepReturns) returns\n"
+        f"{source(js_repo)}\nSTOP: gate reached 3 (maxStepReturns) returns\n"
     )
     assert third.next_lines[0].startswith(STOP)
     assert "restart part 1 with a fresh Coder" in third.next_lines[0]
@@ -108,7 +117,8 @@ def test_scenario_the_token_cap_stops_and_is_said_once_not_to_be_enforced(
     assert over.code == 3
     assert over.out == (
         f"Coder clock of part 1 of '{BRANCH}': paused, 0.0 of 60 minutes, 1030000 of 1000000 "
-        "tokens\nSTOP: the Coder used 1030000 tokens, more than 1000000 (coderTokenCap)\n"
+        f"tokens\n{source(js_repo)}\n"
+        "STOP: the Coder used 1030000 tokens, more than 1000000 (coderTokenCap)\n"
     )
     assert over.next_lines[0].startswith(STOP)
     assert first.out.splitlines()[2] == f"note: {NOTICE}"
@@ -130,6 +140,7 @@ def test_returns_from_several_steps_stop_at_the_total_cap(js_repo: Repo, run_cli
     assert sixth.code == 3
     assert sixth.out.splitlines() == [
         f"return 1 of 3 from ci on part 1 of '{BRANCH}', 6 of 6 returns in all",
+        source(js_repo),
         "STOP: part 1 reached 6 (maxTotalReturns) returns",
     ]
 
@@ -163,9 +174,9 @@ def test_counts_follow_the_branch_the_plan_names_when_it_is_renamed(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     story(js_repo)
-    run(run_cli, js_repo, "approve", "plan")
     js_repo.write(TEST, 'test("S1 — applies discount", () => {});\n')
     js_repo.commit("Add the scenario test")
+    run(run_cli, js_repo, "approve", "plan")
     for _ in range(2):
         run(run_cli, js_repo, "attempt", "gate")
     js_repo.git("branch", "--move", BRANCH, "feat/cart-v2")
@@ -174,6 +185,23 @@ def test_counts_follow_the_branch_the_plan_names_when_it_is_renamed(
 
     assert third.code == 3
     assert third.out.startswith(f"return 3 of 3 from gate on part 1 of '{BRANCH}'")
+
+
+def test_a_new_branch_off_a_story_that_still_exists_starts_its_own_counts(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo)
+    js_repo.write(TEST, 'test("S1 — applies discount", () => {});\n')
+    js_repo.commit("Add the scenario test")
+    run(run_cli, js_repo, "approve", "plan")
+    for _ in range(2):
+        run(run_cli, js_repo, "attempt", "gate")
+    js_repo.git("switch", "--quiet", "--create", "feat/cart-v2")
+
+    first = run(run_cli, js_repo, "attempt", "gate")
+
+    assert first.code == 0
+    assert first.out.startswith("return 1 of 3 from gate on part 1 of 'feat/cart-v2'")
 
 
 def test_a_plan_left_from_another_story_does_not_take_its_counts(
@@ -351,12 +379,13 @@ def test_extend_caps_adds_one_more_of_every_cap_and_is_listed_where_it_counts(
     assert extended.code == 0
     assert extended.out == (
         f"extended the caps of part 1 of '{BRANCH}' at {head[:12]}, 1 time in all: 6 returns "
-        "per step, 12 in all, 120 Coder minutes, 2000000 Coder tokens\n"
+        f"per step, 12 in all, 120 Coder minutes, 2000000 Coder tokens\n{source(js_repo)}\n"
     )
     assert "without recording that return again" in extended.next_lines[0]
     assert fourth.code == 0
     assert fourth.out.splitlines() == [
         f"return 4 of 6 from gate on part 1 of '{BRANCH}', 4 of 12 returns in all",
+        source(js_repo),
         "Approvals used:",
         f"  extend-caps:1 (given at {head[:12]})",
     ]
@@ -740,3 +769,70 @@ def test_a_plan_approved_where_an_earlier_story_started_does_not_hold_a_later_on
     result = run(run_cli, js_repo, "gate", "--only", "plan-unchanged")
 
     assert (result.code, result.out) == (0, "SKIP plan-unchanged: no .gauntlet/plan.md\n")
+
+
+def test_editing_the_branch_the_plan_names_keeps_the_counts(js_repo: Repo, run_cli: RunCli) -> None:
+    story(js_repo)
+    for _ in range(3):
+        run(run_cli, js_repo, "attempt", "gate")
+    write_plan(js_repo, PLAN.replace(f"`{BRANCH}`", "`feat/fresh`"))
+    renamed = run(run_cli, js_repo, "attempt", "gate")
+    write_plan(js_repo, PLAN)
+    back = run(run_cli, js_repo, "attempt", "gate")
+
+    assert renamed.code == back.code == 3
+    assert renamed.out.startswith(f"return 4 of 3 from gate on part 1 of '{BRANCH}'")
+    assert back.out.startswith(f"return 5 of 3 from gate on part 1 of '{BRANCH}'")
+
+
+def test_a_default_branch_set_in_the_working_tree_does_not_choose_the_caps(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo)
+    for _ in range(3):
+        run(run_cli, js_repo, "attempt", "gate")
+    lifted = {"maxStepReturns": 100, "maxTotalReturns": 100}
+    js_repo.write(".gauntlet.json", json.dumps(lifted))
+    js_repo.commit("Lift the caps")
+    js_repo.git("update-ref", "refs/remotes/origin/lifted", "HEAD")
+    js_repo.write(".gauntlet.json", json.dumps({**lifted, "defaultBranch": "lifted"}))
+
+    result = run(run_cli, js_repo, "attempt", "gate")
+
+    assert result.code == 3
+    assert result.out.splitlines()[:2] == [
+        f"return 4 of 3 from gate on part 1 of '{BRANCH}', 4 of 6 returns in all",
+        source(js_repo),
+    ]
+
+
+def test_without_origin_the_caps_come_from_the_local_default_branch(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {".gauntlet.json": '{"maxStepReturns": 1}'})
+    story(js_repo)
+    base = js_repo.git("rev-parse", "main").strip()
+    js_repo.git("remote", "remove", "origin")
+
+    result = run(run_cli, js_repo, "attempt", "gate")
+    gate = run(run_cli, js_repo, "gate", "--fast", "--base", "main")
+
+    assert result.code == 3
+    assert result.out.splitlines()[1] == f"caps from .gauntlet.json at {base[:12]} (main)"
+    assert gate.code != 2
+
+
+def test_without_a_default_branch_the_built_in_caps_hold(js_repo: Repo, run_cli: RunCli) -> None:
+    publish(js_repo, {".gauntlet.json": '{"maxStepReturns": 1}'})
+    story(js_repo)
+    js_repo.git("update-ref", "-d", "refs/remotes/origin/main")
+    js_repo.git("branch", "--quiet", "--delete", "--force", "main")
+
+    result = run(run_cli, js_repo, "clock", "status")
+    first = run(run_cli, js_repo, "attempt", "gate")
+
+    assert result.code == first.code == 0
+    assert result.out.splitlines()[1] == (
+        "built-in caps: neither origin/main nor main shares a commit with HEAD"
+    )
+    assert first.out.startswith("return 1 of 3 from gate")

@@ -315,3 +315,18 @@ def test_approvals_given_at_the_same_time_are_all_kept(js_repo: Repo) -> None:
         list(pool.map(give, ids))
 
     assert approvals.load(js_repo.root, "feat/cart").items == set(ids)
+
+
+def test_a_correction_is_recorded_only_on_the_approval_it_follows(js_repo: Repo) -> None:
+    root = js_repo.root
+    approvals.approve_item(root, "feat/cart", "unlock-test:S1", SHA)
+    approvals.approve_item(root, "feat/cart", "unlock-test:S1", LATER)
+
+    approvals.record_correction(root, "feat/cart", Given("unlock-test:S1", SHA), LATER, HASH)
+    stale = approvals.load(root, "feat/cart").latest("unlock-test:S1")
+    approvals.record_correction(root, "feat/cart", Given("unlock-test:S1", LATER), SHA, LATER)
+
+    assert stale == Given("unlock-test:S1", LATER)
+    assert approvals.load(root, "feat/cart").latest("unlock-test:S1") == Given(
+        "unlock-test:S1", LATER, SHA, LATER
+    )

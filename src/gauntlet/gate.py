@@ -317,8 +317,8 @@ def _tier(scope: Scope, options: Options) -> Tier | None:
     return tier
 
 
-def _limits(root: Path, settings: Config, branch: str | None, options: Options) -> GateCaps:
-    found = caps.for_gate(root, settings, branch, options.part)
+def _limits(root: Path, branch: str | None, options: Options) -> GateCaps:
+    found = caps.for_gate(root, branch, options.part)
     if found.notice and not options.as_json:
         print(f"note: {found.notice}", flush=True)
     return found
@@ -365,7 +365,7 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
         scope = _scope(context, approved, measured)
         story = Story(scope, plan, branch, options.part, approved.plan_hash)
         tier = _tier(scope, options)
-        limits = _limits(root, settings, branch, options)
+        limits = _limits(root, branch, options)
         run = _Run(story, Session(scope, measured), options.fast, tier)
         for name in [options.only] if options.only else CHECKS:
             done.append(_check(name, run, done))

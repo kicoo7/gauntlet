@@ -446,15 +446,14 @@ def test_bot_branches_are_no_part_of_the_convention(js_repo: Repo, run_cli: RunC
     )
 
 
-def test_a_bot_branch_is_not_checked(js_repo: Repo, run_cli: RunCli) -> None:
+def test_a_branch_named_like_a_bot_branch_is_still_checked(js_repo: Repo, run_cli: RunCli) -> None:
     remote_branches(js_repo, *PREFIXED, "experiment")
-    branch_commits(js_repo, "Bump lodash", branch="dependabot/npm_and_yarn/lodash")
+    branch_commits(js_repo, "Change the cart", branch="dependabot/cart")
 
     result = only(run_cli, js_repo, "branch-name")
 
-    assert result.out == (
-        "SKIP branch-name: 'dependabot/npm_and_yarn/lodash' is the branch of a bot\n"
-    )
+    assert result.code == 1
+    assert result.out.startswith("FAIL branch-name: 'dependabot/cart' has no prefix")
 
 
 @pytest.mark.parametrize(
@@ -493,3 +492,25 @@ def test_a_commitlint_config_that_changes_the_format_is_left_to_commitlint(
         f"SKIP commit-format: the commitlint config commitlint.config.js sets {key}, so "
         "commitlint checks the commit subjects\n"
     )
+
+
+@pytest.mark.parametrize(
+    "comment",
+    [
+        "// parserPreset: 'custom'\n",
+        "/* type-case: [2, 'always', 'upper-case'] */\n",
+        "# headerPattern: x\n",
+    ],
+)
+def test_a_setting_in_a_comment_does_not_change_the_format(
+    js_repo: Repo, run_cli: RunCli, comment: str
+) -> None:
+    text = comment + "module.exports = {extends: ['@commitlint/config-conventional']}"
+    js_repo.write("commitlint.config.js", text)
+    js_repo.commit("Add commitlint")
+    js_repo.git("push", "origin", "main")
+    branch_commits(js_repo, "Fix the total")
+
+    result = only(run_cli, js_repo, "commit-format")
+
+    assert "which the commitlint config commitlint.config.js requires: expected" in result.out

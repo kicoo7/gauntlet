@@ -7,10 +7,12 @@ test-support files against the base commit and against a throwaway tree of HEAD.
 test files are free: they cannot weaken the proof because the proof runs the locked version.
 
 Approving `unlock-test:<scenario>` while HEAD is on commit A allows one correction: the
-scenario is locked again at the first commit after A that changes a test or test-support file,
-or at A itself until there is one. That commit must change no product file. The first run that
-sees it saves it in `relocks`, and from then on it holds like any lock: edits after it are not
-part of the proof, and a rewritten history that drops it fails until the user approves again."""
+scenario is locked again at the first commit after A that changes one of the scenario's test
+files, or at A itself until there is one. That commit must change no product file. The first
+run that sees it records it, with its patch id, on the approval in `.gauntlet/approvals.json`,
+and from then on it holds like any lock: edits after it are not part of the proof, and a
+rewritten history without it, or without a commit that makes the same change, fails until the
+user approves again."""
 
 import json
 from collections.abc import Iterable, Mapping, Sequence
@@ -18,9 +20,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple, cast
 
-from gauntlet import approvals, ast_engine, atomic, git_ops, relocks
+from gauntlet import approvals, ast_engine, atomic, git_ops
 from gauntlet import plan as plan_file
 from gauntlet.anticheat import Scope, many
+from gauntlet.approvals import Given
 from gauntlet.config import Config
 from gauntlet.errors import UsageError
 from gauntlet.gate_checks import (
@@ -410,61 +413,93 @@ def _sync_records(
         _save(root, branch, updated)
 
 
+class _Found(NamedTuple):
+    """Where an approval locks a scenario again, or why it cannot."""
+
+    point: str | None
+    refused: str | None
+
+
 class _Correction(NamedTuple):
     commit: str
     product: tuple[str, ...]
 
 
 def _correction(
-    root: Path, settings: Config, given: str, promoted: frozenset[str]
+    root: Path, settings: Config, given: str, files: Sequence[str], promoted: frozenset[str]
 ) -> _Correction | None:
-    """The first commit after `given` that changes a test or test-support file, with the
-    product files it changes too."""
+    """The first commit after `given` that changes one of the scenario's test `files`, with
+    the product files it changes too."""
     for commit in git_ops.commits_since(root, given):
-        if any(_is_test_or_support(settings, path, promoted) for path in commit.files):
+        if any(path in commit.files for path in files):
             product = (p for p in commit.files if not _is_test_or_support(settings, p, promoted))
             return _Correction(commit.sha, tuple(product))
     return None
+
+
+def _patch_id(root: Path, commit: str) -> str:
+    """The `git patch-id` of the changes of `commit`: the same for a commit whose message or
+    parent changed but whose changes did not."""
+    diff = git_ops.git("diff-tree", "--patch", "--no-color", "--no-renames", commit, cwd=root)
+    return (git_ops.git("patch-id", "--stable", cwd=root, stdin=diff).split() or [""])[0]
 
 
 def _is_from_base(root: Path, base: str, given: str) -> bool:
     return _is_ancestor(root, base, given) and _is_ancestor(root, given, "HEAD")
 
 
-def _saved_point(
-    scope: Scope, saved: relocks.Relock, scenario: str, promoted: frozenset[str]
-) -> tuple[str | None, str | None]:
-    """(where a saved correction locks the scenario now, why it no longer can)."""
-    root, settings, base = scope.context.root, scope.context.settings, scope.context.base
-    if _is_ancestor(root, saved.commit, "HEAD") and not _is_ancestor(root, saved.commit, base):
-        return saved.commit, None
-    rebased = _rebased_commit(root, settings, base, saved.commit, promoted)
-    if rebased is not None:
-        return rebased, None
-    return None, (
-        f"scenario test {scenario} was locked again at {saved.commit[:12]} by "
-        f"unlock-test:{scenario}, which is not in the history of HEAD [unlock-test:{scenario}]"
+class _Unlock(NamedTuple):
+    """One `unlock-test` approval of a locked scenario and the scenario's test files."""
+
+    scenario: str
+    given: Given
+    files: tuple[str, ...]
+
+
+def _gone(unlock: _Unlock, correction: str) -> str:
+    scenario = unlock.scenario
+    return (
+        f"scenario test {scenario} was locked again at {correction[:12]} by "
+        f"unlock-test:{scenario}, which is not in the history of HEAD, and no commit after the "
+        f"approval makes the same change [unlock-test:{scenario}]"
     )
 
 
+def _saved_point(scope: Scope, unlock: _Unlock, promoted: frozenset[str]) -> _Found:
+    """Where a recorded correction locks the scenario now: the correction itself, or a commit
+    that makes the same change when the history was rewritten."""
+    root, settings, base = scope.context.root, scope.context.settings, scope.context.base
+    correction = unlock.given.correction or ""
+    if _is_ancestor(root, correction, "HEAD") and not _is_ancestor(root, correction, base):
+        return _Found(correction, None)
+    found = _correction(root, settings, unlock.given.commit, unlock.files, promoted)
+    if found and not found.product and _patch_id(root, found.commit) == unlock.given.patch:
+        return _Found(found.commit, None)
+    return _Found(None, _gone(unlock, correction))
+
+
 def _new_point(
-    scope: Scope, branch: str | None, scenario: str, given: str, promoted: frozenset[str]
-) -> tuple[str | None, str | None]:
-    """(where an approval with no saved correction locks the scenario, why it cannot). The
-    correction is saved the first time it is seen."""
-    root, settings = scope.context.root, scope.context.settings
-    found = _correction(root, settings, given, promoted)
+    scope: Scope, branch: str | None, unlock: _Unlock, promoted: frozenset[str]
+) -> _Found:
+    """Where an approval without a recorded correction locks the scenario. The correction is
+    recorded on the approval the first time it is seen."""
+    root, settings, scenario = scope.context.root, scope.context.settings, unlock.scenario
+    given = unlock.given
+    found = _correction(root, settings, given.commit, unlock.files, promoted)
     if found is None:
-        return git_ops.git("rev-parse", "--verify", f"{given}^{{commit}}", cwd=root).strip(), None
+        point = git_ops.git("rev-parse", "--verify", f"{given.commit}^{{commit}}", cwd=root)
+        return _Found(point.strip(), None)
     if found.product:
-        return None, (
+        return _Found(
+            None,
             f"the correction of scenario test {scenario} in {found.commit[:12]} also changes "
             f"product code ({_format_many(found.product)}): commit the corrected test alone "
-            f"[unlock-test:{scenario}]"
+            f"[unlock-test:{scenario}]",
         )
     if branch is not None:
-        relocks.save(root, branch, scenario, relocks.Relock(given, found.commit))
-    return found.commit, None
+        patch = _patch_id(root, found.commit)
+        approvals.record_correction(root, branch, given, found.commit, patch)
+    return _Found(found.commit, None)
 
 
 def _scenario_files(
@@ -503,28 +538,28 @@ def _relocked(
     scope: Scope, branch: str | None, locked: Sequence[Locked], promoted: frozenset[str]
 ) -> _Relocked:
     root, settings, base = scope.context.root, scope.context.settings, scope.context.base
-    saved = relocks.load(root, branch)
+    approved = approvals.load(root, branch)
     found = _Relocked({}, {}, [])
     for scenario in dict.fromkeys(test.scenario for test in locked):
-        given = scope.given.get(f"unlock-test:{scenario}")
+        given = approved.latest(f"unlock-test:{scenario}")
         if given is None:
             continue
-        if not _is_from_base(root, base, given):
+        if not _is_from_base(root, base, given.commit):
             found.notes.append(
-                f"unlock-test:{scenario} was given at {given[:12]}, which is not a commit from "
-                "the base commit to HEAD, so it does not count"
+                f"unlock-test:{scenario} was given at {given.commit[:12]}, which is not a commit "
+                "from the base commit to HEAD, so it does not count"
             )
             continue
-        earlier = saved.get(scenario)
+        old = tuple(dict.fromkeys(test.file for test in locked if test.scenario == scenario))
+        unlock = _Unlock(scenario, given, old)
         point, refused = (
-            _saved_point(scope, earlier, scenario, promoted)
-            if earlier is not None and earlier.given == given
-            else _new_point(scope, branch, scenario, given, promoted)
+            _saved_point(scope, unlock, promoted)
+            if given.correction
+            else _new_point(scope, branch, unlock, promoted)
         )
         if point is None:
             found.refused[scenario] = refused or ""
             continue
-        old = tuple(test.file for test in locked if test.scenario == scenario)
         files = _scenario_files(root, settings, base, point, scenario) or old
         found.points[scenario] = (point, tuple(dict.fromkeys(files)))
     return found

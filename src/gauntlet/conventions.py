@@ -59,6 +59,7 @@ _COMMITLINT = (
 )
 _CONVENTIONAL_PRESETS = ("config-conventional", "config-angular")
 _EXTENDS = re.compile(r"""["']?extends["']?\s*[:=]\s*(\[[^\]]*\]|(?:\s*\n\s*-[^\n]*)+|[^\n,}]+)""")
+_CODE_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*|#[^\n]*", re.DOTALL)
 _CUSTOM = ("parserPreset", "type-case", "headerPattern")
 _TEMPLATE = "pull_request_template.md"
 _TEMPLATE_FOLDERS = (".github", "", "docs")
@@ -96,20 +97,11 @@ def _prefix(name: str) -> str | None:
     return found[1] if found else None
 
 
-def _unchecked(branch: str | None) -> Result | None:
-    if branch is None:
-        return Result(BRANCH_NAME, "skip", "HEAD is on no branch")
-    if branch.startswith(_BOTS):
-        return Result(BRANCH_NAME, "skip", f"'{branch}' is the branch of a bot")
-    return None
-
-
 def _branch_name(scope: Scope) -> Result:
     context = scope.context
     branch = git_ops.current_branch(context.root)
-    if (unchecked := _unchecked(branch)) is not None:
-        return unchecked
-    assert branch is not None
+    if branch is None:
+        return Result(BRANCH_NAME, "skip", "HEAD is on no branch")
     skip = (branch, context.settings.default_branch)
     names = branch_names(context.root, context.base, skip)
     if len(names) < MIN_SAMPLES:
@@ -153,7 +145,7 @@ def commitlint_preset(root: Path) -> tuple[str, str | None] | None:
     found = _commitlint_text(root)
     if found is None:
         return None
-    name, text = found
+    name, text = found[0], _CODE_COMMENT.sub("", found[1])
     custom = next((key for key in _CUSTOM if key in text), None)
     extended = " ".join(match[1] for match in _EXTENDS.finditer(text))
     if custom or any(preset in extended for preset in _CONVENTIONAL_PRESETS):

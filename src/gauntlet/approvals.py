@@ -10,6 +10,8 @@ holds the SHA-256 of each protected local file as it was then and `commit` is th
 was on. `items` are the exceptions the user approved since, such as
 `protected-path:package.json`, each with the commit HEAD was on when it was approved.
 `extend-caps:<part>` appears once for each time the user extended the caps of a part.
+The gate adds `correction` and `patch` to an `unlock-test` item the first time it sees the
+commit that corrected the scenario's test after it.
 
 The file stays writable for the agent, so what makes an approval visible is the gate: it names
 each approval it used with the commit it was given at."""
@@ -43,10 +45,14 @@ _APPROVABLE = re.compile(
 
 @dataclass(frozen=True)
 class Given:
-    """One approval: its id and the commit HEAD was on when the user gave it."""
+    """One approval: its id and the commit HEAD was on when the user gave it. For an
+    `unlock-test` approval, `correction` is the commit that corrected the locked test after it,
+    as the gate first saw it, and `patch` the `git patch-id` of that commit's changes."""
 
     id: str
     commit: str
+    correction: str | None = None
+    patch: str | None = None
 
 
 @dataclass(frozen=True)
@@ -60,9 +66,14 @@ class Approvals:
     plan_hash: str | None = None
     given: tuple[Given, ...] = ()
 
+    def latest(self, item: str) -> Given | None:
+        """The latest approval of `item`, None when it was never approved."""
+        return next((g for g in reversed(self.given) if g.id == item), None)
+
     def commit_of(self, item: str) -> str | None:
         """The commit of the latest approval of `item`, None when it was never approved."""
-        return next((g.commit for g in reversed(self.given) if g.id == item), None)
+        found = self.latest(item)
+        return found.commit if found else None
 
     def extensions(self, part: int) -> tuple[Given, ...]:
         """Each `approve extend-caps` the user gave for the part."""
@@ -97,9 +108,14 @@ def _is_commit(value: object) -> bool:
 def _given(value: object) -> Given | None:
     entry = cast(dict[str, object], value) if isinstance(value, dict) else {}
     item, commit = entry.get("id"), entry.get("commit")
-    if isinstance(item, str) and item and _is_commit(commit):
-        return Given(item, cast(str, commit))
-    return None
+    correction, patch = entry.get("correction"), entry.get("patch")
+    if not (isinstance(item, str) and item and _is_commit(commit)):
+        return None
+    if (correction is None) != (patch is None) or not all(
+        _is_commit(value) for value in (correction, patch) if value is not None
+    ):
+        return None
+    return Given(item, cast(str, commit), cast(str | None, correction), cast(str | None, patch))
 
 
 def _items(branch: str, value: object) -> tuple[Given, ...]:
@@ -219,6 +235,22 @@ def approve_item(root: Path, branch: str, item: str, commit: str) -> None:
     def add(fields: dict[str, object]) -> None:
         kept = [entry for entry in _entries(fields) if cast(dict[str, object], entry)["id"] != item]
         fields["items"] = [*kept, {"id": item, "commit": commit}]
+
+    _update(root, branch, add)
+
+
+def record_correction(root: Path, branch: str, given: Given, correction: str, patch: str) -> None:
+    """Record on the approval `given` the commit that corrected its locked test and the patch id
+    of that commit. An approval given again since then is left as it is."""
+
+    def add(fields: dict[str, object]) -> None:
+        entries = [cast(dict[str, object], entry) for entry in _entries(fields)]
+        for entry in reversed(entries):
+            if entry["id"] == given.id:
+                if entry["commit"] == given.commit:
+                    entry.update(correction=correction, patch=patch)
+                break
+        fields["items"] = entries
 
     _update(root, branch, add)
 
