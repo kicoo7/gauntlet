@@ -77,7 +77,7 @@ def test_s4_old_setup_with_changed_source_files_is_stale_and_nothing_is_written(
     for name in names:
         python_repo.write(name, f"VALUE = '{name}'\n")
     _dated_commit(python_repo, monkeypatch, "Add eight modules")
-    status_before = python_repo.git("status", "--porcelain")
+    status_before = python_repo.git("--no-optional-locks", "status", "--porcelain")
     folder_before = _git_folder(python_repo)
 
     result = run_cli("check-freshness", cwd=python_repo.root)
@@ -86,8 +86,8 @@ def test_s4_old_setup_with_changed_source_files_is_stale_and_nothing_is_written(
     assert result.code == 0
     assert lines[0] == "stale (setup is 5 days old, limit 3): 8 files changed"
     assert sorted(line.strip() for line in lines[1:]) == sorted(names)
-    assert python_repo.git("status", "--porcelain") == status_before
     assert _git_folder(python_repo) == folder_before
+    assert python_repo.git("--no-optional-locks", "status", "--porcelain") == status_before
 
 
 def test_s5_young_setup_with_changed_source_files_stays_fresh(
@@ -130,11 +130,11 @@ def test_s6_a_last_scan_outside_the_history_is_ignored_with_the_reason(
     python_repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     scan = python_repo.head()
-    _scanned(python_repo, scan)
     python_repo.git("switch", "--create", "elsewhere")
     python_repo.write("src/shop/other.py", "OTHER = 1\n")
     stray = _dated_commit(python_repo, monkeypatch, "Work on another branch")
     python_repo.git("switch", "main")
+    _scanned(python_repo, scan)
     python_repo.write("src/shop/one.py", "ONE = 1\n")
     _dated_commit(python_repo, monkeypatch, "Add one")
     _last_scan(python_repo, stray)
