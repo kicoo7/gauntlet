@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 from tests.conftest import Repo, RunCli
@@ -28,3 +29,17 @@ def test_init_scan_takes_no_other_argument(python_repo: Repo, run_cli: RunCli) -
 
     assert result.code == 2
     assert result.out == ""
+
+
+def test_init_scan_prints_a_path_that_is_not_utf8_escaped(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    folder = python_repo.root / os.fsdecode(b"\xff")
+    folder.mkdir()
+    (folder / "package.json").write_text("{}", encoding="utf-8")
+    python_repo.git("add", "--all")
+
+    result = run_cli("init-scan", cwd=python_repo.root)
+
+    assert result.code == 0
+    assert "manifests: pyproject.toml, \\udcff/package.json" in result.out.splitlines()

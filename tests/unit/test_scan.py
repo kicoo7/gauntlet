@@ -1,3 +1,4 @@
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -5,7 +6,7 @@ import pytest
 
 from gauntlet import scan
 from gauntlet.scan import AgentFile, Language, Scan, Workspace
-from tests.conftest import run_git
+from tests.conftest import GIT_OPTIONS, run_git
 
 
 def _checkout(folder: Path, files: Mapping[str, str]) -> Path:
@@ -30,6 +31,25 @@ def test_tracked_paths_leaves_out_untracked_files(tmp_path: Path) -> None:
 
 def test_tracked_paths_of_an_empty_repository_is_empty(tmp_path: Path) -> None:
     assert scan.tracked_paths(_checkout(tmp_path, {})) == []
+
+
+def test_tracked_paths_name_a_conflicted_path_once_during_a_merge(tmp_path: Path) -> None:
+    root = _checkout(tmp_path, {"b.py": "", "a.py": "base\n", "package.json": "{}"})
+    run_git(root, "config", "user.name", "Test Author")
+    run_git(root, "config", "user.email", "author@example.com")
+    run_git(root, "commit", "--message", "base")
+    run_git(root, "switch", "--create", "other")
+    for text in ("other", "main"):
+        (root / "a.py").write_text(f"{text}\n", encoding="utf-8")
+        (root / "package.json").write_text(f'{{"name": "{text}"}}', encoding="utf-8")
+        run_git(root, "commit", "--all", "--message", text)
+        run_git(root, "switch", "main")
+    merge = subprocess.run(
+        ["git", *GIT_OPTIONS, "merge", "other"], cwd=root, capture_output=True, check=False
+    )
+
+    assert merge.returncode == 1
+    assert scan.tracked_paths(root) == ["a.py", "b.py", "package.json"]
 
 
 def test_languages_are_counted_most_used_first_then_by_name() -> None:
@@ -88,6 +108,20 @@ def test_workspaces_are_read_from_each_root_file(
     found = scan.workspaces(root, {name})
 
     assert found == tuple(Workspace(pattern, _SOURCES[name]) for pattern in expected)
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("package.json", '{"workspaces": ["bom/*"]}'),
+        ("pnpm-workspace.yaml", "packages: [bom/*]\n"),
+        ("pyproject.toml", '[tool.uv.workspace]\nmembers = ["bom/*"]\n'),
+    ],
+)
+def test_workspaces_skip_a_byte_order_mark(tmp_path: Path, name: str, text: str) -> None:
+    root = _checkout(tmp_path, {name: "\ufeff" + text})
+
+    assert scan.workspaces(root, {name}) == (Workspace("bom/*", _SOURCES[name]),)
 
 
 def test_workspaces_come_in_the_order_of_their_files(tmp_path: Path) -> None:

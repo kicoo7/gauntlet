@@ -270,7 +270,9 @@ def _init_scan(args: argparse.Namespace) -> Outcome:
     if args.json:
         print(json.dumps(scan.as_json(found)))
     else:
-        print("\n".join(scan.lines(found)))
+        # A path git gives that is not UTF-8 holds surrogates; print them escaped, as --json does.
+        text = "\n".join(scan.lines(found))
+        print(text.encode("utf-8", "backslashreplace").decode("utf-8"))
     return Outcome(EXIT_OK, scan.next_step())
 
 

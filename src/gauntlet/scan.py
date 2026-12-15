@@ -67,9 +67,10 @@ class AgentFile(NamedTuple):
 
 
 def tracked_paths(root: Path) -> list[str]:
-    """The paths git tracks, read from the index without writing it."""
+    """The paths git tracks, read from the index without writing it, each once: during a merge
+    that stopped on a conflict the index holds a conflicted path once per stage."""
     out = git_ops.git("--literal-pathspecs", "ls-files", "-z", cwd=root)
-    return [path for path in out.split("\0") if path]
+    return list(dict.fromkeys(path for path in out.split("\0") if path))
 
 
 def languages(paths: Sequence[str]) -> tuple[Language, ...]:
@@ -118,9 +119,10 @@ _WORKSPACE_FILES: tuple[
 
 
 def _loaded(path: Path, load: Callable[[str], object]) -> _Table:
-    """The object a file holds, or an empty one when it cannot be read or does not parse."""
+    """The object a file holds, or an empty one when it cannot be read or does not parse. A
+    UTF-8 byte order mark at the start is skipped, as npm and Node skip it."""
     try:
-        return _table(load(path.read_text(encoding="utf-8")))
+        return _table(load(path.read_text(encoding="utf-8-sig")))
     except (OSError, ValueError, yaml.YAMLError, RecursionError):
         return {}
 
