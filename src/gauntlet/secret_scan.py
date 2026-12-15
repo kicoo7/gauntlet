@@ -1,5 +1,6 @@
-"""Credentials in text: the patterns that find them, `redact`, which hides them in text that is
-shown, and `scan`, which finds them on the added lines of a file."""
+"""Credentials in text: the patterns that find them, `redact`, which hides them in the output of
+a tool, `redact_secrets`, which hides them in a text that has to stay what it is, such as a
+command, and `scan`, which finds them on the added lines of a file."""
 
 import re
 from collections.abc import Iterable, Iterator, Sequence
@@ -59,14 +60,20 @@ PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 # What the output of a tool holds that source code seldom does, for `redact` only: a secret in
 # an unquoted assignment or a header, and the value of any environment variable. The name before
 # it stays.
+_SECRET_NAME = r"[\w.-]*(?:passw(?:or)?d|pwd|secret|token|api[_-]?key|credential)[\w.-]*"
+_VALUE = r"(\"[^\"]*\"|'[^']*'|[^\s,;)]+)"
+_ENV_VALUE = re.compile(r"\b([A-Z][A-Z0-9_]*=)(?!\[redacted\]|\$\{)" + _VALUE)
+_BEARER_VALUE = re.compile(r"(?i)(\bbearer\s+)(?!\[redacted\])([A-Za-z0-9._~+/=-]{8,})")
 IN_LOGS = (
-    re.compile(
-        r"(?i)([\w.-]*(?:passw(?:or)?d|pwd|secret|token|api[_-]?key|credential)[\w.-]*\s*[:=]\s*)"
-        r"(?!\[redacted\])(\"[^\"]*\"|'[^']*'|[^\s,;)]+)"
-    ),
-    re.compile(r"\b([A-Z][A-Z0-9_]*=)(?!\[redacted\]|\$\{)(\"[^\"]*\"|'[^']*'|[^\s,;)]+)"),
-    re.compile(r"(?i)(\bbearer\s+)(?!\[redacted\])([A-Za-z0-9._~+/=-]{8,})"),
+    re.compile(r"(?i)(" + _SECRET_NAME + r"\s*[:=]\s*)(?!\[redacted\])" + _VALUE),
+    _ENV_VALUE,
+    _BEARER_VALUE,
 )
+# For `redact_secrets`: the value after a name that says secret, set with `=` or with a colon
+# and a space, so that the script name `secrets:scan` stays. And what a random value looks
+# like: 20 or more letters and digits, with both among them.
+_NAMED_VALUE = re.compile(r"(?i)(" + _SECRET_NAME + r"(?:\s*=\s*|:\s+))" + _VALUE)
+_RANDOM = re.compile(r"(?=[^0-9]*[0-9])(?=[^A-Za-z]*[A-Za-z])[A-Za-z0-9+=]{20,}")
 
 # In a file that is not source code, such as a YAML or an env file, a value needs no quotes.
 _UNQUOTED = ("assigned-secret", re.compile(_NAMED + r"\s*[:=]\s*([^\s\"'`,;()=]{8,})"))
@@ -122,6 +129,33 @@ def redact(text: str) -> str:
     for pattern in IN_LOGS:
         text = pattern.sub(lambda found: found[1] + REDACTED, text)
     return text
+
+
+def _value_hidden(found: re.Match[str]) -> str:
+    """The match with its last group, the value, hidden, unless that value says itself that it
+    is no secret."""
+    value = found[found.re.groups]
+    if _stands_in(value.strip("\"'")):
+        return found[0]
+    start = found.start(found.re.groups) - found.start()
+    return found[0][:start] + REDACTED + found[0][start + len(value) :]
+
+
+def _random_hidden(found: re.Match[str]) -> str:
+    return found[1] + REDACTED if _RANDOM.fullmatch(found[2].strip("\"'")) else found[0]
+
+
+def redact_secrets(text: str) -> str:
+    """`text` with its secrets replaced by `[redacted]` and every other value kept, so that a
+    command stays the command it is: `NODE_ENV=test jest`. A secret is a credential of a known
+    format, the password of a URL, the value after a name that says secret, and the value of
+    an environment variable that looks random. A placeholder and a reference to an environment
+    variable, as in `TOKEN=$TOKEN`, are no secrets."""
+    for _, pattern in PATTERNS:
+        text = pattern.sub(_value_hidden if pattern.groups else REDACTED, text)
+    for pattern in (_NAMED_VALUE, _BEARER_VALUE):
+        text = pattern.sub(_value_hidden, text)
+    return _ENV_VALUE.sub(_random_hidden, text)
 
 
 def lock_file(path: str) -> bool:

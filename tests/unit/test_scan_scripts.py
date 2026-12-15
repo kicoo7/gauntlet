@@ -436,3 +436,22 @@ def test_a_credential_in_a_command_line_is_hidden(js_repo: Repo, run_cli: RunCli
     found = scripts(run_cli, js_repo, files)
 
     assert found["test"][0]["command"] == "GITHUB_TOKEN=[redacted] vitest run"
+
+
+def test_a_command_that_sets_an_environment_variable_is_listed_as_it_is_written(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    files = {
+        "package.json": package(
+            test="cross-env NODE_ENV=test jest", **{"test:utc": "TZ=UTC vitest run"}
+        ),
+        ".github/workflows/ci.yml": WORKFLOW.replace("npx tsc", "NODE_ENV=test npx tsc"),
+    }
+
+    found = scripts(run_cli, js_repo, files)
+
+    assert [script["command"] for script in found["test"][:2]] == [
+        "cross-env NODE_ENV=test jest",
+        "TZ=UTC vitest run",
+    ]
+    assert found["types"][-1]["command"] == "NODE_ENV=test npx tsc --noEmit"

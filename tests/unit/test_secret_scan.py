@@ -1,7 +1,9 @@
+from collections.abc import Callable
+
 import pytest
 
 from gauntlet import secret_scan
-from gauntlet.secret_scan import REDACTED, Hit, redact, scan
+from gauntlet.secret_scan import REDACTED, Hit, redact, redact_secrets, scan
 from tests.stories import KEY_BODY, KEY_HEADER, PASSWORD, SAMPLES, URL_PASSWORD
 
 
@@ -20,9 +22,12 @@ def test_a_credential_of_a_known_format_is_found_and_hidden(kind: str) -> None:
     assert REDACTED in hits[0].shown
 
 
+@pytest.mark.parametrize("hide", [redact, redact_secrets])
 @pytest.mark.parametrize("kind", sorted(SAMPLES))
-def test_redact_hides_a_credential_of_a_known_format_and_keeps_the_rest(kind: str) -> None:
-    shown = redact(f"before {SAMPLES[kind]} after")
+def test_redact_hides_a_credential_of_a_known_format_and_keeps_the_rest(
+    kind: str, hide: Callable[[str], str]
+) -> None:
+    shown = hide(f"before {SAMPLES[kind]} after")
 
     assert shown.startswith("before ") or kind == "aws-secret"
     assert shown.endswith(" after")
@@ -280,6 +285,68 @@ def test_redact_keeps_the_name_of_an_unquoted_assignment_a_variable_and_a_bearer
 
 def test_redact_hides_a_secret_once() -> None:
     assert redact(f"TOKEN={REDACTED}") == f"TOKEN={REDACTED}"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "NODE_ENV=test jest",
+        "TZ=UTC vitest run",
+        "cross-env NODE_ENV=test jest",
+        "NODE_OPTIONS=--max-old-space-size=4096 jest",
+        "DJANGO_SETTINGS_MODULE=config.settings.test1 pytest",
+        "PLAYWRIGHT_BROWSERS_PATH=/opt/browsers/chromium1200 playwright test",
+        "TOKEN=$TOKEN jest",
+        "NPM_TOKEN=${{ secrets.NPM_TOKEN }} npm test",
+        "npm run secrets:scan",
+        "npm run token:refresh",
+        "psql postgres://shop:${DB_PASSWORD}@db/shop",
+        'curl --password="$DB_PASSWORD" https://shop.test',
+        "jest --passWithNoTests",
+        "nothing to hide",
+        "",
+    ],
+)
+def test_redact_secrets_keeps_a_command_that_holds_no_secret(command: str) -> None:
+    assert redact_secrets(command) == command
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        (
+            f"GITHUB_TOKEN={SAMPLES['github-token']} vitest run",
+            "GITHUB_TOKEN=[redacted] vitest run",
+        ),
+        (f"Rotate the token {SAMPLES['github-token']}", "Rotate the token [redacted]"),
+        ("DB_PASSWORD=opensesame pytest", "DB_PASSWORD=[redacted] pytest"),
+        ("SECRET_KEY='open sesame' jest", "SECRET_KEY=[redacted] jest"),
+        ("api_key: abc12345", "api_key: [redacted]"),
+        ('curl --password="hunter2abc" x', 'curl --password="[redacted]" x'),
+        ("psql postgres://shop:s3cretPw9@db/shop", "psql postgres://shop:[redacted]@db/shop"),
+        (
+            "curl -H 'Authorization: Bearer abcdefgh1234'",
+            "curl -H 'Authorization: Bearer [redacted]'",
+        ),
+        ("SENTRY=a8f3k2j9d0s8f7g6h5j4 jest", "SENTRY=[redacted] jest"),
+        ('SENTRY="a8f3k2j9d0s8f7g6h5j4" jest', "SENTRY=[redacted] jest"),
+        ("-----BEGIN RSA PRIVATE KEY-----", "[redacted]"),
+    ],
+)
+def test_redact_secrets_hides_a_secret_and_keeps_the_rest(text: str, shown: str) -> None:
+    assert redact_secrets(text) == shown
+    assert redact_secrets(shown) == shown
+
+
+def test_a_random_value_is_20_or_more_letters_and_digits_with_both_among_them() -> None:
+    assert redact_secrets("BUILD=a8f3k2j9d0s8f7g6h5j make") == "BUILD=a8f3k2j9d0s8f7g6h5j make"
+    assert redact_secrets("BUILD=abcdefghijklmnopqrstuvwx make") == (
+        "BUILD=abcdefghijklmnopqrstuvwx make"
+    )
+    assert redact_secrets("BUILD=123456789012345678901234 make") == (
+        "BUILD=123456789012345678901234 make"
+    )
+    assert redact_secrets("build=a8f3k2j9d0s8f7g6h5j4 make") == "build=a8f3k2j9d0s8f7g6h5j4 make"
 
 
 @pytest.mark.parametrize(

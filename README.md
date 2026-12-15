@@ -1146,7 +1146,7 @@ With `--json` the command prints one object with these keys. Without it, it prin
 | `probes` | What a short, recommended rule set of oxlint and of ruff finds in the code today. See [Lint probes](#lint-probes) |
 | `unread` | The files a fact needed and that could not be read or parsed, each with the `reason` |
 
-Every text the scan repeats from a file, from git or from a tool has its credentials replaced by `[redacted]`, and so has the value of an environment variable that a command line sets, as in `NODE_ENV=[redacted] jest`.
+Every text the scan repeats from a file or from git has its secrets replaced by `[redacted]` and is otherwise shown as it is written, so `NODE_ENV=test jest` stays that command. A secret is a credential of a known format, the password in a URL, the value after a name that says secret, such as `DB_PASSWORD=` or `api_key:`, and the value of an environment variable that looks random: 20 or more letters and digits. A placeholder and a reference such as `TOKEN=$TOKEN` are no secrets. What a lint tool printed when it failed is a log: there the value of every environment variable is hidden as well.
 
 The exit code is `0` when the scan ran, also when a file could not be read or a lint probe could not run: `unread`, `probes` and the `next:` line then say so. It is `2` for a wrong option and outside a git checkout.
 

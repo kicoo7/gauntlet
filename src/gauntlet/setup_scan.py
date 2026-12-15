@@ -257,9 +257,9 @@ def _next_step(tree: Checkout, probes: Mapping[str, Mapping[str, object]]) -> st
 
 
 def _redacted(value: object) -> object:
-    """The value with every credential in a text of it hidden."""
+    """The value with every secret in a text of it hidden, and the rest of the text as it is."""
     if isinstance(value, str):
-        return secret_scan.redact(value)
+        return secret_scan.redact_secrets(value)
     if isinstance(value, dict):
         return {key: _redacted(inner) for key, inner in cast(dict[str, object], value).items()}
     listed = items(value)
@@ -269,7 +269,7 @@ def _redacted(value: object) -> object:
 def scan(root: Path, probe_seconds: float = scan_probe.TIMEOUT) -> Scan:
     """The facts of the checkout at `root` as one JSON object, and what to do with them.
     `probe_seconds` is the time each lint probe gets. Whatever the facts repeat from a file, from
-    git or from a tool has its credentials hidden."""
+    git or from a tool has its secrets hidden."""
     tree = scan_files.checkout(root)
     found = _manifests(tree)
     probes = scan_probe.probe(tree, probe_seconds)

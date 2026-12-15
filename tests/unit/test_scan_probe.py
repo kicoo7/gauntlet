@@ -346,7 +346,7 @@ def test_a_tool_that_crashes_is_unavailable_with_the_start_and_the_end_of_what_i
 ) -> None:
     install(bin_dir, "oxlint")
     token = "ghp_" + "a1B2" * 9
-    publish(js_repo, {"src/orders.ts": f'const CRASH = "token={token}";\n'})
+    publish(js_repo, {"src/orders.ts": f'const CRASH = "token={token}"; // STAGE=live\n'})
 
     result = run_cli("init-scan", "--json", cwd=js_repo.root)
 
@@ -360,7 +360,10 @@ def test_a_tool_that_crashes_is_unavailable_with_the_start_and_the_end_of_what_i
     assert shown[0] == "file:///usr/local/lib/node_modules/oxlint/dist/bindings.js:469"
     assert shown[3].startswith("Error: Cannot find native binding.")
     assert shown[6] == "..."
-    assert shown[-2:] == ["Node.js v20.18.0", 'const CRASH = "token=[redacted]";']
+    assert shown[-2:] == [
+        "Node.js v20.18.0",
+        'const CRASH = "token=[redacted]"; // STAGE=[redacted]',
+    ]
     assert token not in result.out
     assert "oxlint gave no hit counts" in result.next_lines[0]
 

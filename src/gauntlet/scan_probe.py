@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from gauntlet import linters
+from gauntlet import linters, secret_scan
 from gauntlet.gate_checks import child_env
 from gauntlet.linters import Hit
 from gauntlet.scan_files import Checkout, table
@@ -135,7 +135,8 @@ def _batches(files: Sequence[str]) -> Iterator[list[str]]:
 
 
 def _shown(output: str) -> str:
-    lines = [line for line in output.splitlines() if line.strip()]
+    """The start and the end of what a tool printed, with what `redact` hides in a log hidden."""
+    lines = [line for line in secret_scan.redact(output).splitlines() if line.strip()]
     if len(lines) > 2 * SHOWN_LINES:
         lines = [*lines[:SHOWN_LINES], "...", *lines[-SHOWN_LINES:]]
     return "\n".join(lines)
