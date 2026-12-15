@@ -266,7 +266,7 @@ def _version(args: argparse.Namespace) -> Outcome:
 
 
 def _models(args: argparse.Namespace) -> Outcome:
-    choice = models.choose(args.family, args.model, Path.home())
+    choice = models.choose(args.family, args.model, Path.home(), args.host)
     if args.json:
         print(json.dumps(models.as_json(choice), indent=2))
     else:
@@ -408,6 +408,7 @@ def _add_sabotage_options(parser: argparse.ArgumentParser) -> None:
 def _add_models_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--family", help="model family of the session, such as claude or gpt")
     parser.add_argument("--model", help="the session's model id, from which the family follows")
+    parser.add_argument("--host", help="also print the values in this host's own setting names")
     parser.add_argument("--json", action="store_true", help="print one JSON object")
 
 

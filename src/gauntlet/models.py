@@ -26,6 +26,8 @@ class Choice:
     family: str
     origin: str
     roles: tuple[Role, ...]
+    host: str | None = None
+    settings: Table | None = None
 
 
 def _read(path: Path) -> Table:
@@ -98,7 +100,7 @@ def _inherited(name: str, table: Table, own: Table) -> Role:
     return Role(name, INHERIT, effort, name in _table(own, "inherit"))
 
 
-def choose(family: str | None, model: str | None, home: Path) -> Choice:
+def choose(family: str | None, model: str | None, home: Path, host: str | None = None) -> Choice:
     if family is None and model is None:
         raise UsageError(
             "no model family: give --family or the session's model id with --model",
@@ -117,18 +119,55 @@ def choose(family: str | None, model: str | None, home: Path) -> Choice:
         _inherited(name, table, own) if found == NO_FAMILY else _role(name, found, table, own)
         for name in ROLES
     )
-    return Choice(found, origin, roles)
+    settings = _host_settings(table, host, found)
+    return Choice(found, origin, roles, host, settings)
 
 
-def role_line(role: Role) -> str:
+def _host_settings(table: Table, host: str | None, family: str) -> Table | None:
+    if host is None:
+        return None
+    hosts = _table(table, "hosts")
+    if host not in hosts:
+        raise UsageError(f"unknown host '{host}'", f"use one of: {', '.join(hosts)}")
+    settings = _table(hosts, host)
+    if family != NO_FAMILY and family not in settings.get("families", []):
+        raise UsageError(
+            f"host '{host}' does not run the family '{family}'",
+            f"use --host with one of the hosts that run {family}, or leave --host out",
+        )
+    return settings
+
+
+def host_model(settings: Table, role: Role) -> str:
+    """The model id as the host names it: with the effort joined on when the host has no
+    effort setting of its own."""
+    suffix = settings.get("effort_suffix")
+    return f"{role.model}{suffix}{role.effort}" if suffix else role.model
+
+
+def host_form(settings: Table, role: Role) -> str:
+    """The role's model and effort under the host's own setting names. A role that keeps the
+    session model has none."""
+    if role.model == INHERIT:
+        return ""
+    parts = [f"{settings.get('model', 'model')}={host_model(settings, role)}"]
+    if "effort" in settings:
+        parts.append(f"{settings['effort']}={role.effort}")
+    return " ".join(parts)
+
+
+def role_line(role: Role, choice: Choice) -> str:
     line = f"{role.name}: {role.model}, effort {role.effort}"
-    return f"{line} (user)" if role.user else line
+    if role.user:
+        line += " (user)"
+    form = host_form(choice.settings, role) if choice.settings is not None else ""
+    return f"{line}; {choice.host}: {form}" if form else line
 
 
 def render(choice: Choice) -> list[str]:
     return [
         f"family {choice.family} (from {choice.origin})",
-        *(role_line(role) for role in choice.roles),
+        *(role_line(role, choice) for role in choice.roles),
     ]
 
 
