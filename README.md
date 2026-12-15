@@ -1060,11 +1060,11 @@ code: model=acme-small effort=medium source=default | codex: model=acme-small mo
 review: model=acme-large effort=high source=default | codex: model=acme-large model_reasoning_effort=high
 ```
 
-With `--json` the same form is the `host` of each role, such as `"host": {"model": "acme-small", "model_reasoning_effort": "medium"}` for `code`.
+With `--json` the same form is the `host` of each role, such as `"host": {"model": "acme-small", "model_reasoning_effort": "medium"}` for `code`. Without `--host` a role has no `host`.
 
-A role that keeps the session model sets no model on the host: its `host` holds the effort alone, or nothing. A host the files do not name exits with 2 and lists the ones they do.
+A role that keeps the session model sets no model on the host: its `host` holds the effort alone, or is the empty object `{}`. A host the files do not name exits with 2 and lists the ones they do.
 
-A host can name the families it runs, and of the built-in hosts `antigravity` does. For a family that is not among them the roles get no `host` at all, `notes` says so (a `note:` line without `--json`), and the `next:` line says to keep the session model:
+A host can name the families it runs, and of the built-in hosts `antigravity` does. For a family that is not among them the roles get no form of the host: with `--json` the `host` of each role is `null`, `notes` says so (a `note:` line without `--json`), and the `next:` line says to keep the session model:
 
 ```
 $ gauntlet-next models --family acme --host antigravity

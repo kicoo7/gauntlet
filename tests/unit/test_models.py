@@ -862,7 +862,7 @@ def test_a_host_gives_no_form_for_a_family_it_does_not_run_and_says_so(run: Mode
     assert result.code == 0
     assert json.loads(result.out) == {
         "family": "gpt",
-        "roles": {role: default("gpt", role) for role in ROLES},
+        "roles": {role: {**default("gpt", role), "host": None} for role in ROLES},
         "notes": [NOT_RUN],
     }
     assert result.err.splitlines() == [KEEP_ON_ANTIGRAVITY]
@@ -888,9 +888,9 @@ def test_a_family_without_defaults_on_a_host_that_does_not_run_it_keeps_the_sess
     result = run("--family", "mistral", "--host", "antigravity", "--json")
 
     assert roles(result) == {
-        "plan": {"model": "inherit", "effort": "high", "source": "inherit"},
-        "code": {"model": "inherit", "effort": "medium", "source": "inherit"},
-        "review": {"model": "inherit", "effort": "high", "source": "inherit"},
+        "plan": {"model": "inherit", "effort": "high", "source": "inherit", "host": None},
+        "code": {"model": "inherit", "effort": "medium", "source": "inherit", "host": None},
+        "review": {"model": "inherit", "effort": "high", "source": "inherit", "host": None},
     }
     assert json.loads(result.out)["notes"] == [
         "antigravity does not run the models of the family mistral (it runs claude, gemini): its "
@@ -913,7 +913,7 @@ def test_a_developer_names_the_families_a_host_runs(run: Models, home: Path) -> 
         "model_reasoning_effort": FAMILIES["gpt"]["code"]["effort"],
     }
     assert json.loads(runs_it.out)["notes"] == []
-    assert roles(does_not) == {role: default("claude", role) for role in ROLES}
+    assert roles(does_not) == {role: {**default("claude", role), "host": None} for role in ROLES}
     assert json.loads(does_not.out)["notes"] == [
         "codex does not run the models of the family claude (it runs gpt): its subagents keep "
         "the session model"
@@ -1165,6 +1165,23 @@ def test_check_hides_a_credential_in_what_the_list_command_printed(
     ]
 
 
+def test_check_hides_a_credential_in_the_path_of_a_list_command_that_cannot_start(
+    run: Models, home: Path, tmp_path: Path
+) -> None:
+    program = tmp_path / "token=abcdef0123456789" / "other-host"
+    program.parent.mkdir()
+    program.write_bytes(b"\x00\x01\x02")
+    program.chmod(0o755)
+    own(home, '[hosts.other]\nmodels_command = ["token=abcdef0123456789/other-host"]\n')
+
+    result = run("--check", "--host", "other")
+
+    assert result.code == 1
+    assert result.out.startswith("FAIL other: 'token=[redacted]' could not start: ")
+    assert result.out.count("token=[redacted]") == 2
+    assert "abcdef0123456789" not in result.out
+
+
 def test_check_shows_the_error_of_a_list_command_that_fails_after_it_printed_models(
     run: Models, home: Path, bin_dir: Path
 ) -> None:
@@ -1241,7 +1258,7 @@ def test_check_does_not_wait_for_a_process_that_left_the_group_and_holds_the_pip
     assert result.out.splitlines() == [
         "FAIL antigravity: 'agy models' did not answer within 3 seconds"
     ]
-    assert time.monotonic() - begun < 20
+    assert time.monotonic() - begun < 10
 
 
 def test_check_reads_the_list_of_a_command_that_exited_and_left_a_process_on_its_pipes(
@@ -1292,6 +1309,36 @@ def test_check_reads_a_list_that_is_as_long_as_the_limit(
 
 def test_check_reads_at_most_one_mebibyte_from_a_list_command() -> None:
     assert models.LIST_LIMIT == 1024 * 1024
+
+
+def padded(size: int) -> str:
+    """The list Antigravity prints, made `size` bytes long with spaces after its last line."""
+    return AGY_LIST + " " * (size - len(AGY_LIST.encode()))
+
+
+def test_check_refuses_a_list_that_is_one_byte_longer_than_the_built_in_limit(
+    run: Models, bin_dir: Path, tmp_path: Path
+) -> None:
+    install_agy(bin_dir, tmp_path, padded(models.LIST_LIMIT + 1))
+
+    result = run("--check", "--host", "antigravity")
+
+    assert result.code == 1
+    assert result.out.splitlines() == [
+        f"FAIL antigravity: 'agy models' printed more than {models.LIST_LIMIT} bytes, too much "
+        "for a model list"
+    ]
+
+
+def test_check_reads_a_list_that_is_as_long_as_the_built_in_limit(
+    run: Models, bin_dir: Path, tmp_path: Path
+) -> None:
+    install_agy(bin_dir, tmp_path, padded(models.LIST_LIMIT))
+
+    result = run("--check", "--host", "antigravity")
+
+    assert result.code == 0
+    assert result.out.startswith("PASS antigravity: ")
 
 
 def test_check_stops_a_list_command_that_closed_its_output_and_stays(

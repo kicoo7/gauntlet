@@ -451,9 +451,11 @@ def _forms(
     return {name: _host_form(table, host, role) for name, role in roles.items()}
 
 
-def _entry(role: Role, form: Mapping[str, str] | None) -> dict[str, object]:
+def _entry(role: Role, host: str | None, form: Mapping[str, str] | None) -> dict[str, object]:
+    """The role as `--json` shows it. With a host it has a `host`, which is null when the host
+    gives no form."""
     entry: dict[str, object] = dict(role._asdict())
-    if form is not None:
+    if host is not None:
         entry["host"] = form
     return entry
 
@@ -472,7 +474,9 @@ def _show(table: Table, options: Options) -> Verdict:
     forms = _forms(table, options.host, family, roles)
     notes = _notes(table, options.host, family)
     if options.json:
-        entries = {name: _entry(role, forms.get(name)) for name, role in roles.items()}
+        entries = {
+            name: _entry(role, options.host, forms.get(name)) for name, role in roles.items()
+        }
         print(json.dumps({"family": family, "roles": entries, "notes": notes}))
     else:
         lines = [_line(name, role, options.host, forms.get(name)) for name, role in roles.items()]
