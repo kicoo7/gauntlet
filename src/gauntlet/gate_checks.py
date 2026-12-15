@@ -1,8 +1,12 @@
 import os
 import re
+import selectors
 import shlex
+import signal
 import subprocess
+import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
@@ -243,11 +247,77 @@ def child_env(keep: Sequence[str]) -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name not in gone}
 
 
+def _signal_group(proc: subprocess.Popen[bytes], sig: int) -> None:
+    with suppress(OSError):
+        if os.name == "posix":
+            os.killpg(proc.pid, sig)
+        elif sig == signal.SIGTERM:
+            proc.terminate()
+        else:
+            proc.kill()
+
+
+def _stop_group(proc: subprocess.Popen[bytes]) -> None:
+    """Terminate the entire process group of `proc`, even when `proc` itself has already exited
+    (so background descendants holding stdout/stderr cannot survive)."""
+    _signal_group(proc, signal.SIGTERM)
+    if proc.poll() is None:
+        with suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=2)
+    _signal_group(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
+    if proc.poll() is None:
+        with suppress(OSError, subprocess.TimeoutExpired):
+            proc.wait(timeout=2)
+
+
+_PIPE_QUIET_GRACE_S = 2.0
+
+
+def _read_ready(sel: selectors.BaseSelector, buffers: dict[int, bytearray]) -> bool:
+    got_data = False
+    for key, _ in sel.select(timeout=0.05):
+        chunk = os.read(key.fd, 65536)
+        if chunk:
+            buffers[key.fd].extend(chunk)
+            got_data = True
+        else:
+            sel.unregister(key.fileobj)
+    return got_data
+
+
+def _drain_pipes(proc: subprocess.Popen[bytes]) -> tuple[bytes, bytes]:
+    """Read stdout/stderr until EOF; if `proc` exits while a background child still holds a pipe
+    open, restart a quiet grace timer whenever new bytes arrive and stop the child process group
+    once the pipes stay quiet past the grace window."""
+    streams = [s for s in (proc.stdout, proc.stderr) if s is not None]
+    buffers: dict[int, bytearray] = {s.fileno(): bytearray() for s in streams}
+    sel = selectors.DefaultSelector()
+    for stream in streams:
+        sel.register(stream, selectors.EVENT_READ)
+    quiet_since: float | None = None
+    try:
+        while sel.get_map():
+            got_data = _read_ready(sel, buffers)
+            if proc.poll() is not None:
+                now = time.monotonic()
+                if got_data or quiet_since is None:
+                    quiet_since = now
+                elif now - quiet_since >= _PIPE_QUIET_GRACE_S:
+                    _stop_group(proc)
+                    break
+    finally:
+        sel.close()
+    proc.wait()
+    out = bytes(buffers[proc.stdout.fileno()]) if proc.stdout is not None else b""
+    err = bytes(buffers[proc.stderr.fileno()]) if proc.stderr is not None else b""
+    return out, err
+
+
 def _shell(
     line: str, cwd: Path, keep: Sequence[str], stderr: int
 ) -> subprocess.CompletedProcess[bytes]:
     try:
-        return subprocess.run(
+        proc = subprocess.Popen(
             line,
             shell=True,
             cwd=cwd,
@@ -255,10 +325,17 @@ def _shell(
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=stderr,
-            check=False,
+            start_new_session=os.name == "posix",
         )
     except OSError as error:
         raise UsageError(f"the shell could not start in {cwd}: {error}") from error
+    with proc:
+        try:
+            stdout, err = _drain_pipes(proc)
+        except BaseException:
+            _stop_group(proc)
+            raise
+    return subprocess.CompletedProcess(line, proc.returncode, stdout, err)
 
 
 def run_shell(line: str, cwd: Path, keep: Sequence[str]) -> Ran:

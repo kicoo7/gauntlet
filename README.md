@@ -13,7 +13,7 @@ This repository is under construction. Until the first release the command is in
 
 | Command | What it does |
 |---|---|
-| `gauntlet-next tree create [--ref <ref>] [--name <name>]` | Checks a commit out as a throwaway git worktree, links the checkout's dependency folders into it, copies the checkout's `linkPaths` into it and prints its path. Without `--ref` it takes the commit where the branch left `origin/<defaultBranch>`. |
+| `gauntlet-next tree create [--ref <ref>] [--name <name>]` | Checks a commit out as a throwaway git worktree, links the checkout's dependency folders into it, copies the checkout's `linkPaths` into it and prints its path. Without `--ref` it takes the commit where the branch left `origin/<defaultBranch>`. The `gate-` and `baseline-` prefixes are reserved for the gate's own managed trees (swept automatically on startup when their owning process has died). |
 | `gauntlet-next tree remove <name>` | Deletes that tree and its git worktree record. Dependency links are unlinked first, so the folders they lead to are never touched. |
 | `gauntlet-next gate [--base <ref>] [--only <check>] [--part <n>] [--json] [--no-baseline-cache]` | Runs the checks described under [The gate](#the-gate) on a story branch and prints one line per check. |
 | `gauntlet-next lock tests [--base <ref>]` | Records the scenario tests as they are now, before any product code is written. See [Locked scenario tests](#locked-scenario-tests). |
@@ -25,7 +25,7 @@ This repository is under construction. Until the first release the command is in
 
 The other commands (`sabotage`, `approve`, `attempt`, `clock`, `init-scan`, `check-freshness`, `checks`, `guard`, `stats`, `models`) are routed and answer "not built yet".
 
-Every command ends with one line on stderr that starts with `next: ` and tells the agent what to do next. Exit codes: `0` success, `1` a check failed, `2` wrong usage or environment, `3` stop and ask the user.
+Every command ends with one line on stderr that starts with `next: ` and tells the agent what to do next. Exit codes: `0` success, `1` a check failed, `2` wrong usage or environment, `3` stop and ask the user, `129`/`130`/`143` interrupted by `SIGHUP`/`SIGINT`/`SIGTERM` (after cleaning up throwaway trees and child process groups).
 
 ## Configuration
 
