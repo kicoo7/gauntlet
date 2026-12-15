@@ -1,5 +1,6 @@
 import shutil
 import subprocess
+import tempfile
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -207,28 +208,35 @@ def _wanted(table: Table, own: Table, settings: Table) -> set[str]:
     }
 
 
-def _run(command: list[str]) -> subprocess.CompletedProcess[str] | str:
-    shown = f"'{' '.join(command)}'"
-    try:
-        return subprocess.run(
-            command, capture_output=True, encoding="utf-8", timeout=LIST_TIMEOUT, check=False
-        )
-    except subprocess.TimeoutExpired:
-        return f"{shown} did not finish in {LIST_TIMEOUT} seconds"
-    except UnicodeDecodeError:
-        return f"{shown} printed output that is not UTF-8"
-    except OSError as error:
-        return f"{shown} could not run: {error}"
+def _run(command: list[str], shown: str) -> tuple[int, bytes] | str:
+    """The exit code and stdout, or why it did not run. Stdout goes to a file, not a pipe, so
+    a child the command leaves running does not hold the wait open."""
+    with tempfile.TemporaryFile() as out:
+        try:
+            done = subprocess.run(
+                command, stdout=out, stderr=subprocess.DEVNULL, timeout=LIST_TIMEOUT, check=False
+            )
+        except subprocess.TimeoutExpired:
+            return f"{shown} did not finish in {LIST_TIMEOUT} seconds"
+        except OSError as error:
+            return f"{shown} could not run: {error}"
+        out.seek(0)
+        return done.returncode, out.read()
 
 
 def _listed(command: list[str]) -> set[str] | str:
     """The ids the host's list command printed, or why it could not be read."""
-    done = _run(command)
+    shown = f"'{' '.join(command)}'"
+    done = _run(command, shown)
     if isinstance(done, str):
         return done
-    if done.returncode != 0:
-        return f"'{' '.join(command)}' failed with exit code {done.returncode}"
-    return {line.split()[0] for line in done.stdout.splitlines() if line.strip()}
+    if done[0] != 0:
+        return f"{shown} failed with exit code {done[0]}"
+    try:
+        text = done[1].decode("utf-8")
+    except UnicodeDecodeError:
+        return f"{shown} printed output that is not UTF-8"
+    return {line.split()[0] for line in text.splitlines() if line.strip()}
 
 
 def _check_host(name: str, table: Table, own: Table) -> tuple[bool, str]:

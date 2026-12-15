@@ -1,5 +1,9 @@
 import json
+import os
+import shlex
+import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -190,3 +194,66 @@ def test_json_without_a_host_has_no_host_settings(run_cli: RunCli, tmp_path: Pat
 
     assert result.code == 0
     assert all("host" not in role for role in json.loads(result.out)["roles"].values())
+
+
+def fake_agy(bin_dir: Path, *extra: str) -> None:
+    """Put an `agy` program on the PATH that lists every default id, then runs `extra`."""
+    ids = ["claude-opus-5-5-high", "claude-sonnet-5-5-medium"]
+    ids += ["gemini-3-pro-high", "gemini-3-flash-medium"]
+    add_script(
+        bin_dir, "agy", "\n".join([*(f"printf '{name}\\tlabel\\n'" for name in ids), *extra])
+    )
+
+
+def sleep_line(seconds: int) -> str:
+    sleep = shutil.which("sleep", path=os.defpath)
+    assert sleep
+    return f"{shlex.quote(sleep)} {seconds}"
+
+
+def test_check_ignores_stderr_that_is_not_utf8(
+    run_cli: RunCli, tmp_path: Path, bin_dir: Path
+) -> None:
+    fake_agy(bin_dir, r"printf '\377\n' >&2")
+
+    result = run_cli("models", "--check", cwd=tmp_path)
+
+    assert result.code == 0
+    assert "PASS antigravity: 4 models confirmed" in result.out.splitlines()
+
+
+def test_check_reports_the_exit_code_before_output_that_is_not_utf8(
+    run_cli: RunCli, tmp_path: Path, bin_dir: Path
+) -> None:
+    add_script(bin_dir, "agy", "printf '\\377\\n'\nexit 3")
+
+    result = run_cli("models", "--check", cwd=tmp_path)
+
+    assert result.code == 1
+    assert "FAIL antigravity: 'agy models' failed with exit code 3" in result.out.splitlines()
+
+
+def test_check_does_not_wait_for_a_child_the_list_command_leaves_running(
+    run_cli: RunCli, tmp_path: Path, bin_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(models, "LIST_TIMEOUT", 2)
+    fake_agy(bin_dir, f"({sleep_line(5)}) &", "exit 0")
+    started = time.monotonic()
+
+    result = run_cli("models", "--check", cwd=tmp_path)
+
+    assert result.code == 0
+    assert "PASS antigravity: 4 models confirmed" in result.out.splitlines()
+    assert time.monotonic() - started < 2
+
+
+def test_check_stops_a_list_command_that_runs_past_the_timeout(
+    run_cli: RunCli, tmp_path: Path, bin_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(models, "LIST_TIMEOUT", 1)
+    fake_agy(bin_dir, f"exec {sleep_line(5)}")
+
+    result = run_cli("models", "--check", cwd=tmp_path)
+
+    assert result.code == 1
+    assert "FAIL antigravity: 'agy models' did not finish in 1 seconds" in result.out.splitlines()
