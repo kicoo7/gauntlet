@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from gauntlet import scan
-from gauntlet.scan import AgentFile, Language, Workspace
+from gauntlet.scan import AgentFile, Language, Scan, Workspace
 from tests.conftest import run_git
 
 
@@ -138,3 +138,59 @@ def test_agent_files_leave_out_untracked_and_missing_files(tmp_path: Path) -> No
     found = scan.agent_files(root, {"AGENTS.md", "CLAUDE.md", "docs/CLAUDE.md"})
 
     assert found == (AgentFile("AGENTS.md", 1),)
+
+
+_FOUND = Scan(
+    (Language("Python", 2), Language("Go", 1)),
+    ("package.json", "pyproject.toml"),
+    (Workspace("apps/*", "package.json workspaces"),),
+    (AgentFile("CLAUDE.md", 1), AgentFile("AGENTS.md", 4)),
+)
+
+
+def test_scan_reads_every_fact_of_the_checkout(tmp_path: Path) -> None:
+    files = {
+        "app.py": "",
+        "package.json": '{"workspaces": ["apps/*"]}',
+        "AGENTS.md": "one\n",
+    }
+    root = _checkout(tmp_path, files)
+    (root / "CLAUDE.md").write_text("untracked\n", encoding="utf-8")
+
+    assert scan.scan(root) == Scan(
+        (Language("Python", 1),),
+        ("package.json",),
+        (Workspace("apps/*", "package.json workspaces"),),
+        (AgentFile("AGENTS.md", 1),),
+    )
+
+
+def test_lines_print_one_line_per_fact() -> None:
+    assert scan.lines(_FOUND) == [
+        "languages: Python (2 files), Go (1 file)",
+        "manifests: package.json, pyproject.toml",
+        "workspaces: apps/* (package.json workspaces)",
+        "agent files: CLAUDE.md (1 line), AGENTS.md (4 lines)",
+    ]
+
+
+def test_lines_say_none_for_an_empty_fact() -> None:
+    assert scan.lines(Scan((), (), (), ())) == [
+        "languages: none",
+        "manifests: none",
+        "workspaces: none",
+        "agent files: none",
+    ]
+
+
+def test_as_json_holds_the_facts_as_objects_and_lists() -> None:
+    assert scan.as_json(_FOUND) == {
+        "languages": [{"name": "Python", "files": 2}, {"name": "Go", "files": 1}],
+        "manifests": ["package.json", "pyproject.toml"],
+        "workspaces": [{"pattern": "apps/*", "source": "package.json workspaces"}],
+        "agentFiles": [{"path": "CLAUDE.md", "lines": 1}, {"path": "AGENTS.md", "lines": 4}],
+    }
+
+
+def test_next_step_asks_for_the_setup_file() -> None:
+    assert scan.next_step().startswith("write .gauntlet/setup.md from these facts")

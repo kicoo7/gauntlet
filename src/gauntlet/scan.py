@@ -5,13 +5,15 @@ writes a file, the git index included."""
 import json
 import tomllib
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, cast
 
 import yaml
 
-from gauntlet import git_ops, manifests
+from gauntlet import freshness, git_ops, manifests
+from gauntlet.anticheat import many
 
 LANGUAGES = {
     ".py": "Python",
@@ -145,3 +147,60 @@ def agent_files(root: Path, tracked: Collection[str]) -> tuple[AgentFile, ...]:
     line counts, in the order of `AGENT_FILES`."""
     found = ((name, _line_count(root / name)) for name in AGENT_FILES if name in tracked)
     return tuple(AgentFile(name, count) for name, count in found if count is not None)
+
+
+@dataclass(frozen=True)
+class Scan:
+    """The facts `scan` found in a checkout."""
+
+    languages: tuple[Language, ...]
+    manifests: tuple[str, ...]
+    workspaces: tuple[Workspace, ...]
+    agent_files: tuple[AgentFile, ...]
+
+
+def scan(root: Path) -> Scan:
+    """Read the facts of the checkout at `root`."""
+    paths = tracked_paths(root)
+    tracked = set(paths)
+    return Scan(
+        languages(paths),
+        manifest_paths(paths),
+        workspaces(root, tracked),
+        agent_files(root, tracked),
+    )
+
+
+def _listed(label: str, items: Iterable[str]) -> str:
+    return f"{label}: {', '.join(items) or 'none'}"
+
+
+def lines(found: Scan) -> list[str]:
+    """The text report: one line per fact, "none" for a fact with nothing in it."""
+    return [
+        _listed(
+            "languages", (f"{name} ({many(files, 'file')})" for name, files in found.languages)
+        ),
+        _listed("manifests", found.manifests),
+        _listed("workspaces", (f"{pattern} ({source})" for pattern, source in found.workspaces)),
+        _listed(
+            "agent files", (f"{path} ({many(count, 'line')})" for path, count in found.agent_files)
+        ),
+    ]
+
+
+def as_json(found: Scan) -> dict[str, object]:
+    """The facts as the object `--json` prints."""
+    return {
+        "languages": [language._asdict() for language in found.languages],
+        "manifests": list(found.manifests),
+        "workspaces": [workspace._asdict() for workspace in found.workspaces],
+        "agentFiles": [agent._asdict() for agent in found.agent_files],
+    }
+
+
+def next_step() -> str:
+    return (
+        f"write {freshness.SETUP_FILE} from these facts, with line 1 "
+        "'<!-- scanned: <the commit sha of HEAD> -->'"
+    )
