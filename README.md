@@ -1133,13 +1133,29 @@ With `--json` the command prints one object with these keys. Without it, it prin
 | `packageManagers` | One entry for each package manager the repository shows signs of, with the `evidence`: its lock file, or the `packageManager` field of a `package.json`. Two managers are both listed |
 | `manifests` | Every `package.json`, `pyproject.toml` and `requirements*.txt` with its `path`, the `name` it gives the package and the names of the `dependencies` it declares (`null` when the file does not parse) |
 | `workspaces` | For each file that declares workspaces (`workspaces` in a `package.json`, a `pnpm-workspace.yaml`, `[tool.uv.workspace]` in a `pyproject.toml`): its `path`, the `globs` as written, and the manifests of the `members` they match |
+| `scripts` | For each of `test`, `lint`, `types`, `coverage` and `bench`, the commands of the repository that may be that check. See [Script candidates](#script-candidates) |
 | `promptFiles` | Every tracked `CLAUDE.md`, `AGENTS.md` and `GEMINI.md`, in any folder, with its number of `lines`. A file that is a link has `linkTo` |
 | `linters` | The lint tools the repository already has (ESLint, oxlint, ruff, ast-grep, Biome, flake8, pylint): the `configs` found for each, and the manifests it is `declaredIn` |
 | `unread` | The files a fact needed and that could not be read or parsed, each with the `reason` |
 
-Every text the scan repeats from a file has its credentials replaced by `[redacted]`.
+Every text the scan repeats from a file has its credentials replaced by `[redacted]`, and so has the value of an environment variable that a command line sets, as in `NODE_ENV=[redacted] jest`.
 
 The exit code is `0` when the scan ran, also when a file could not be read: `unread` and the `next:` line then say so. It is `2` outside a git checkout.
+
+### Script candidates
+
+The scan looks for the commands a repository already has in four kinds of place, and reports each one with its `name`, its `command` line, the `path` of the file and the `source`:
+
+| Source | What is read |
+|---|---|
+| `package.json scripts` | Each script of every `package.json` |
+| `pyproject.toml [tool.<table>]` | The tasks of `[tool.poe.tasks]`, `[tool.pdm.scripts]`, `[tool.taskipy.tasks]` and `[tool.hatch.envs.<env>.scripts]`. A `[tool.pytest]`, `[tool.ruff]`, `[tool.mypy]`, `[tool.pyright]` or `[tool.coverage]` table also gives the plain command of its tool, such as `pytest` |
+| `Makefile target`, `justfile recipe` | Each target with the lines of its recipe |
+| `CI step` | Each command line of a `run`, `script` or `command` step in the files of GitHub Actions, GitLab CI, CircleCI, Azure Pipelines, Bitbucket Pipelines and Buildkite. The `name` says where the step is, as in `jobs.test.steps[2]: Unit tests` |
+
+A command is a candidate for a kind when its name or its command line holds a word of that kind: a script named `test:unit`, a line that runs `vitest`, `tsc` or `ruff check`. A command that fits two kinds, such as `vitest run --coverage`, is listed under both. A script that only prints, a command that installs packages and a formatter are no candidates.
+
+The scan never chooses. When a repository has two test scripts, both are listed, the ones of the files nearest the root first and the CI steps last. The setup skill runs each candidate once before it writes one into `.gauntlet.json`.
 
 ## The freshness check
 

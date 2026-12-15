@@ -1,0 +1,423 @@
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from gauntlet.scan_scripts import KINDS, kinds_of
+from tests.conftest import Repo, RunCli
+
+PACKAGE = "package.json scripts"
+
+
+@pytest.fixture(autouse=True)
+def only_git_on_path(bin_dir: Path) -> Path:
+    return bin_dir
+
+
+def scripts(run_cli: RunCli, repo: Repo, files: dict[str, str]) -> dict[str, Any]:
+    for name, text in files.items():
+        repo.write(name, text)
+    if files:
+        repo.commit("Add the scripts")
+    result = run_cli("init-scan", "--json", cwd=repo.root)
+    assert result.code == 0, result.err
+    return json.loads(result.out)["scripts"]
+
+
+def package(**lines: str) -> str:
+    return json.dumps({"name": "shop", "scripts": lines})
+
+
+def named(found: list[dict[str, str]]) -> list[tuple[str, str]]:
+    return [(script["path"], script["name"]) for script in found]
+
+
+@pytest.mark.parametrize(
+    ("line", "kinds"),
+    [
+        ("vitest run", ("test",)),
+        ("jest --ci", ("test",)),
+        ("npm test", ("test",)),
+        ("npm run test:unit", ("test",)),
+        ("uv run pytest -q", ("test",)),
+        ("python -m pytest tests/", ("test",)),
+        ("node_modules/.bin/jest", ("test",)),
+        ("pytest -k add", ("test",)),
+        ("playwright test", ("test",)),
+        ("NODE_ENV=test mocha", ("test",)),
+        ("eslint .", ("lint",)),
+        ("npx oxlint", ("lint",)),
+        ("ruff check .", ("lint",)),
+        ("biome lint src", ("lint",)),
+        ("tsc --noEmit", ("types",)),
+        ("npx tsc -p .", ("types",)),
+        ("pyright", ("types",)),
+        ("uv run mypy src", ("types",)),
+        ("vitest run --coverage", ("test", "coverage")),
+        ("pytest --cov=src", ("test", "coverage")),
+        ("c8 mocha", ("test", "coverage")),
+        ("coverage run -m pytest", ("test", "coverage")),
+        ("vitest bench", ("test", "bench")),
+        ("pytest --benchmark-only", ("test", "bench")),
+        ("eslint . && tsc --noEmit", ("lint", "types")),
+        ("cd web && npm run lint", ("lint",)),
+        ("npm run lint; npm test", ("test", "lint")),
+        ("ruff format .", ()),
+        ("ruff format --check . && ruff check .", ("lint",)),
+        ("prettier --write .", ()),
+        ("npm ci", ()),
+        ("npm install", ()),
+        ("npm i vitest", ()),
+        ("pnpm add -D jest", ()),
+        ("pip install pytest ruff", ()),
+        ("uv pip install pytest", ()),
+        ("uv sync", ()),
+        ('echo "run the test with npm test"', ()),
+        ("printf 'lint\\n'", ()),
+        ("export CI=test", ()),
+        ("node server.js", ()),
+        ("lint-staged", ()),
+        ("", ()),
+    ],
+)
+def test_a_command_line_is_judged_by_the_programs_and_script_names_it_holds(
+    line: str, kinds: tuple[str, ...]
+) -> None:
+    assert kinds_of(line) == kinds
+
+
+def test_a_javascript_repository_names_its_test_script(js_repo: Repo, run_cli: RunCli) -> None:
+    found = scripts(run_cli, js_repo, {})
+
+    assert found == {
+        "test": [
+            {"name": "test", "command": "vitest run", "path": "package.json", "source": PACKAGE}
+        ],
+        "lint": [],
+        "types": [],
+        "coverage": [],
+        "bench": [],
+    }
+
+
+def test_a_python_repository_without_scripts_has_an_empty_list_for_each_kind(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    assert scripts(run_cli, python_repo, {}) == {kind: [] for kind in KINDS}
+
+
+def test_two_test_scripts_are_both_reported_and_none_is_chosen(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    found = scripts(
+        run_cli, js_repo, {"package.json": package(test="vitest run", **{"test:unit": "jest"})}
+    )
+
+    assert found["test"] == [
+        {"name": "test", "command": "vitest run", "path": "package.json", "source": PACKAGE},
+        {"name": "test:unit", "command": "jest", "path": "package.json", "source": PACKAGE},
+    ]
+
+
+def test_package_scripts_are_sorted_into_the_five_kinds_by_name_and_by_command(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    lines = {
+        "test": "vitest run",
+        "lint": "eslint .",
+        "typecheck": "tsc --noEmit",
+        "coverage": "vitest run --coverage",
+        "bench": "vitest bench",
+        "check": "npm run lint && npm run typecheck",
+        "verify": "node scripts/verify.js",
+        "unit-tests": "node --test",
+        "format": "prettier --write .",
+        "build": "vite build",
+        "start": "node server.js",
+    }
+
+    found = scripts(run_cli, js_repo, {"package.json": package(**lines)})
+
+    assert {kind: [script["name"] for script in found[kind]] for kind in KINDS} == {
+        "test": ["test", "coverage", "bench", "unit-tests"],
+        "lint": ["lint", "check"],
+        "types": ["typecheck", "check"],
+        "coverage": ["coverage"],
+        "bench": ["bench"],
+    }
+
+
+def test_a_script_that_only_prints_is_no_candidate_whatever_its_name(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    lines = {
+        "test": 'echo "Error: no test specified" && exit 1',
+        "lint": "echo lint; true",
+        "typecheck": ":",
+    }
+
+    found = scripts(run_cli, js_repo, {"package.json": package(**lines)})
+
+    assert found == {kind: [] for kind in KINDS}
+
+
+def test_the_scripts_of_a_nested_package_come_after_the_ones_of_the_root(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    found = scripts(
+        run_cli,
+        js_repo,
+        {
+            "packages/cart/package.json": package(test="jest"),
+            "apps/web/package.json": package(test="playwright test", lint="next lint"),
+        },
+    )
+
+    assert named(found["test"]) == [
+        ("package.json", "test"),
+        ("apps/web/package.json", "test"),
+        ("packages/cart/package.json", "test"),
+    ]
+    assert named(found["lint"]) == [("apps/web/package.json", "lint")]
+
+
+def test_a_package_json_with_no_usable_scripts_gives_none(js_repo: Repo, run_cli: RunCli) -> None:
+    files = {
+        "package.json": '{"name": "shop", "scripts": {"test": 5, "lint": null}}',
+        "apps/web/package.json": '{"name": "web", "scripts": ["test"]}',
+        "apps/api/package.json": '["test"]',
+    }
+
+    assert scripts(run_cli, js_repo, files) == {kind: [] for kind in KINDS}
+
+
+def test_the_tool_tables_of_pyproject_toml_each_give_a_candidate(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    pyproject = (
+        '[project]\nname = "shop"\n'
+        '[tool.pytest.ini_options]\naddopts = "-q"\n'
+        "[tool.ruff]\nline-length = 100\n"
+        "[tool.mypy]\nstrict = true\n"
+        '[tool.pyright]\ninclude = ["src"]\n'
+        "[tool.coverage.run]\nbranch = true\n"
+        "[tool.black]\nline-length = 100\n"
+    )
+
+    found = scripts(run_cli, python_repo, {"pyproject.toml": pyproject})
+
+    def table(name: str, command: str) -> dict[str, str]:
+        return {
+            "name": name,
+            "command": command,
+            "path": "pyproject.toml",
+            "source": f"pyproject.toml [tool.{name}]",
+        }
+
+    assert found == {
+        "test": [table("pytest", "pytest")],
+        "lint": [table("ruff", "ruff check")],
+        "types": [table("mypy", "mypy"), table("pyright", "pyright")],
+        "coverage": [table("coverage", "coverage run")],
+        "bench": [],
+    }
+
+
+def test_the_task_tables_of_pyproject_toml_give_their_commands(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    pyproject = (
+        '[project]\nname = "shop"\n'
+        '[tool.poe.tasks]\ntest = "pytest -x"\nfmt = "ruff format ."\n'
+        'check = ["ruff check .", "pyright"]\ncov = {cmd = "pytest --cov=src"}\n'
+        'docs = {script = "docs:build"}\nnothing = 5\n'
+        '[tool.pdm.scripts]\nlint = {shell = "ruff check src"}\n'
+        '[tool.taskipy.tasks]\ntypes = "mypy src"\n'
+        '[tool.hatch.envs.default.scripts]\nbench = "pytest --benchmark-only"\n'
+        '[tool.hatch.envs.docs.scripts]\nbuild = "mkdocs build"\n'
+    )
+
+    found = scripts(run_cli, python_repo, {"pyproject.toml": pyproject})
+
+    assert [(script["name"], script["command"], script["source"]) for script in found["test"]] == [
+        ("test", "pytest -x", "pyproject.toml [tool.poe.tasks]"),
+        ("cov", "pytest --cov=src", "pyproject.toml [tool.poe.tasks]"),
+        ("bench", "pytest --benchmark-only", "pyproject.toml [tool.hatch.envs.default.scripts]"),
+    ]
+    assert [(script["name"], script["command"], script["source"]) for script in found["lint"]] == [
+        ("check", "ruff check . && pyright", "pyproject.toml [tool.poe.tasks]"),
+        ("lint", "ruff check src", "pyproject.toml [tool.pdm.scripts]"),
+    ]
+    assert [(script["name"], script["command"]) for script in found["types"]] == [
+        ("check", "ruff check . && pyright"),
+        ("types", "mypy src"),
+    ]
+    assert [script["name"] for script in found["coverage"]] == ["cov"]
+    assert [script["name"] for script in found["bench"]] == ["bench"]
+
+
+MAKEFILE = """\
+.PHONY: test lint
+PY := python
+URL = https://example.com/a:b
+
+test: deps
+\t@$(PY) -m pytest tests/
+
+lint:
+\truff check .
+\t-ruff format --check .
+
+deps:
+\tuv sync
+
+all: test lint
+"""
+
+
+def test_the_targets_of_a_makefile_give_their_recipes(python_repo: Repo, run_cli: RunCli) -> None:
+    found = scripts(run_cli, python_repo, {"Makefile": MAKEFILE})
+
+    def target(name: str, command: str) -> dict[str, str]:
+        return {"name": name, "command": command, "path": "Makefile", "source": "Makefile target"}
+
+    assert found["test"] == [
+        target("test", "$(PY) -m pytest tests/"),
+        target("all", "all: test lint"),
+    ]
+    assert found["lint"] == [
+        target("lint", "ruff check .\nruff format --check ."),
+        target("all", "all: test lint"),
+    ]
+    assert found["types"] == []
+
+
+JUSTFILE = """\
+set shell := ["bash", "-c"]
+
+# run the tests
+test *args:
+    uv run pytest {{args}}
+
+types:
+    @uv run pyright
+
+fmt:
+    uv run ruff format .
+"""
+
+
+def test_the_recipes_of_a_justfile_give_their_commands(python_repo: Repo, run_cli: RunCli) -> None:
+    found = scripts(run_cli, python_repo, {"justfile": JUSTFILE})
+
+    assert found["test"] == [
+        {
+            "name": "test",
+            "command": "uv run pytest {{args}}",
+            "path": "justfile",
+            "source": "justfile recipe",
+        }
+    ]
+    assert found["types"] == [
+        {
+            "name": "types",
+            "command": "uv run pyright",
+            "path": "justfile",
+            "source": "justfile recipe",
+        }
+    ]
+    assert found["lint"] == []
+
+
+WORKFLOW = """\
+name: CI
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci
+      - name: Unit tests
+        run: |
+          # the tests
+          npm test -- --coverage
+          npx tsc --noEmit
+      - name: Lint
+        run: npm run lint
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+"""
+
+
+def test_the_steps_of_a_github_workflow_give_one_candidate_for_each_command_line(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    found = scripts(
+        run_cli, js_repo, {".github/workflows/ci.yml": WORKFLOW, "package.json": package()}
+    )
+
+    def step(name: str, command: str) -> dict[str, str]:
+        return {
+            "name": name,
+            "command": command,
+            "path": ".github/workflows/ci.yml",
+            "source": "CI step",
+        }
+
+    assert found == {
+        "test": [step("jobs.test.steps[2]: Unit tests", "npm test -- --coverage")],
+        "lint": [step("jobs.test.steps[3]: Lint", "npm run lint")],
+        "types": [step("jobs.test.steps[2]: Unit tests", "npx tsc --noEmit")],
+        "coverage": [step("jobs.test.steps[2]: Unit tests", "npm test -- --coverage")],
+        "bench": [],
+    }
+
+
+def test_the_steps_of_other_ci_files_are_read_and_come_after_the_scripts(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    files = {
+        ".gitlab-ci.yml": "unit:\n  script:\n    - pip install -e .\n    - tox -e py312\n",
+        ".circleci/config.yml": (
+            "jobs:\n  build:\n    steps:\n      - run:\n          name: Tests\n"
+            "          command: pytest -k add\n      - run: pip install pytest\n"
+        ),
+        "azure-pipelines.yml": "steps:\n  - script: pytest\n",
+        "docs/ci.yml": "steps:\n  - run: pytest\n",
+        "Makefile": "test:\n\tpytest\n",
+    }
+
+    found = scripts(run_cli, python_repo, files)
+
+    assert [(script["path"], script["name"], script["command"]) for script in found["test"]] == [
+        ("Makefile", "test", "pytest"),
+        (".gitlab-ci.yml", "unit", "tox -e py312"),
+        ("azure-pipelines.yml", "steps[0]", "pytest"),
+        (".circleci/config.yml", "jobs.build.steps[0].run: Tests", "pytest -k add"),
+    ]
+
+
+def test_a_ci_file_that_does_not_parse_gives_no_step_and_is_named_as_unread(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.write(".github/workflows/ci.yml", "jobs: [\n")
+    js_repo.commit("Break the workflow")
+
+    result = run_cli("init-scan", "--json", cwd=js_repo.root)
+
+    found = json.loads(result.out)
+    assert result.code == 0
+    assert [script["path"] for script in found["scripts"]["test"]] == ["package.json"]
+    assert [entry["path"] for entry in found["unread"]] == [".github/workflows/ci.yml"]
+    assert found["unread"][0]["reason"].startswith("it does not parse: ")
+
+
+def test_a_credential_in_a_command_line_is_hidden(js_repo: Repo, run_cli: RunCli) -> None:
+    token = "ghp_" + "a1B2" * 9
+    files = {"package.json": package(test=f"GITHUB_TOKEN={token} vitest run")}
+
+    found = scripts(run_cli, js_repo, files)
+
+    assert found["test"][0]["command"] == "GITHUB_TOKEN=[redacted] vitest run"
