@@ -270,32 +270,41 @@ def _stop_group(proc: subprocess.Popen[bytes]) -> None:
             proc.wait(timeout=2)
 
 
-def _read_ready(sel: selectors.BaseSelector, buffers: dict[int, bytearray]) -> None:
+_PIPE_QUIET_GRACE_S = 2.0
+
+
+def _read_ready(sel: selectors.BaseSelector, buffers: dict[int, bytearray]) -> bool:
+    got_data = False
     for key, _ in sel.select(timeout=0.05):
         chunk = os.read(key.fd, 65536)
         if chunk:
             buffers[key.fd].extend(chunk)
+            got_data = True
         else:
             sel.unregister(key.fileobj)
+    return got_data
 
 
 def _drain_pipes(proc: subprocess.Popen[bytes]) -> tuple[bytes, bytes]:
     """Read stdout/stderr until EOF; if `proc` exits while a background child still holds a pipe
-    open, wait briefly and then terminate the child process group."""
+    open, restart a quiet grace timer whenever new bytes arrive and stop the child process group
+    once the pipes stay quiet past the grace window."""
     streams = [s for s in (proc.stdout, proc.stderr) if s is not None]
     buffers: dict[int, bytearray] = {s.fileno(): bytearray() for s in streams}
     sel = selectors.DefaultSelector()
     for stream in streams:
         sel.register(stream, selectors.EVENT_READ)
-    exited_at: float | None = None
+    quiet_since: float | None = None
     try:
         while sel.get_map():
-            _read_ready(sel, buffers)
+            got_data = _read_ready(sel, buffers)
             if proc.poll() is not None:
-                exited_at = exited_at or time.monotonic()
-                if time.monotonic() - exited_at >= 0.2:
+                now = time.monotonic()
+                if got_data or quiet_since is None:
+                    quiet_since = now
+                elif now - quiet_since >= _PIPE_QUIET_GRACE_S:
                     _stop_group(proc)
-                    exited_at = time.monotonic() + 10.0
+                    break
     finally:
         sel.close()
     proc.wait()

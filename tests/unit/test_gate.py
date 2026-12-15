@@ -771,6 +771,30 @@ def test_background_child_holding_stdout_does_not_hang_normal_exit(tmp_path: Pat
 
     assert ran.code == 0
     assert "done" in ran.output
+    assert 1.5 <= elapsed < 6.0
+
+
+def test_background_child_writing_late_output_after_parent_exit_is_captured(
+    tmp_path: Path,
+) -> None:
+    import shlex
+    import sys
+    import time
+
+    child = (
+        "import time; time.sleep(0.5); print('late-1', flush=True); "
+        "time.sleep(1.0); print('late-2', flush=True)"
+    )
+    script = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {child!r}])"
+    start = time.monotonic()
+    ran = gate_checks.run_shell(
+        f"{shlex.quote(sys.executable)} -c {shlex.quote(script)}", tmp_path, ()
+    )
+    elapsed = time.monotonic() - start
+
+    assert ran.code == 0
+    assert "late-1" in ran.output
+    assert "late-2" in ran.output
     assert elapsed < 5.0
 
 

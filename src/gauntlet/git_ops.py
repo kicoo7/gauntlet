@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import os
 import re
@@ -551,30 +552,44 @@ def _lock_file(tree: Path) -> Path:
     return tree.parent / f".{tree.name}.lock"
 
 
+_RETRYABLE_LOCK_ERRNOS = frozenset(
+    {errno.ENOENT, errno.EINVAL, errno.EEXIST, errno.EAGAIN, errno.EWOULDBLOCK}
+)
+
+
+def _try_acquire_once(tree: Path, lock: Path) -> int | None:
+    tree.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        st_path = lock.stat()
+        st_fd = os.fstat(fd)
+        if (st_fd.st_dev, st_fd.st_ino) != (st_path.st_dev, st_path.st_ino):
+            os.close(fd)
+            return None
+        os.ftruncate(fd, 0)
+        os.write(fd, str(os.getpid()).encode("ascii"))
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def _acquire_lock(tree: Path) -> None:
     lock = _lock_file(tree)
-    for _ in range(5):
-        tree.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+    for attempt in range(8):
         try:
-            if fcntl is not None:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            try:
-                st_path = lock.stat()
-            except FileNotFoundError:
-                os.close(fd)
-                continue
-            st_fd = os.fstat(fd)
-            if (st_fd.st_dev, st_fd.st_ino) != (st_path.st_dev, st_path.st_ino):
-                os.close(fd)
-                continue
-            os.ftruncate(fd, 0)
-            os.write(fd, str(os.getpid()).encode("ascii"))
-        except BaseException:
-            os.close(fd)
-            raise
-        _HELD_LOCKS[lock] = fd
-        return
+            fd = _try_acquire_once(tree, lock)
+        except OSError as error:
+            if attempt == 7 or error.errno not in _RETRYABLE_LOCK_ERRNOS:
+                raise
+            time.sleep(0.02)
+            continue
+        if fd is not None:
+            _HELD_LOCKS[lock] = fd
+            return
+        time.sleep(0.01)
     raise BlockingIOError(f"could not acquire lock for {tree.name}")
 
 
@@ -820,9 +835,12 @@ def _drop_worktree(root: Path, path: Path, recorded: bool) -> None:
 def _stale_names(root: Path, folder: Path, prefixes: Sequence[str]) -> list[str]:
     names: set[str] = set()
     if folder.is_dir():
-        for entry in folder.iterdir():
-            if not entry.name.startswith(".") and any(entry.name.startswith(p) for p in prefixes):
-                names.add(entry.name)
+        with suppress(FileNotFoundError):
+            for entry in folder.iterdir():
+                if not entry.name.startswith(".") and any(
+                    entry.name.startswith(p) for p in prefixes
+                ):
+                    names.add(entry.name)
     for recorded in _recorded_paths(root):
         path = Path(os.path.realpath(recorded))
         if path.parent == folder and any(path.name.startswith(p) for p in prefixes):
@@ -865,9 +883,17 @@ def _prune_marker(folder: Path, entry: Path) -> None:
 def _prune_orphan_markers(folder: Path) -> None:
     if not folder.is_dir():
         return
-    for entry in folder.iterdir():
+    try:
+        entries = list(folder.iterdir())
+    except FileNotFoundError:
+        return
+    for entry in entries:
         _prune_marker(folder, entry)
-    if not any(e.name.endswith(".lock") for e in folder.iterdir()):
+    try:
+        has_lock = any(e.name.endswith(".lock") for e in folder.iterdir())
+    except FileNotFoundError:
+        return
+    if not has_lock:
         with suppress(OSError):
             folder.rmdir()
 

@@ -274,14 +274,14 @@ def _handle_signals() -> Generator[None]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    try:
-        with _handle_signals():
+    with _handle_signals():
+        try:
             outcome = _run(build_parser(), argv)
-    except _Terminated as stop:
-        print(
-            f"next: interrupted by signal {stop.sig}; run {PROG} again if needed",
-            file=sys.stderr,
-        )
-        return 128 + stop.sig
+        except _Terminated as stop:
+            print(
+                f"next: interrupted by signal {stop.sig}; run {PROG} again if needed",
+                file=sys.stderr,
+            )
+            return 128 + stop.sig
     print(f"next: {outcome.next_step}", file=sys.stderr)
     return outcome.code
