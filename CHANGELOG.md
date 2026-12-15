@@ -15,16 +15,9 @@ This document tracks what has been implemented in `gauntlet-next`, what changed 
 | **T-07** | `#7` | Plan checks (`plan`, `plan-unchanged`, `plan-drift`, `part-size`), locked scenario tests (`lock tests`, `scenario-tests-locked`), risk tiers (`0`/`1`/`2`), and `gate --only review-quotes`. |
 | **T-08** | `#8` | Quality checks: `types` against base fingerprints, `deps` (cycles + `layers`), `deps-audit` (new deps + high/critical advisories), flaky test re-runs, changed-line `coverage`, and `crap`. |
 | **Issue `#11`** | `#40` | Added `gauntlet-next exclude-local` (writes `.git/info/exclude`), updated `gauntlet-plan` & `gauntlet-code` skills, and made `clean-tree` fail if any local `.gauntlet/` path is tracked. |
-| **Issue `#10`** | `#39` | Hardened `scenarios` base-commit failure detection so base load errors only count as failing when they name a changed/added product module, and copied test helpers into base trees. |
+| **Issue `#10`** | `#39` | Hardened `scenarios` base-commit failure detection so base load errors only count as failing when the missing module or name belongs to a product file the story adds or changes and the test imports it directly. |
 | **Issue `#9`** | `#38` | Added `SIGHUP`/`SIGINT`/`SIGTERM` cleanup for throwaway trees, worktree records, and child process groups (exit codes `129`/`130`/`143`), plus automatic sweep of orphaned `gate-`/`baseline-` trees on startup. |
-| **Issue `#12`** | `#41` | Added shared `git_ops.tree_env()` setting `UV_NO_SYNC=1` and a `sitecustomize.py` isolation shim so throwaway-tree Python runs import the tree's code without re-syncing or corrupting the checkout's `.venv`. |
-
-### In Progress (Not Yet Merged)
-
-- **T-09 (PR `#42`):** Mutation testing, repeat runs, optional benchmarks, and `--fast` (fixing last two false alarms before final merge).
-- **T-10 (`t-10-approvals`):** `approve`, `attempt`, `clock`, and token/time caps (stacked on T-09).
-- **T-11 (`t-11-sabotage-hook`):** `sabotage` self-proof (with caching) and `<2s` staged pre-commit `gate --hook`.
-- **T-12 – T-24:** Setup scan/freshness (`T-15`), model roles (`T-16`), and remaining CLI/skill tickets (queued/in-progress).
+| **Issue `#12`** | `#41` | Added shared `git_ops.tree_env()` setting `UV_NO_SYNC=1` and a `sitecustomize.py` isolation shim so throwaway-tree Python runs import the tree's code without re-syncing or corrupting the checkout's `.venv`; refuses setuptools `editable_mode=strict` with steps to switch. |
 
 ---
 
@@ -48,15 +41,15 @@ This document tracks what has been implemented in `gauntlet-next`, what changed 
 
 ### 3. Quality Checks Edge-Case Hardening (`PR #8`)
 - **Ignored type-only import cycles, blocked non-test imports of test files, and fixed `testGlobs` rename bypass, `.d.ts` parsing, `conftest.py` flaky reachability, and line-mapped CRAP.**
-  - *Why:* Review rounds (`Z1`–`Z9`, `AA1`–`AA5`) against real TypeScript and Python projects caught false positives on `import type` cycles, false negatives when renaming files out of `testGlobs`, and workspace member resolution gaps.
+  - *Why:* Verification against real TypeScript and Python projects caught false positives on `import type` cycles, false negatives when renaming files out of `testGlobs`, and workspace member resolution gaps.
 
 ### 4. Local `.gauntlet/` Paths Leaking into Commits (`Issue #11` → `PR #40`)
 - **Added `gauntlet-next exclude-local` and made `clean-tree` reject tracked `.gauntlet/` local files.**
   - *Why:* Before the first gate run, agents could accidentally `git add` `.gauntlet/plan.md` (since it is intentionally excluded via `.git/info/exclude`, never `.gitignore`). Wiring `exclude-local` into `gauntlet-plan` and `gauntlet-code` prevents tracking from the start, and `clean-tree` catches any slip.
 
 ### 5. False Green `scenarios` on Base Load Errors (`Issue #10` → `PR #39`)
-- **Required base-commit load errors to reference a changed/added product module, and copied test helpers into base trees.**
-  - *Why:* Previously, a scenario test that failed to import on the base commit for an unrelated reason (e.g. missing generated file or helper) counted as "failing on base", producing a false pass. Unrelated load errors now fail loudly and suggest `linkPaths`. Follow-up alias matching is tracked in `#43`.
+- **Required base-commit load errors to reference a product module the story adds (or, for a missing name, a module it changes) that the test imports directly.**
+  - *Why:* Previously, a scenario test that failed to import on the base commit for an unrelated reason (e.g. a missing generated file) counted as "failing on base", producing a false pass. Unrelated load errors now fail loudly and suggest `linkPaths`. Follow-up alias matching is tracked in `#43`.
 
 ### 6. Orphaned Throwaway Trees & Child Processes on Interrupt (`Issue #9` → `PR #38`)
 - **Added process-group termination on `SIGHUP`/`SIGINT`/`SIGTERM`, guaranteed worktree cleanup, and startup sweeping of dead `gate-`/`baseline-` trees.**
