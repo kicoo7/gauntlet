@@ -265,7 +265,21 @@ def _version(args: argparse.Namespace) -> Outcome:
     return Outcome(EXIT_OK, f"run {PROG} --help to list the commands")
 
 
+def _models_check() -> Outcome:
+    verdicts = models.check(Path.home())
+    print("\n".join(line for _, line in verdicts))
+    if all(ok for ok, _ in verdicts):
+        return Outcome(EXIT_OK, "the packaged models are confirmed where a host lists them")
+    return Outcome(
+        EXIT_CHECK_FAILED,
+        "correct the model id in ~/.gauntlet/models.toml or tell the user the packaged default "
+        "is out of date",
+    )
+
+
 def _models(args: argparse.Namespace) -> Outcome:
+    if args.check:
+        return _models_check()
     choice = models.choose(args.family, args.model, Path.home(), args.host)
     if args.json:
         print(json.dumps(models.as_json(choice), indent=2))
@@ -409,6 +423,11 @@ def _add_models_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--family", help="model family of the session, such as claude or gpt")
     parser.add_argument("--model", help="the session's model id, from which the family follows")
     parser.add_argument("--host", help="also print the values in this host's own setting names")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="confirm the defaults against the model list each host prints",
+    )
     parser.add_argument("--json", action="store_true", help="print one JSON object")
 
 

@@ -1,3 +1,5 @@
+import shutil
+import subprocess
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,6 +10,7 @@ from gauntlet.errors import UsageError
 ROLES = ("plan", "code", "review")
 INHERIT = "inherit"
 NO_FAMILY = "none"
+LIST_TIMEOUT = 60
 USER_FILE = Path(".gauntlet") / "models.toml"
 
 Table = dict[str, Any]
@@ -183,3 +186,50 @@ def as_json(choice: Choice) -> Table:
             for role in choice.roles
         },
     }
+
+
+def _wanted(table: Table, own: Table, settings: Table) -> set[str]:
+    """Every model id the host has to list: each role of each family it runs."""
+    return {
+        host_model(settings, _role(name, family, table, own))
+        for family in settings.get("families", [])
+        for name in ROLES
+    }
+
+
+def _listed(command: list[str]) -> set[str] | str:
+    """The ids the host's list command printed, or why it could not be read."""
+    try:
+        done = subprocess.run(
+            command, capture_output=True, text=True, timeout=LIST_TIMEOUT, check=False
+        )
+    except subprocess.TimeoutExpired:
+        return f"'{' '.join(command)}' did not finish in {LIST_TIMEOUT} seconds"
+    except OSError as error:
+        return f"'{' '.join(command)}' could not run: {error}"
+    if done.returncode != 0:
+        return f"'{' '.join(command)}' failed with exit code {done.returncode}"
+    return {line.split()[0] for line in done.stdout.splitlines() if line.strip()}
+
+
+def _check_host(name: str, table: Table, own: Table) -> tuple[bool, str]:
+    settings = _table(_table(table, "hosts"), name)
+    command = settings.get("models_command")
+    if not command:
+        return True, f"SKIP {name}: it has no model list"
+    if shutil.which(command[0]) is None:
+        return True, f"SKIP {name}: {command[0]} is not installed"
+    listed = _listed(command)
+    if isinstance(listed, str):
+        return False, f"FAIL {name}: {listed}"
+    wanted = _wanted(table, own, settings)
+    missing = sorted(wanted - listed)
+    if missing:
+        return False, f"FAIL {name}: its list lacks {', '.join(missing)}"
+    return True, f"PASS {name}: {len(wanted)} models confirmed"
+
+
+def check(home: Path) -> list[tuple[bool, str]]:
+    """Confirm the defaults against the model list each host prints: one verdict per host."""
+    table, own = load(home)
+    return [_check_host(name, table, own) for name in _table(table, "hosts")]
