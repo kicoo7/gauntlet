@@ -94,6 +94,7 @@ def _changed_paths(root: Path, since: str) -> list[tuple[str, str]]:
         "-M",
         since,
         "HEAD",
+        "--",
         cwd=root,
     )
     return [kept for pair in _diff_pairs(out) if (kept := _outside_local(pair))]
@@ -129,8 +130,11 @@ def _config_files(root: Path, entries: list[tuple[str, str]]) -> list[str]:
 
 
 def _age_seconds(root: Path, commit: str, now: float) -> float:
-    """How long ago the commit was made, by its committer time."""
-    stamp = git_ops.git("show", "--no-patch", "--format=%ct", commit, cwd=root).strip()
+    """How long ago the commit was made, by its committer time, read so that no signature
+    line `log.showSignature` adds can come before it."""
+    stamp = git_ops.git(
+        "log", "-1", "--no-show-signature", "--format=%ct", commit, "--", cwd=root
+    ).strip()
     return now - int(stamp)
 
 
@@ -154,10 +158,14 @@ def check(root: Path, settings: Config, clock: Callable[[], float] = time.time) 
     named = _scanned_commit(root)
     if isinstance(named, Freshness):
         return Freshness(named.status, None, named.reason, (), limit)
-    if _commit(root, named) is None:
+    scanned = _commit(root, named)
+    if scanned is None:
         reason = f"{SETUP_FILE} names commit {named[:12]}, which this repository does not have"
         return Freshness(MISSING, None, reason, (), limit)
-    commit, note = _recorded_scan(root, named)
+    if _commit(root, "HEAD") is None:
+        reason = f"{SETUP_FILE} names commit {named[:12]}, but HEAD has no commit yet"
+        return Freshness(MISSING, None, reason, (), limit)
+    commit, note = _recorded_scan(root, scanned)
     return _judge(root, settings, commit, note, clock())
 
 

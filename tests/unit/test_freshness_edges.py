@@ -220,3 +220,79 @@ def test_a_file_moved_out_of_the_gauntlet_folder_counts_at_its_new_path(
         f"fresh: 1 file changed since {head[:12]}",
         "  src/shop/notes.py",
     ]
+
+
+def _signed_commit_on_head(repo: Repo, stamp: int) -> str:
+    """Write a commit that carries an SSH signature header, on top of HEAD with HEAD's tree,
+    move HEAD to it and return its sha."""
+    lines = [
+        f"tree {repo.git('rev-parse', 'HEAD^{tree}')}",
+        f"parent {repo.head()}",
+        f"author A <a@example.com> {stamp} +0000",
+        f"committer A <a@example.com> {stamp} +0000",
+        "gpgsig -----BEGIN SSH SIGNATURE-----",
+        " U1NIU0lH",
+        " -----END SSH SIGNATURE-----",
+        "",
+        "Signed",
+        "",
+    ]
+    path = repo.root.parent / "signed-commit"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    signed = repo.git("hash-object", "-t", "commit", "-w", str(path))
+    repo.git("update-ref", "HEAD", signed)
+    return signed
+
+
+def test_a_signed_setup_commit_is_aged_when_git_shows_signatures(python_repo: Repo) -> None:
+    stamp = 1_700_000_000
+    signed = _signed_commit_on_head(python_repo, stamp)
+    python_repo.git("config", "log.showSignature", "true")
+    _setup(python_repo, signed)
+    python_repo.write("src/shop/extra.py", "EXTRA = 1\n")
+    python_repo.commit("Add a module")
+
+    found = freshness.check(python_repo.root, Config(), clock=lambda: stamp + 5 * DAY)
+
+    assert freshness.lines(found)[0] == "stale (setup is 5 days old, limit 3): 1 file changed"
+
+
+def test_an_annotated_tag_on_line_1_counts_from_the_commit_it_tags(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    head = python_repo.head()
+    python_repo.git("tag", "--annotate", "--message", "Scanned", "scanned")
+    tag = python_repo.git("rev-parse", "scanned")
+    _setup(python_repo, tag)
+
+    result = run_cli("check-freshness", "--json", cwd=python_repo.root)
+
+    assert result.code == 0
+    found = json.loads(result.out)
+    assert (found["status"], found["setupCommit"]) == ("fresh", head)
+
+
+def test_an_unborn_branch_has_no_commit_to_compare_with(python_repo: Repo, run_cli: RunCli) -> None:
+    head = python_repo.head()
+    _setup(python_repo, head)
+    python_repo.git("checkout", "--orphan", "fresh-start")
+
+    result = run_cli("check-freshness", cwd=python_repo.root)
+
+    assert result.code == 0
+    assert result.out.splitlines() == [
+        f"missing: .gauntlet/setup.md names commit {head[:12]}, but HEAD has no commit yet"
+    ]
+    assert result.next_lines == [NO_SETUP_NEXT]
+
+
+def test_a_file_named_head_is_not_read_as_a_revision(python_repo: Repo, run_cli: RunCli) -> None:
+    head = python_repo.head()
+    _setup(python_repo, head)
+    python_repo.write("HEAD", "a file\n")
+    python_repo.commit("Add a file named HEAD")
+
+    result = run_cli("check-freshness", cwd=python_repo.root)
+
+    assert result.code == 0
+    assert result.out.splitlines() == [f"fresh: 1 file changed since {head[:12]}", "  HEAD"]
