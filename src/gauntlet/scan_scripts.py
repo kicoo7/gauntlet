@@ -1,7 +1,7 @@
-"""The commands a repository already has for its tests, lint, types, coverage and benchmarks:
-the scripts of every `package.json`, the script and tool tables of every `pyproject.toml`, the
-targets of a `Makefile` or `justfile`, and the steps of the CI files. Each is a candidate: the
-scan names all of them and chooses none."""
+"""The commands a repository already has for its tests, lint, types, coverage and benchmarks,
+and the ones that start its app: the scripts of every `package.json`, the script and tool
+tables of every `pyproject.toml`, the targets of a `Makefile` or `justfile`, and the steps of
+the CI files. Each is a candidate: the scan names them and chooses none."""
 
 import re
 from collections.abc import Iterator, Mapping
@@ -10,10 +10,12 @@ from typing import NamedTuple
 
 from gauntlet import check_files
 from gauntlet.gate_checks import matches_any
-from gauntlet.scan_files import Checkout, Table, command_lines, items, strings, table
+from gauntlet.scan_files import Checkout, Table, command_lines, strings, table, tables
 
-KINDS = ("test", "lint", "types", "coverage", "bench")
+KINDS = ("test", "lint", "types", "coverage", "bench", "start")
 CI_STEP = "CI step"
+CANDIDATES = 20
+VITEST_NOTE = "vitest watches for changes when a terminal is attached: add --run to run it once"
 
 _WORDS: Mapping[str, frozenset[str]] = {
     "test": frozenset(
@@ -53,7 +55,11 @@ _WORDS: Mapping[str, frozenset[str]] = {
     "bench": frozenset(
         {"bench", "benchmark", "benchmarks", "benchmark-only", "hyperfine", "codspeed"}
     ),
+    "start": frozenset(
+        {"start", "dev", "serve", "preview", "runserver", "uvicorn", "gunicorn", "nodemon"}
+    ),
 }
+_WATCH = frozenset({"watch", "watchall"})
 _COMMAND_END = re.compile(r"&&|\|\||[;|\n]")
 _NAME_PARTS = re.compile(r"[:._-]")
 _QUIET = frozenset({"echo", "printf", "cd", "export", "exit", "true", ":"})
@@ -88,21 +94,23 @@ _in_ci = matches_any(check_files.CI)
 
 class Script(NamedTuple):
     """One command the repository has. `source` says what kind of place `path` holds it in,
-    and `kinds` which checks it may be."""
+    `kinds` which checks it may be, and `note` what to know before it is used."""
 
     name: str
     command: str
     path: str
     source: str
     kinds: tuple[str, ...]
+    note: str = ""
 
     def as_json(self) -> dict[str, str]:
-        return {
+        shown = {
             "name": self.name,
             "command": self.command,
             "path": self.path,
             "source": self.source,
         }
+        return {**shown, "note": self.note} if self.note else shown
 
 
 def _base(word: str) -> str:
@@ -138,7 +146,7 @@ def _kinds(tokens: set[str]) -> tuple[str, ...]:
 
 
 def kinds_of(line: str) -> tuple[str, ...]:
-    """The kinds of check a shell command line runs, judged by the programs and the script
+    """The kinds of command a shell command line runs, judged by the programs and the script
     names it holds. A command that only prints, or that installs packages, runs none."""
     tokens: set[str] = set()
     for command in _COMMAND_END.split(line):
@@ -146,18 +154,36 @@ def kinds_of(line: str) -> tuple[str, ...]:
     return _kinds(tokens)
 
 
-def _name_kinds(name: str) -> tuple[str, ...]:
+def _name_parts(name: str) -> set[str]:
     low = name.lower()
-    return _kinds({low, *_NAME_PARTS.split(low)})
+    return {low, *_NAME_PARTS.split(low)}
+
+
+def _watches(name: str, command: str) -> bool:
+    """Whether the script keeps running and waits for changes: its name says watch, or its
+    command holds `--watch`, `--watchAll` or the subcommand `watch`, not set to false."""
+    words = [word for word in _words(command) if not word.lower().endswith("=false")]
+    return not _WATCH.isdisjoint(_name_parts(name) | {_base(word) for word in words})
+
+
+def _note(command: str) -> str:
+    for part in _COMMAND_END.split(command):
+        programs = {_base(word) for word in _words(part)}
+        if "vitest" in programs and "run" not in programs:
+            return VITEST_NOTE
+    return ""
 
 
 def _named(name: str, command: str, path: str, source: str) -> Script:
     """The script with the kinds its name and its command line give. A script that only prints
-    is none, whatever its name: `npm init` writes such a `test` script."""
+    is none, whatever its name: `npm init` writes such a `test` script. One that watches for
+    changes never ends, so it is no check: it can only be what starts the app."""
     if not any(_works(part) for part in _COMMAND_END.split(command)):
         return Script(name, command, path, source, ())
-    kinds = dict.fromkeys((*_name_kinds(name), *kinds_of(command)))
-    return Script(name, command, path, source, tuple(kinds))
+    kinds = tuple(dict.fromkeys((*_kinds(_name_parts(name)), *kinds_of(command))))
+    if _watches(name, command):
+        return Script(name, command, path, source, tuple(set(kinds) & {"start"}))
+    return Script(name, command, path, source, kinds, _note(command))
 
 
 def _package_scripts(tree: Checkout, path: str) -> Iterator[Script]:
@@ -185,11 +211,21 @@ def _script_tables(tool: Table) -> Iterator[tuple[str, Table]]:
         yield f"tool.hatch.envs.{env}.scripts", table(table(about).get("scripts"))
 
 
+def _uv_locked(tree: Checkout, path: str) -> bool:
+    """Whether a `uv.lock` lies beside the manifest or in a folder above it."""
+    return any(
+        PurePosixPath(path).is_relative_to(PurePosixPath(lock).parent)
+        for lock in tree.named("uv.lock")
+    )
+
+
 def _pyproject_scripts(tree: Checkout, path: str) -> Iterator[Script]:
     tool = table(tree.toml(path).get("tool"))
+    runner = "uv run " if _uv_locked(tree, path) else ""
     for name, (kind, command) in _TOOL_TABLES.items():
         if name in tool:
-            yield Script(name, command, path, f"pyproject.toml [tool.{name}]", (kind,))
+            source = f"pyproject.toml [tool.{name}]"
+            yield Script(name, runner + command, path, source, (kind,))
     for where, scripts in _script_tables(tool):
         for name, value in scripts.items():
             line = _line(value)
@@ -208,20 +244,18 @@ def _step_text(value: object) -> str:
     return value if isinstance(value, str) else "\n".join(strings(value))
 
 
-def _steps(value: object, trail: str) -> Iterator[tuple[str, str]]:
+def _steps(data: Table) -> Iterator[tuple[str, str]]:
     """(where it is, what it runs) of each step a CI file holds, at any depth."""
-    for index, item in enumerate(items(value)):
-        yield from _steps(item, f"{trail}[{index}]")
-    for key, inner in table(value).items():
-        if key in _STEP_KEYS and _step_text(inner):
-            name = table(value).get("name")
-            yield (f"{trail}: {name}" if isinstance(name, str) else trail), _step_text(inner)
-        else:
-            yield from _steps(inner, f"{trail}.{key}" if trail else str(key))
+    for trail, step in tables(data):
+        name = step.get("name")
+        where = f"{trail}: {name}" if isinstance(name, str) else trail
+        for key in _STEP_KEYS:
+            if _step_text(step.get(key)):
+                yield where, _step_text(step[key])
 
 
 def _ci_scripts(tree: Checkout, path: str) -> Iterator[Script]:
-    for where, text in _steps(tree.yaml(path), ""):
+    for where, text in _steps(tree.yaml(path)):
         for _, line in command_lines(text):
             yield Script(where, line, path, CI_STEP, kinds_of(line))
 
@@ -245,9 +279,18 @@ def _order(script: Script) -> tuple[bool, int, str]:
     return script.source == CI_STEP, script.path.count("/"), script.path
 
 
-def candidates(tree: Checkout) -> dict[str, list[dict[str, str]]]:
-    """{kind: the commands that may be the repository's check of that kind}, for each of
+def candidates(tree: Checkout) -> dict[str, object]:
+    """{kind: the commands that may be the repository's command of that kind}, for each of
     `KINDS`. The commands of the files nearest the root come first and the steps of the CI
-    files last, and a command that fits two kinds is listed under both."""
+    files last, and a command that fits two kinds is listed under both. A kind lists its first
+    `CANDIDATES` commands, and `leftOut` counts the others by kind."""
     found = sorted(_all(tree), key=_order)
-    return {kind: [script.as_json() for script in found if kind in script.kinds] for kind in KINDS}
+    listed = {
+        kind: [script.as_json() for script in found if kind in script.kinds] for kind in KINDS
+    }
+    left_out = {
+        kind: len(scripts) - CANDIDATES
+        for kind, scripts in listed.items()
+        if len(scripts) > CANDIDATES
+    }
+    return {**{kind: scripts[:CANDIDATES] for kind, scripts in listed.items()}, "leftOut": left_out}

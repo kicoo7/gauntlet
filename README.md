@@ -1138,7 +1138,7 @@ With `--json` the command prints one object with these keys. Without it, it prin
 | `packageManagers` | One entry for each package manager the repository shows signs of, with the `evidence`: its lock file, or the `packageManager` field of a `package.json`. Two managers are both listed |
 | `manifests` | Every `package.json`, `pyproject.toml` and `requirements*.txt` with its `path`, the `name` it gives the package and the names of the `dependencies` it declares (`null` when the file does not parse) |
 | `workspaces` | For each file that declares workspaces (`workspaces` in a `package.json`, a `pnpm-workspace.yaml`, `[tool.uv.workspace]` in a `pyproject.toml`): its `path`, the `globs` as written, and the manifests of the `members` they match |
-| `scripts` | For each of `test`, `lint`, `types`, `coverage` and `bench`, the commands of the repository that may be that check. See [Script candidates](#script-candidates) |
+| `scripts` | For each of `test`, `lint`, `types`, `coverage` and `bench`, the commands of the repository that may be that check, and under `start` the ones that may start its app. See [Script candidates](#script-candidates) |
 | `promptFiles` | Every tracked `CLAUDE.md`, `AGENTS.md` and `GEMINI.md`, in any folder, with its number of `lines`. A file that is a link has `linkTo` |
 | `git` | How the repository uses git and pull requests. See [Git facts](#git-facts) |
 | `hooks` | One entry for each pre-commit hook the repository has, and whether it runs tests or type checks. See [Pre-commit hooks](#pre-commit-hooks) |
@@ -1148,7 +1148,7 @@ With `--json` the command prints one object with these keys. Without it, it prin
 
 Every text the scan repeats from a file or from git has its secrets replaced by `[redacted]` and is otherwise shown as it is written, so `NODE_ENV=test jest` stays that command. A secret is a credential of a known format, the password in a URL, the value after a name that says secret, such as `DB_PASSWORD=` or `api_key:`, and the value of an environment variable that looks random: 20 or more letters and digits. A placeholder and a reference such as `TOKEN=$TOKEN` are no secrets. What a lint tool printed when it failed is a log: there the value of every environment variable is hidden as well.
 
-The exit code is `0` when the scan ran, also when a file could not be read or a lint probe could not run: `unread`, `probes` and the `next:` line then say so. It is `2` for a wrong option and outside a git checkout.
+The exit code is `0` when the scan ran, also when a file could not be read, a lint probe could not run or no test command was found: the `next:` line then says so, and a repository without a test suite is something to tell the user, never a failure. It is `2` for a wrong option and outside a git checkout.
 
 ### Script candidates
 
@@ -1157,13 +1157,17 @@ The scan looks for the commands a repository already has in four kinds of place,
 | Source | What is read |
 |---|---|
 | `package.json scripts` | Each script of every `package.json` |
-| `pyproject.toml [tool.<table>]` | The tasks of `[tool.poe.tasks]`, `[tool.pdm.scripts]`, `[tool.taskipy.tasks]` and `[tool.hatch.envs.<env>.scripts]`. A `[tool.pytest]`, `[tool.ruff]`, `[tool.mypy]`, `[tool.pyright]` or `[tool.coverage]` table also gives the plain command of its tool, such as `pytest` |
+| `pyproject.toml [tool.<table>]` | The tasks of `[tool.poe.tasks]`, `[tool.pdm.scripts]`, `[tool.taskipy.tasks]` and `[tool.hatch.envs.<env>.scripts]`. A `[tool.pytest]`, `[tool.ruff]`, `[tool.mypy]`, `[tool.pyright]` or `[tool.coverage]` table also gives the plain command of its tool, such as `pytest`, or `uv run pytest` when a `uv.lock` lies beside the `pyproject.toml` or in a folder above it |
 | `Makefile target`, `justfile recipe` | Each target with the lines of its recipe |
-| `CI step` | Each command line of a `run`, `script` or `command` step in the files of GitHub Actions, GitLab CI, CircleCI, Azure Pipelines, Bitbucket Pipelines and Buildkite. The `name` says where the step is, as in `jobs.test.steps[2]: Unit tests` |
+| `CI step` | Each command line of a `run`, `script` or `command` step in the files of GitHub Actions, GitLab CI, CircleCI, Azure Pipelines, Bitbucket Pipelines and Buildkite. The `name` says where the step is, as in `jobs.test.steps[2]: Unit tests`. A step that YAML aliases repeat is read once, where it stands first |
 
 A command is a candidate for a kind when its name or its command line holds a word of that kind: a script named `test:unit`, a line that runs `vitest`, `tsc` or `ruff check`. A command that fits two kinds, such as `vitest run --coverage`, is listed under both. A script that only prints, a command that installs packages and a formatter are no candidates.
 
-The scan never chooses. When a repository has two test scripts, both are listed, the ones of the files nearest the root first and the CI steps last. The setup skill runs each candidate once before it writes one into `.gauntlet.json`.
+The kind `start` holds the commands that may start the app, which a check of the user interface needs: a script named `start`, `dev`, `serve` or `preview`, or a line that runs one of those or `nodemon`, `uvicorn`, `gunicorn` or `runserver`.
+
+A script that watches for changes never ends, so it is no candidate for a check: one whose name says `watch`, as in `test:watch`, or whose line holds `--watch`, `--watchAll` or the subcommand `watch`, unless set to `false`. It can still be a `start` candidate. `vitest` without `run` is a special case: it runs once when no terminal is attached and watches when one is, so it stays a test candidate and carries a `note` that says to add `--run`.
+
+The scan never chooses. When a repository has two test scripts, both are listed, the ones of the files nearest the root first and the CI steps last. A kind lists its first 20 candidates, and `scripts.leftOut` counts the others by kind, as in `{"test": 4}`. The setup skill runs each candidate once before it writes one into `.gauntlet.json`.
 
 ### Git facts
 
@@ -1182,9 +1186,9 @@ The scan reads the repository's own pre-commit hook in each form it knows, and l
 
 | `kind` | What is read |
 |---|---|
-| `husky` | The lines of `.husky/pre-commit` |
+| `husky` | The lines of `.husky/pre-commit`, and the `husky.hooks.pre-commit` command of the root `package.json` that husky 4 reads |
 | `pre-commit` | The hooks of `.pre-commit-config.yaml` that run at commit: their `id`, `entry` and `args` |
-| `lefthook` | The `run` lines of the `pre-commit` part of `lefthook.yml`, `lefthook.yaml` or `lefthook.toml` |
+| `lefthook` | The `run` lines of the `pre-commit` part of `lefthook.yml`, `lefthook.yaml` or `lefthook.toml`, each once however often YAML aliases repeat it |
 | `core.hooksPath` | The `pre-commit` file in the folder that git's `core.hooksPath` setting names, when that folder lies inside the checkout. `git.hooksPath` holds the setting |
 
 ```json

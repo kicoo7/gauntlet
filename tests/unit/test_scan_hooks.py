@@ -466,3 +466,58 @@ def test_a_credential_in_a_hook_line_is_hidden(js_repo: Repo, run_cli: RunCli) -
     assert found[0]["evidence"] == [
         {"runs": "tests", "line": "GITHUB_TOKEN=[redacted] npm test", "lineNumber": 1}
     ]
+
+
+def test_a_husky_4_hook_in_package_json_is_judged_like_a_hook_file(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    manifest = json.dumps(
+        {
+            "name": "shop",
+            "scripts": {"check": "tsc --noEmit"},
+            "husky": {"hooks": {"pre-commit": "npm run check && jest", "pre-push": "npm run e2e"}},
+        },
+        indent=2,
+    )
+
+    assert hooks(run_cli, js_repo, {"package.json": manifest}) == [
+        {
+            "kind": "husky",
+            "path": "package.json",
+            "runsTests": True,
+            "runsTypes": True,
+            "evidence": [
+                {"runs": "tests", "line": "npm run check && jest", "lineNumber": 8},
+                {
+                    "runs": "types",
+                    "line": "npm run check && jest",
+                    "lineNumber": 8,
+                    "via": "package.json script check: tsc --noEmit",
+                },
+            ],
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "husky",
+    [{"hooks": {"pre-push": "npm test"}}, {"hooks": {"pre-commit": ["npm test"]}}, "npm test"],
+)
+def test_a_husky_key_without_a_pre_commit_command_is_no_hook(
+    js_repo: Repo, run_cli: RunCli, husky: object
+) -> None:
+    assert hooks(run_cli, js_repo, {"package.json": package(husky=husky)}) == []
+
+
+def test_a_lefthook_file_whose_aliases_repeat_one_command_many_times_shows_it_once(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    config = "a0: &a0 [{run: npx vitest run}]\n" + "".join(
+        f"a{level}: &a{level} [*a{level - 1}, *a{level - 1}]\n" for level in range(1, 17)
+    )
+
+    found = hooks(run_cli, js_repo, {"lefthook.yml": f"{config}pre-commit:\n  commands: *a16\n"})
+
+    assert found[0]["evidence"] == [
+        {"runs": "tests", "line": "a0: &a0 [{run: npx vitest run}]", "lineNumber": 1}
+    ]

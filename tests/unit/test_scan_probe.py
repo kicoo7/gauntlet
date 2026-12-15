@@ -310,12 +310,14 @@ def test_a_tool_that_is_not_installed_is_unavailable_and_never_a_list_without_hi
         "oxlint": {"status": "unavailable", "reason": NO_OXLINT, "recommended": list(OXLINT_RULES)},
         "ruff": {"status": "unavailable", "reason": NO_RUFF, "recommended": list(RUFF_RULES)},
     }
-    assert result.next_lines == [
+    assert result.next_lines[0].startswith(
         "next: use these facts in the gauntlet-setup skill, and prove each script candidate "
-        "before it goes into .gauntlet.json; oxlint and ruff gave no hit counts "
-        "(probes.<tool>.reason says why): fix that and run init-scan again, or tell the user "
-        "the counts are missing"
-    ]
+        "before it goes into .gauntlet.json; "
+    )
+    assert result.next_lines[0].endswith(
+        "; oxlint and ruff gave no hit counts (probes.<tool>.reason says why): fix that and run "
+        "init-scan again, or tell the user the counts are missing"
+    )
 
 
 def test_a_javascript_repository_skips_ruff_with_the_reason(js_repo: Repo, run_cli: RunCli) -> None:

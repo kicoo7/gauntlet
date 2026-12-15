@@ -8,6 +8,7 @@ from gauntlet.scan_scripts import KINDS, kinds_of
 from tests.conftest import Repo, RunCli
 
 PACKAGE = "package.json scripts"
+NONE: dict[str, object] = {**{kind: [] for kind in KINDS}, "leftOut": {}}
 
 
 @pytest.fixture(autouse=True)
@@ -59,6 +60,14 @@ def named(found: list[dict[str, str]]) -> list[tuple[str, str]]:
         ("c8 mocha", ("test", "coverage")),
         ("coverage run -m pytest", ("test", "coverage")),
         ("vitest bench", ("test", "bench")),
+        ("npm start", ("start",)),
+        ("npm run dev", ("start",)),
+        ("next dev", ("start",)),
+        ("vite preview", ("start",)),
+        ("nodemon server.js", ("start",)),
+        ("uvicorn shop.app:app --reload", ("start",)),
+        ("python manage.py runserver", ("start",)),
+        ("gunicorn shop.wsgi", ("start",)),
         ("pytest --benchmark-only", ("test", "bench")),
         ("eslint . && tsc --noEmit", ("lint", "types")),
         ("cd web && npm run lint", ("lint",)),
@@ -98,13 +107,15 @@ def test_a_javascript_repository_names_its_test_script(js_repo: Repo, run_cli: R
         "types": [],
         "coverage": [],
         "bench": [],
+        "start": [],
+        "leftOut": {},
     }
 
 
 def test_a_python_repository_without_scripts_has_an_empty_list_for_each_kind(
     python_repo: Repo, run_cli: RunCli
 ) -> None:
-    assert scripts(run_cli, python_repo, {}) == {kind: [] for kind in KINDS}
+    assert scripts(run_cli, python_repo, {}) == NONE
 
 
 def test_two_test_scripts_are_both_reported_and_none_is_chosen(
@@ -120,7 +131,7 @@ def test_two_test_scripts_are_both_reported_and_none_is_chosen(
     ]
 
 
-def test_package_scripts_are_sorted_into_the_five_kinds_by_name_and_by_command(
+def test_package_scripts_are_sorted_into_the_kinds_by_name_and_by_command(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     lines = {
@@ -145,6 +156,7 @@ def test_package_scripts_are_sorted_into_the_five_kinds_by_name_and_by_command(
         "types": ["typecheck", "check"],
         "coverage": ["coverage"],
         "bench": ["bench"],
+        "start": ["start"],
     }
 
 
@@ -159,7 +171,7 @@ def test_a_script_that_only_prints_is_no_candidate_whatever_its_name(
 
     found = scripts(run_cli, js_repo, {"package.json": package(**lines)})
 
-    assert found == {kind: [] for kind in KINDS}
+    assert found == NONE
 
 
 def test_the_scripts_of_a_nested_package_come_after_the_ones_of_the_root(
@@ -189,7 +201,7 @@ def test_a_package_json_with_no_usable_scripts_gives_none(js_repo: Repo, run_cli
         "apps/api/package.json": '["test"]',
     }
 
-    assert scripts(run_cli, js_repo, files) == {kind: [] for kind in KINDS}
+    assert scripts(run_cli, js_repo, files) == NONE
 
 
 def test_the_tool_tables_of_pyproject_toml_each_give_a_candidate(
@@ -221,6 +233,8 @@ def test_the_tool_tables_of_pyproject_toml_each_give_a_candidate(
         "types": [table("mypy", "mypy"), table("pyright", "pyright")],
         "coverage": [table("coverage", "coverage run")],
         "bench": [],
+        "start": [],
+        "leftOut": {},
     }
 
 
@@ -372,6 +386,8 @@ def test_the_steps_of_a_github_workflow_give_one_candidate_for_each_command_line
         "types": [step("jobs.test.steps[2]: Unit tests", "npx tsc --noEmit")],
         "coverage": [step("jobs.test.steps[2]: Unit tests", "npm test -- --coverage")],
         "bench": [],
+        "start": [],
+        "leftOut": {},
     }
 
 
@@ -455,3 +471,197 @@ def test_a_command_that_sets_an_environment_variable_is_listed_as_it_is_written(
         "TZ=UTC vitest run",
     ]
     assert found["types"][-1]["command"] == "NODE_ENV=test npx tsc --noEmit"
+
+
+BOMB = "a0: &a0 [{run: pytest}]\n" + "".join(
+    f"a{level}: &a{level} [*a{level - 1}, *a{level - 1}]\n" for level in range(1, 17)
+)
+
+
+def test_a_ci_file_whose_aliases_repeat_one_step_many_times_gives_that_step_once(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    found = scripts(run_cli, python_repo, {".gitlab-ci.yml": BOMB})
+
+    assert [(script["name"], script["command"]) for script in found["test"]] == [
+        ("a0[0]", "pytest")
+    ]
+    assert found["leftOut"] == {}
+
+
+def test_a_step_that_two_jobs_take_from_one_anchor_is_listed_for_each_job(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    ci = (
+        ".tests: &tests\n  script: [pytest -q]\n"
+        "unit:\n  <<: *tests\n  stage: test\n"
+        "nightly:\n  <<: *tests\n  stage: nightly\n"
+    )
+
+    found = scripts(run_cli, python_repo, {".gitlab-ci.yml": ci})
+
+    assert [script["name"] for script in found["test"]] == [".tests", "unit", "nightly"]
+
+
+def test_the_scripts_that_start_the_app_are_candidates_of_their_own_kind(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    lines = {
+        "test": "vitest run",
+        "dev": "next dev",
+        "start": "next start",
+        "serve:docs": "vitepress serve docs",
+        "storybook": "storybook dev -p 6006",
+        "build": "next build",
+    }
+
+    found = scripts(run_cli, js_repo, {"package.json": package(**lines)})
+
+    assert [script["name"] for script in found["start"]] == [
+        "dev",
+        "start",
+        "serve:docs",
+        "storybook",
+    ]
+    assert [script["name"] for script in found["test"]] == ["test"]
+
+
+@pytest.mark.parametrize(
+    ("name", "line"),
+    [
+        ("test:watch", "vitest"),
+        ("test", "jest --watch"),
+        ("test", "jest --watchAll"),
+        ("test", "vitest watch"),
+        ("test", "vitest --watch"),
+        ("typecheck", "tsc --noEmit --watch"),
+        ("watch", "tsc --noEmit"),
+        ("lint:watch", "eslint ."),
+    ],
+)
+def test_a_script_that_watches_for_changes_is_no_candidate_for_a_check(
+    js_repo: Repo, run_cli: RunCli, name: str, line: str
+) -> None:
+    found = scripts(run_cli, js_repo, {"package.json": package(**{name: line})})
+
+    assert found == NONE
+
+
+def test_a_script_that_watches_for_changes_can_still_start_the_app(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    lines = {"dev": "nodemon --watch src server.js", "test": "jest --watchAll=false --watch=FALSE"}
+
+    found = scripts(run_cli, js_repo, {"package.json": package(**lines)})
+
+    assert [script["name"] for script in found["start"]] == ["dev"]
+    assert [script["name"] for script in found["test"]] == ["test"]
+
+
+@pytest.mark.parametrize("line", ["vitest", "vitest --coverage", "tsc --noEmit && npx vitest"])
+def test_vitest_without_run_stays_a_test_candidate_with_a_note_about_watching(
+    js_repo: Repo, run_cli: RunCli, line: str
+) -> None:
+    found = scripts(run_cli, js_repo, {"package.json": package(test=line)})
+
+    assert found["test"] == [
+        {
+            "name": "test",
+            "command": line,
+            "path": "package.json",
+            "source": PACKAGE,
+            "note": (
+                "vitest watches for changes when a terminal is attached: add --run to run it once"
+            ),
+        }
+    ]
+
+
+@pytest.mark.parametrize("line", ["vitest run", "vitest --run", "npx vitest related --run src"])
+def test_vitest_that_runs_once_has_no_note(js_repo: Repo, run_cli: RunCli, line: str) -> None:
+    found = scripts(run_cli, js_repo, {"package.json": package(test=line)})
+
+    assert "note" not in found["test"][0]
+
+
+TOOLS = '[project]\nname = "{}"\n[tool.pytest.ini_options]\naddopts = "-q"\n[tool.ruff]\n'
+
+
+def test_with_a_uv_lock_the_tool_tables_of_pyproject_toml_give_commands_that_uv_runs(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    files = {
+        "pyproject.toml": TOOLS.format("shop"),
+        "uv.lock": "version = 1\n",
+        "services/api/pyproject.toml": TOOLS.format("api"),
+    }
+
+    found = scripts(run_cli, python_repo, files)
+
+    assert [(script["path"], script["command"]) for script in found["test"]] == [
+        ("pyproject.toml", "uv run pytest"),
+        ("services/api/pyproject.toml", "uv run pytest"),
+    ]
+    assert [script["command"] for script in found["lint"]] == ["uv run ruff check"] * 2
+
+
+def test_a_uv_lock_in_another_folder_does_not_put_uv_in_front(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    files = {
+        "pyproject.toml": TOOLS.format("shop"),
+        "services/api/uv.lock": "version = 1\n",
+        "services/api/pyproject.toml": TOOLS.format("api"),
+        "services/worker/pyproject.toml": TOOLS.format("worker"),
+    }
+
+    found = scripts(run_cli, python_repo, files)
+
+    assert [(script["path"], script["command"]) for script in found["test"]] == [
+        ("pyproject.toml", "pytest"),
+        ("services/api/pyproject.toml", "uv run pytest"),
+        ("services/worker/pyproject.toml", "pytest"),
+    ]
+
+
+def test_a_kind_lists_its_first_20_candidates_and_counts_the_ones_left_out(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    lines = {f"test:part{number:02}": f"vitest run part{number:02}" for number in range(20)}
+    files = {"package.json": package(lint="oxlint", **lines), ".github/workflows/ci.yml": WORKFLOW}
+    for name, text in files.items():
+        js_repo.write(name, text)
+    js_repo.commit("Add many scripts")
+
+    result = run_cli("init-scan", "--json", cwd=js_repo.root)
+
+    found = json.loads(result.out)["scripts"]
+    assert [script["name"] for script in found["test"]] == sorted(lines)
+    assert [script["name"] for script in found["lint"]] == ["lint", "jobs.test.steps[3]: Lint"]
+    assert found["leftOut"] == {"test": 1}
+    assert (
+        "; 1 script candidates were left out, scripts.leftOut counts them by kind"
+        in (result.next_lines[0])
+    )
+
+
+def test_a_kind_with_exactly_20_candidates_leaves_none_out(js_repo: Repo, run_cli: RunCli) -> None:
+    lines = {f"test:part{number:02}": f"vitest run part{number:02}" for number in range(20)}
+
+    result = run_cli("init-scan", "--json", cwd=js_repo.root)
+    found = scripts(run_cli, js_repo, {"package.json": package(**lines)})
+
+    assert (len(found["test"]), found["leftOut"]) == (20, {})
+    assert "left out" not in result.next_lines[0]
+
+
+def test_the_next_step_says_so_when_no_test_command_was_found(repo: Repo, run_cli: RunCli) -> None:
+    result = run_cli("init-scan", "--json", cwd=repo.root)
+
+    said = (
+        "; no test command was found in a script, a tool table or a CI step: "
+        in (result.next_lines[0])
+    )
+    assert result.code == 0
+    assert said == (json.loads(result.out)["scripts"]["test"] == [])
+    assert said == (repo.source.endswith(".py"))

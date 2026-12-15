@@ -67,6 +67,11 @@ USE = (
     "use these facts in the gauntlet-setup skill, and prove each script candidate before it "
     "goes into .gauntlet.json"
 )
+NO_TESTS = (
+    "no test command was found in a script, a tool table or a CI step: look for the tests "
+    "another way, and when there are none tell the user that this repository has no test "
+    "suite and set up the other checks without one"
+)
 
 
 @dataclass(frozen=True)
@@ -243,17 +248,24 @@ def _head(root: Path) -> str | None:
     return (out or "").strip() or None
 
 
-def _next_step(tree: Checkout, probes: Mapping[str, Mapping[str, object]]) -> str:
+def _notices(
+    tree: Checkout, probes: Mapping[str, Mapping[str, object]], scripts: Mapping[str, object]
+) -> Iterator[str]:
+    """What the next step has to say beside the facts: each thing the scan did not find, could
+    not count or left out."""
+    if not scripts["test"]:
+        yield NO_TESTS
+    left_out = sum(count for count in table(scripts["leftOut"]).values() if isinstance(count, int))
+    if left_out:
+        yield f"{left_out} script candidates were left out, scripts.leftOut counts them by kind"
     down = [name for name, entry in probes.items() if entry["status"] == "unavailable"]
-    step = USE
     if down:
-        step += (
-            f"; {' and '.join(down)} gave no hit counts (probes.<tool>.reason says why): fix "
+        yield (
+            f"{' and '.join(down)} gave no hit counts (probes.<tool>.reason says why): fix "
             "that and run init-scan again, or tell the user the counts are missing"
         )
     if tree.unread:
-        step += f"; {len(tree.unread)} files could not be read, 'unread' lists them"
-    return step
+        yield f"{len(tree.unread)} files could not be read, 'unread' lists them"
 
 
 def _redacted(value: object) -> object:
@@ -273,13 +285,14 @@ def scan(root: Path, probe_seconds: float = scan_probe.TIMEOUT) -> Scan:
     tree = scan_files.checkout(root)
     found = _manifests(tree)
     probes = scan_probe.probe(tree, probe_seconds)
+    scripts = scan_scripts.candidates(tree)
     facts: dict[str, object] = {
         "head": _head(root),
         "languages": _languages(tree),
         "packageManagers": _package_managers(tree),
         "manifests": found,
         "workspaces": _workspaces(tree),
-        "scripts": scan_scripts.candidates(tree),
+        "scripts": scripts,
         "promptFiles": _prompt_files(tree),
         "git": {**scan_git.facts(tree), "hooksPath": scan_hooks.hooks_path(tree)},
         "hooks": scan_hooks.hooks(tree),
@@ -289,7 +302,8 @@ def scan(root: Path, probe_seconds: float = scan_probe.TIMEOUT) -> Scan:
     facts["unread"] = [
         {"path": path, "reason": reason} for path, reason in sorted(tree.unread.items())
     ]
-    return Scan(cast(dict[str, object], _redacted(facts)), _next_step(tree, probes))
+    next_step = "; ".join([USE, *_notices(tree, probes, scripts)])
+    return Scan(cast(dict[str, object], _redacted(facts)), next_step)
 
 
 def _shown(value: object) -> str:

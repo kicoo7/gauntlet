@@ -1,6 +1,7 @@
 """Whether the repository's own pre-commit hook runs tests or type checks: the hook of husky,
-of the pre-commit framework, of lefthook, and the one in the folder `core.hooksPath` names. A
-hook line that starts a `package.json` script or lint-staged is judged by what that runs."""
+in `.husky/` or in the `husky` key of `package.json`, of the pre-commit framework, of lefthook,
+and the one in the folder `core.hooksPath` names. A hook line that starts a `package.json`
+script or lint-staged is judged by what that runs."""
 
 import re
 from collections.abc import Callable, Iterator, Mapping
@@ -8,7 +9,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from gauntlet import git_ops
-from gauntlet.scan_files import Checkout, Table, command_lines, items, strings, table
+from gauntlet.scan_files import Checkout, Table, command_lines, items, strings, table, tables
 from gauntlet.scan_scripts import kinds_of
 
 HUSKY = ".husky/pre-commit"
@@ -51,6 +52,10 @@ def _husky(tree: Checkout) -> Iterator[_Hook]:
     if HUSKY in tree.tracked:
         lines = _script_lines(tree.text(HUSKY))
         yield _Hook("husky", HUSKY, lines, _unread(tree, HUSKY))
+    command = table(table(_root_package(tree).get("husky")).get("hooks")).get("pre-commit")
+    if isinstance(command, str):
+        number, _ = _found(tree.text("package.json") or "", '"pre-commit"')
+        yield _Hook("husky", "package.json", (_Line(number, command, command),))
 
 
 def _found(text: str, needle: str) -> tuple[int, str]:
@@ -88,13 +93,9 @@ def _pre_commit(tree: Checkout) -> Iterator[_Hook]:
 
 def _runs(value: object) -> Iterator[str]:
     """Every `run` text below `value`, at any depth."""
-    for item in items(value):
-        yield from _runs(item)
-    for key, inner in table(value).items():
-        if key == "run" and isinstance(inner, str):
-            yield inner
-        else:
-            yield from _runs(inner)
+    for _, found in tables(value):
+        if isinstance(found.get("run"), str):
+            yield str(found["run"])
 
 
 def _lefthook_file(tree: Checkout, path: str) -> _Hook:

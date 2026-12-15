@@ -3,7 +3,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
+from gauntlet import scan_files
 from tests.conftest import Repo, RunCli, run_git
 
 USE = (
@@ -433,3 +435,41 @@ def test_without_json_the_scan_prints_one_line_for_each_fact(
     assert 'promptFiles: {"path": "CLAUDE.md", "lines": 1}' in lines
     assert "workspaces: none" in lines
     assert "unread: none" in lines
+
+
+def test_every_table_of_a_parsed_file_is_found_with_the_place_it_stands_in() -> None:
+    data: object = {
+        "jobs": {"test": {"steps": [{"run": "pytest"}, "lint", [{"run": "ruff"}]]}},
+        "on": [],
+    }
+
+    assert [trail for trail, _ in scan_files.tables(data)] == [
+        "",
+        "jobs",
+        "jobs.test",
+        "jobs.test.steps[0]",
+        "jobs.test.steps[2][0]",
+    ]
+    assert list(scan_files.tables("pytest")) == list(scan_files.tables([])) == []
+
+
+def test_a_table_that_yaml_aliases_repeat_is_read_once_where_it_stands_first() -> None:
+    text = "a0: &a0 [{run: pytest}]\n" + "".join(
+        f"a{level}: &a{level} [*a{level - 1}, *a{level - 1}]\n" for level in range(1, 17)
+    )
+
+    found = list(scan_files.tables(yaml.safe_load(text)))
+
+    assert [trail for trail, _ in found] == ["", "a0[0]"]
+
+
+def test_a_yaml_list_that_holds_itself_is_read_to_its_end() -> None:
+    data = yaml.safe_load("steps: &steps [{run: pytest}, *steps]\n")
+
+    assert [trail for trail, _ in scan_files.tables(data)] == ["", "steps[0]"]
+
+
+def test_equal_tables_that_are_not_the_same_one_are_each_read() -> None:
+    data = yaml.safe_load("unit: {run: pytest}\nnightly: {run: pytest}\n")
+
+    assert [trail for trail, _ in scan_files.tables(data)] == ["", "unit", "nightly"]

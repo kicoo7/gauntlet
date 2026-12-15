@@ -30,6 +30,26 @@ def strings(value: object) -> list[str]:
     return [item for item in items(value) if isinstance(item, str)]
 
 
+def tables(
+    value: object, trail: str = "", seen: set[int] | None = None
+) -> Iterator[tuple[str, Table]]:
+    """(where it is, the table) of every table a parsed file holds, at any depth. A list or a
+    table that the file holds more than once, as a YAML alias makes it, is read where it stands
+    first and not again: aliases of aliases would else multiply without end."""
+    seen = set() if seen is None else seen
+    if id(value) in seen:
+        return
+    found = table(value)
+    below = [(f"{trail}[{index}]", item) for index, item in enumerate(items(value))]
+    below += [(f"{trail}.{key}" if trail else str(key), inner) for key, inner in found.items()]
+    if below:
+        seen.add(id(value))
+    if found:
+        yield trail, found
+    for where, inner in below:
+        yield from tables(inner, where, seen)
+
+
 def folder_of(path: str) -> str:
     """The folder of a file as a path from the repository root, "" for the root itself."""
     parent = str(PurePosixPath(path).parent)
