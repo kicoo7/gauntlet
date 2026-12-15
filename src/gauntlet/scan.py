@@ -1,6 +1,6 @@
 """The facts of a repository the setup skill writes `.gauntlet/setup.md` from: the languages of
-the files git tracks, the manifests and the workspaces. Nothing here writes a file, the git
-index included."""
+the files git tracks, the manifests, the workspaces and the agent prompt files. Nothing here
+writes a file, the git index included."""
 
 import json
 import tomllib
@@ -42,6 +42,8 @@ LANGUAGES = {
     ".hpp": "C++",
 }
 
+AGENT_FILES = ("CLAUDE.md", "AGENTS.md", "GEMINI.md")
+
 type _Table = Mapping[str, object]
 
 
@@ -55,6 +57,11 @@ class Workspace(NamedTuple):
 
     pattern: str
     source: str
+
+
+class AgentFile(NamedTuple):
+    path: str
+    lines: int
 
 
 def tracked_paths(root: Path) -> list[str]:
@@ -124,3 +131,17 @@ def workspaces(root: Path, tracked: Collection[str]) -> tuple[Workspace, ...]:
         if name in tracked:
             found.extend(Workspace(pattern, source) for pattern in read(_loaded(root / name, load)))
     return tuple(found)
+
+
+def _line_count(path: Path) -> int | None:
+    try:
+        return len(path.read_text(encoding="utf-8", errors="replace").splitlines())
+    except OSError:
+        return None
+
+
+def agent_files(root: Path, tracked: Collection[str]) -> tuple[AgentFile, ...]:
+    """The agent prompt files at the root that git tracks and the checkout has, with their
+    line counts, in the order of `AGENT_FILES`."""
+    found = ((name, _line_count(root / name)) for name in AGENT_FILES if name in tracked)
+    return tuple(AgentFile(name, count) for name, count in found if count is not None)

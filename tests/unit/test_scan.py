@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from gauntlet import scan
-from gauntlet.scan import Language, Workspace
+from gauntlet.scan import AgentFile, Language, Workspace
 from tests.conftest import run_git
 
 
@@ -118,3 +118,23 @@ def test_workspaces_of_a_nested_file_do_not_count(tmp_path: Path) -> None:
     root = _checkout(tmp_path, {"apps/web/package.json": '{"workspaces": ["apps/*"]}'})
 
     assert scan.workspaces(root, {"apps/web/package.json"}) == ()
+
+
+def test_agent_files_are_the_tracked_ones_in_their_order_with_line_counts(tmp_path: Path) -> None:
+    files = {"GEMINI.md": "one\ntwo", "AGENTS.md": "", "CLAUDE.md": "a\r\nb\nc\n"}
+    root = _checkout(tmp_path, files)
+
+    assert scan.agent_files(root, set(files)) == (
+        AgentFile("CLAUDE.md", 3),
+        AgentFile("AGENTS.md", 0),
+        AgentFile("GEMINI.md", 2),
+    )
+
+
+def test_agent_files_leave_out_untracked_and_missing_files(tmp_path: Path) -> None:
+    root = _checkout(tmp_path, {"AGENTS.md": "one\n", "docs/CLAUDE.md": "one\n"})
+    (root / "GEMINI.md").write_text("one\n", encoding="utf-8")
+
+    found = scan.agent_files(root, {"AGENTS.md", "CLAUDE.md", "docs/CLAUDE.md"})
+
+    assert found == (AgentFile("AGENTS.md", 1),)
