@@ -57,6 +57,12 @@ def _tree_create(args: argparse.Namespace) -> Outcome:
         commit = git_ops.resolve_commit(root, args.ref)
     else:
         commit = git_ops.base_commit(root, settings.default_branch)
+    if args.name and args.name.startswith(git_ops.MANAGED_TREE_PREFIXES):
+        prefixes = ", ".join(f"'{p}'" for p in git_ops.MANAGED_TREE_PREFIXES)
+        raise UsageError(
+            f"tree name '{args.name}' uses a reserved prefix ({prefixes})",
+            "pick a --name that does not start with 'gate-' or 'baseline-'",
+        )
     name = args.name or f"{commit[:12]}-{secrets.token_hex(3)}"
     print(git_ops.create_tree(root, commit, name, settings.dep_dirs, settings.link_paths))
     return Outcome(
@@ -225,35 +231,57 @@ def _run(parser: argparse.ArgumentParser, argv: Sequence[str] | None) -> Outcome
 
 
 class _Terminated(BaseException):
-    pass
+    def __init__(self, sig: int) -> None:
+        super().__init__(sig)
+        self.sig = sig
+
+
+def _handled_signals() -> list[signal.Signals]:
+    found: list[signal.Signals] = []
+    for name in ("SIGTERM", "SIGINT", "SIGHUP"):
+        sig = getattr(signal, name, None)
+        if sig is not None:
+            found.append(sig)
+    return found
+
+
+def _restore_signals(previous: Sequence[tuple[signal.Signals, object]]) -> None:
+    for sig, prev in previous:
+        signal.signal(sig, prev)  # type: ignore[arg-type]
 
 
 @contextmanager
-def _handle_sigterm() -> Generator[None]:
-    sigterm = getattr(signal, "SIGTERM", None)
-    if sigterm is None:
-        yield
-        return
+def _handle_signals() -> Generator[None]:
+    sigs = _handled_signals()
 
-    def _stop(_sig: int, _frame: object) -> None:
-        raise _Terminated
+    def _stop(sig: int, _frame: object) -> None:
+        for handled in sigs:
+            signal.signal(handled, signal.SIG_IGN)
+        raise _Terminated(sig)
 
+    previous: list[tuple[signal.Signals, object]] = []
     try:
-        previous = signal.signal(sigterm, _stop)
+        for sig in sigs:
+            previous.append((sig, signal.signal(sig, _stop)))
     except ValueError:
+        _restore_signals(previous)
         yield
         return
     try:
         yield
     finally:
-        signal.signal(sigterm, previous)
+        _restore_signals(previous)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     try:
-        with _handle_sigterm():
+        with _handle_signals():
             outcome = _run(build_parser(), argv)
-    except _Terminated:
-        return 128 + int(signal.SIGTERM)
+    except _Terminated as stop:
+        print(
+            f"next: interrupted by signal {stop.sig}; run {PROG} again if needed",
+            file=sys.stderr,
+        )
+        return 128 + stop.sig
     print(f"next: {outcome.next_step}", file=sys.stderr)
     return outcome.code

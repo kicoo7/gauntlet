@@ -997,15 +997,16 @@ def test_sweep_stale_trees_removes_dead_gate_trees_and_keeps_manual_and_live_tre
 
     repo = python_repo
     base = repo.head()
-    git_ops.create_tree(repo.root, base, "gate-deadbeef1234-111111", DEP_DIRS, ())
+    stale1 = git_ops.create_tree(repo.root, base, "gate-deadbeef1234-111111", DEP_DIRS, ())
     dead = git_ops.create_tree(repo.root, base, "baseline-deadbeef1234-222222", DEP_DIRS, ())
-    (dead.parent / f".{dead.name}.pid").write_text("99999999", encoding="utf-8")
+    # Release the flock on stale1 and dead to simulate earlier processes that exited/crashed.
+    for path in (stale1, dead):
+        fd = git_ops._HELD_LOCKS.pop(path.parent / f".{path.name}.lock", None)  # pyright: ignore[reportPrivateUsage]
+        if fd is not None:
+            os.close(fd)
     live = git_ops.create_tree(repo.root, base, "gate-deadbeef1234-333333", DEP_DIRS, ())
     manual = git_ops.create_tree(repo.root, base, "manual-tree", DEP_DIRS, ())
-    holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
-        (live.parent / f".{live.name}.pid").write_text(str(holder.pid), encoding="utf-8")
-
         removed = git_ops.sweep_stale_trees(repo.root, DEP_DIRS)
 
         assert removed == ["baseline-deadbeef1234-222222", "gate-deadbeef1234-111111"]
@@ -1015,7 +1016,56 @@ def test_sweep_stale_trees_removes_dead_gate_trees_and_keeps_manual_and_live_tre
         assert "gate-deadbeef1234-111111" not in listed
         assert "baseline-deadbeef1234-222222" not in listed
     finally:
-        holder.terminate()
-        holder.wait(timeout=5)
         git_ops.remove_tree(repo.root, "gate-deadbeef1234-333333", DEP_DIRS)
         git_ops.remove_tree(repo.root, "manual-tree", DEP_DIRS)
+    assert subprocess is not None and sys is not None
+
+
+def test_ab1_concurrent_create_and_sweep_never_guts_live_tree(
+    python_repo: Repo, tmp_path: Path
+) -> None:
+    import subprocess
+    import sys
+    import time
+
+    repo = python_repo
+    base = repo.head()
+    ready = tmp_path / "ready"
+    release = tmp_path / "release"
+    helper = (
+        "import pathlib, time\n"
+        "from gauntlet import git_ops\n"
+        f"root = pathlib.Path({str(repo.root)!r})\n"
+        f"path = git_ops.create_tree(root, {base!r}, 'gate-concurrent-000001', ('.venv',), ())\n"
+        f"pathlib.Path({str(ready)!r}).write_text(str(path), encoding='utf-8')\n"
+        f"while not pathlib.Path({str(release)!r}).exists():\n"
+        "    time.sleep(0.05)\n"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", helper], env=os.environ.copy())
+    try:
+        deadline = time.monotonic() + 10
+        while not ready.is_file() and time.monotonic() < deadline:
+            assert proc.poll() is None
+            time.sleep(0.05)
+        assert ready.is_file()
+        tree = Path(ready.read_text(encoding="utf-8"))
+
+        # Sweep while the child process still holds the flock -> must NOT touch the live tree.
+        assert git_ops.sweep_stale_trees(repo.root, DEP_DIRS) == []
+        assert tree.is_dir()
+    finally:
+        release.write_text("go", encoding="utf-8")
+        proc.wait(timeout=10)
+
+    # Once the child exits without remove_tree (simulating SIGKILL), sweep removes it cleanly.
+    assert git_ops.sweep_stale_trees(repo.root, DEP_DIRS) == ["gate-concurrent-000001"]
+    assert not tree.exists()
+
+
+def test_ab5_tree_create_rejects_reserved_gate_and_baseline_prefixes(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    for bad in ("gate-mine", "baseline-notes"):
+        res = run_cli("tree", "create", "--ref", "HEAD", "--name", bad, cwd=js_repo.root)
+        assert res.code == 2
+        assert "reserved prefix" in res.err

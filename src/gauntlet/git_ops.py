@@ -2,12 +2,19 @@ import hashlib
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX
+    fcntl = None  # type: ignore[assignment]
 
 from gauntlet.errors import UsageError
 
@@ -532,8 +539,95 @@ def _has_record(root: Path, tree: Path) -> bool:
     return os.path.realpath(tree) in {os.path.realpath(path) for path in _recorded_paths(root)}
 
 
+MANAGED_TREE_PREFIXES = ("gate-", "baseline-")
+_UNLOCKED_STALE_SECONDS = 60.0
+_HELD_LOCKS: dict[Path, int] = {}
+
+
 def _pid_file(tree: Path) -> Path:
     return tree.parent / f".{tree.name}.pid"
+
+
+def _lock_file(tree: Path) -> Path:
+    return tree.parent / f".{tree.name}.lock"
+
+
+def pgid_file(tree: Path) -> Path:
+    """Marker holding the active child process-group id running inside `tree`."""
+    return tree.parent / f".{tree.name}.pgid"
+
+
+def _acquire_lock(tree: Path) -> None:
+    lock = _lock_file(tree)
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.ftruncate(fd, 0)
+        os.write(fd, str(os.getpid()).encode("ascii"))
+    except BaseException:
+        os.close(fd)
+        raise
+    _HELD_LOCKS[lock] = fd
+
+
+def _release_lock(tree: Path) -> None:
+    lock = _lock_file(tree)
+    fd = _HELD_LOCKS.pop(lock, None)
+    with suppress(OSError):
+        lock.unlink(missing_ok=True)
+    if fd is not None:
+        if fcntl is not None:
+            with suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        with suppress(OSError):
+            os.close(fd)
+
+
+def _kill_recorded_pgid(tree: Path) -> None:
+    marker = pgid_file(tree)
+    if not marker.is_file():
+        return
+    with suppress(OSError, ValueError):
+        pgid = int(marker.read_text(encoding="utf-8").strip())
+        if pgid > 0 and os.name == "posix":
+            os.killpg(pgid, signal.SIGTERM)
+            time.sleep(0.05)
+            os.killpg(pgid, getattr(signal, "SIGKILL", signal.SIGTERM))
+    with suppress(OSError):
+        marker.unlink(missing_ok=True)
+
+
+def _lock_is_held(lock: Path) -> bool:
+    if lock in _HELD_LOCKS:
+        return True
+    try:
+        fd = os.open(lock, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def _tree_is_active(tree: Path, min_age: float = _UNLOCKED_STALE_SECONDS) -> bool:
+    """Whether `tree` is owned by a live process or was just created without a lock file."""
+    lock = _lock_file(tree)
+    if lock.is_file() and fcntl is not None:
+        return _lock_is_held(lock)
+    if _pid_file(tree).is_file():
+        return _owner_alive(tree)
+    with suppress(OSError):
+        return (time.time() - tree.stat().st_mtime) < min_age
+    return False
 
 
 def _pid_alive(pid: int) -> bool:
@@ -619,12 +713,23 @@ def create_tree(
             f"the folder for throwaway trees could not be created: {error}",
             "set XDG_CACHE_HOME to a folder you can write to, then run the same command again",
         ) from error
+    # Acquire the per-tree flock BEFORE `git worktree add` so a concurrent sweep never touches
+    # a tree that is still being created.
+    try:
+        _acquire_lock(path)
+    except BlockingIOError as error:
+        raise UsageError(
+            f"a tree named '{name}' is already being created",
+            f"pick another --name, or run gauntlet-next tree remove {name} first",
+        ) from error
     # No hooks: a post-checkout hook of the repository must not run for a throwaway tree.
     hooks_off = f"core.hooksPath={os.devnull}"
-    git("-c", hooks_off, "worktree", "add", "--detach", str(path), commit, cwd=root)
-    _populate_tree(root, path, name, dep_dirs, link_paths)
-    with suppress(OSError):
-        _pid_file(path).write_text(str(os.getpid()), encoding="utf-8")
+    try:
+        git("-c", hooks_off, "worktree", "add", "--detach", str(path), commit, cwd=root)
+        _populate_tree(root, path, name, dep_dirs, link_paths)
+    except BaseException:
+        _release_lock(path)
+        raise
     return path
 
 
@@ -703,8 +808,11 @@ def remove_tree(root: Path, name: str, dep_dirs: Sequence[str]) -> None:
     if left:
         raise UsageError(f"{left[0]} could not be removed, so the tree '{name}' is kept")
     _drop_worktree(root, path, recorded)
+    _release_lock(path)
     with suppress(OSError):
         _pid_file(path).unlink(missing_ok=True)
+    with suppress(OSError):
+        pgid_file(path).unlink(missing_ok=True)
     with suppress(OSError):
         path.parent.rmdir()
 
@@ -731,15 +839,16 @@ def _stale_names(root: Path, folder: Path, prefixes: Sequence[str]) -> list[str]
     return sorted(names)
 
 
-def _prune_orphan_pids(folder: Path) -> None:
+def _prune_orphan_markers(folder: Path) -> None:
     if not folder.is_dir():
         return
     for entry in folder.iterdir():
-        if entry.name.startswith(".") and entry.name.endswith(".pid"):
-            tree_name = entry.name[1:-4]
-            if not os.path.lexists(folder / tree_name):
-                with suppress(OSError):
-                    entry.unlink()
+        for suffix in (".pid", ".lock", ".pgid"):
+            if entry.name.startswith(".") and entry.name.endswith(suffix):
+                tree_name = entry.name[1 : -len(suffix)]
+                if not os.path.lexists(folder / tree_name) and entry not in _HELD_LOCKS:
+                    with suppress(OSError):
+                        entry.unlink()
     with suppress(OSError):
         folder.rmdir()
 
@@ -747,17 +856,21 @@ def _prune_orphan_pids(folder: Path) -> None:
 def sweep_stale_trees(
     root: Path,
     dep_dirs: Sequence[str],
-    prefixes: Sequence[str] = ("gate-", "baseline-"),
+    prefixes: Sequence[str] = MANAGED_TREE_PREFIXES,
+    *,
+    min_age: float = _UNLOCKED_STALE_SECONDS,
 ) -> list[str]:
     """Remove leftover throwaway trees from earlier crashed gate runs whose owning process is no
     longer running, and return the names removed."""
     folder = trees_dir(root)
     removed: list[str] = []
     for name in _stale_names(root, folder, prefixes):
-        if _owner_alive(folder / name):
+        tree = folder / name
+        if _tree_is_active(tree, min_age):
             continue
+        _kill_recorded_pgid(tree)
         with suppress(UsageError, OSError):
             remove_tree(root, name, dep_dirs)
             removed.append(name)
-    _prune_orphan_pids(folder)
+    _prune_orphan_markers(folder)
     return removed

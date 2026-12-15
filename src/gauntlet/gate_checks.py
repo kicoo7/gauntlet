@@ -256,13 +256,14 @@ def _signal_group(proc: subprocess.Popen[bytes], sig: int) -> None:
 
 
 def _stop_group(proc: subprocess.Popen[bytes]) -> None:
-    if proc.poll() is not None:
-        return
+    """Terminate the entire process group of `proc`, even when `proc` itself has already exited
+    (so background descendants holding stdout/stderr cannot survive)."""
     _signal_group(proc, signal.SIGTERM)
-    try:
-        proc.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        _signal_group(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
+    if proc.poll() is None:
+        with suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=2)
+    _signal_group(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
+    if proc.poll() is None:
         with suppress(OSError, subprocess.TimeoutExpired):
             proc.wait(timeout=2)
 
@@ -270,6 +271,7 @@ def _stop_group(proc: subprocess.Popen[bytes]) -> None:
 def _shell(
     line: str, cwd: Path, keep: Sequence[str], stderr: int
 ) -> subprocess.CompletedProcess[bytes]:
+    kwargs: dict[str, object] = {"process_group": 0} if os.name == "posix" else {}
     try:
         proc = subprocess.Popen(
             line,
@@ -279,16 +281,24 @@ def _shell(
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=stderr,
-            start_new_session=os.name == "posix",
+            **kwargs,  # type: ignore[arg-type]
         )
     except OSError as error:
         raise UsageError(f"the shell could not start in {cwd}: {error}") from error
+    pgid_marker = git_ops.pgid_file(cwd) if cwd.parent.parent.name == "trees" else None
+    if pgid_marker is not None:
+        with suppress(OSError):
+            pgid_marker.write_text(str(proc.pid), encoding="utf-8")
     with proc:
         try:
             stdout, err = proc.communicate()
         except BaseException:
             _stop_group(proc)
             raise
+        finally:
+            if pgid_marker is not None:
+                with suppress(OSError):
+                    pgid_marker.unlink(missing_ok=True)
     return subprocess.CompletedProcess(line, proc.returncode, stdout, err)
 
 

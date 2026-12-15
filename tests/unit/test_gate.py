@@ -1,5 +1,6 @@
 import json
 import re
+import signal
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -565,6 +566,8 @@ def test_clean_tree_allows_committed_setup_and_rules_under_gauntlet(
 
 
 def test_gate_sweeps_stale_gate_trees_at_start(js_repo: Repo, run_cli: RunCli) -> None:
+    import os
+
     from gauntlet import git_ops
 
     base = js_repo.head()
@@ -572,6 +575,10 @@ def test_gate_sweeps_stale_gate_trees_at_start(js_repo: Repo, run_cli: RunCli) -
     stale = git_ops.create_tree(
         js_repo.root, base, "gate-abcdef123456-000001", ("node_modules",), ()
     )
+    # Simulate an earlier process that died without removing its tree (releasing the flock).
+    fd = git_ops._HELD_LOCKS.pop(stale.parent / f".{stale.name}.lock", None)  # pyright: ignore[reportPrivateUsage]
+    if fd is not None:
+        os.close(fd)
     assert stale.is_dir()
 
     result = run_cli("gate", "--only", "clean-tree", cwd=js_repo.root)
@@ -662,3 +669,91 @@ def test_sigterm_during_base_run_cleans_up_tree_worktree_and_child_processes(
         with pytest.raises(ProcessLookupError):
             os.kill(grandchild_pid, 0)
     assert not git_ops.trees_dir(repo.root).exists()
+
+
+@pytest.mark.parametrize(
+    "sig", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP], ids=["SIGTERM", "SIGINT", "SIGHUP"]
+)
+def test_ab3_ab4_double_signal_sighup_and_sigint_clean_up_and_print_next(
+    python_repo: Repo, tmp_path: Path, sig: signal.Signals
+) -> None:
+    import os
+    import subprocess
+    import sys
+    import time
+
+    repo = python_repo
+    repo.story_branch()
+    repo.write(
+        ".gauntlet/plan.md",
+        "```gherkin\nScenario: S1 computes total\n  Given items\n  Then total is 1\n```\n",
+    )
+    ready = tmp_path / "child.pid"
+    runner = tmp_path / "runner.py"
+    xml = '<testsuite><testcase classname="tests.test_cart" name="test_s1"/></testsuite>'
+    # Parent spawns a grandchild that holds stdout open, then parent exits (AB2) or sleeps.
+    runner.write_text(
+        "import pathlib, subprocess, sys, time\n"
+        f"root = pathlib.Path({str(repo.root)!r}).resolve()\n"
+        f"ready = pathlib.Path({str(ready)!r})\n"
+        "out = pathlib.Path(sys.argv[1])\n"
+        "if pathlib.Path.cwd().resolve() == root:\n"
+        f"    out.write_text({xml!r}, encoding='utf-8')\n"
+        "    sys.exit(0)\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        "ready.write_text(str(child.pid), encoding='utf-8')\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    repo.write(
+        ".gauntlet.json",
+        json.dumps({"commands": {"scenarioTest": f"{sys.executable} {runner} {{out}}"}}),
+    )
+    repo.write("tests/test_cart.py", "def test_s1():\n    assert True\n")
+    repo.commit("Add scenario test")
+
+    cache = tmp_path / f"xdg-cache-{sig.name}"
+    env = {**os.environ, "XDG_CACHE_HOME": str(cache)}
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from gauntlet.cli import main; sys.exit(main(sys.argv[1:]))",
+            "gate",
+            "--only",
+            "scenarios",
+        ],
+        cwd=repo.root,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.monotonic() + 10
+    while not ready.is_file() and time.monotonic() < deadline:
+        assert proc.poll() is None, f"gate exited early: {proc.communicate()}"
+        time.sleep(0.05)
+    assert ready.is_file()
+    grandchild_pid = int(ready.read_text(encoding="utf-8").strip())
+
+    # Send two signals in quick succession (AB3): cleanup must not be interrupted.
+    proc.send_signal(sig)
+    time.sleep(0.05)
+    proc.send_signal(sig)
+    _, stderr = proc.communicate(timeout=10)
+
+    assert proc.returncode == 128 + int(sig)
+    assert "next: " in stderr
+    assert "Traceback" not in stderr
+    trees_root = cache / "gauntlet" / "trees"
+    assert not trees_root.exists() or list(trees_root.iterdir()) == []
+    reap_by = time.monotonic() + 3
+    while time.monotonic() < reap_by:
+        try:
+            os.kill(grandchild_pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        with pytest.raises(ProcessLookupError):
+            os.kill(grandchild_pid, 0)
