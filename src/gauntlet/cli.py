@@ -22,6 +22,7 @@ from gauntlet import (
     plan_checks,
     rules,
     sabotage,
+    scan,
     state,
 )
 from gauntlet import plan as plan_file
@@ -33,7 +34,6 @@ from gauntlet.plan import Absent
 PROG = "gauntlet-next"
 HOOK_API = 2
 NOT_BUILT = (
-    "init-scan",
     "checks",
     "guard",
     "stats",
@@ -265,6 +265,15 @@ def _check_freshness(args: argparse.Namespace) -> Outcome:
     return Outcome(EXIT_OK, freshness.next_step(found))
 
 
+def _init_scan(args: argparse.Namespace) -> Outcome:
+    found = scan.scan(config.repo_root())
+    if args.json:
+        print(json.dumps(scan.as_json(found)))
+    else:
+        print("\n".join(scan.lines(found)))
+    return Outcome(EXIT_OK, scan.next_step())
+
+
 def _hook_api(args: argparse.Namespace) -> Outcome:
     print(HOOK_API)
     return Outcome(EXIT_OK, f"install only hooks written for hook API {HOOK_API}")
@@ -286,6 +295,7 @@ _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "sabotage": _sabotage,
     "exclude-local": _exclude_local,
     "check-freshness": _check_freshness,
+    "init-scan": _init_scan,
     "hook-api": _hook_api,
     "version": _version,
 }
@@ -434,6 +444,10 @@ def build_parser() -> argparse.ArgumentParser:
         "check-freshness", help="say whether .gauntlet/setup.md still describes the code"
     )
     fresh.add_argument("--json", action="store_true", help="print one JSON object")
+    init_scan = commands.add_parser(
+        "init-scan", help="list the repository facts the setup skill writes setup.md from"
+    )
+    init_scan.add_argument("--json", action="store_true", help="print one JSON object")
     commands.add_parser("hook-api", help="print the hook API version")
     commands.add_parser("version", help="print the version")
     for name in NOT_BUILT:

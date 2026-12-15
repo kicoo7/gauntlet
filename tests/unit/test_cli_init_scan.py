@@ -1,0 +1,30 @@
+import json
+from pathlib import Path
+
+from tests.conftest import Repo, RunCli
+
+
+def test_init_scan_does_not_read_the_config_file(python_repo: Repo, run_cli: RunCli) -> None:
+    python_repo.write(".gauntlet.json", '{"crapMax": "six"}')
+
+    text = run_cli("init-scan", cwd=python_repo.root)
+    as_json = run_cli("init-scan", "--json", cwd=python_repo.root)
+
+    assert (text.code, as_json.code) == (0, 0)
+    assert "manifests: pyproject.toml" in text.out.splitlines()
+    assert json.loads(as_json.out)["manifests"] == ["pyproject.toml"]
+    assert ".gauntlet/setup.md" in text.next_lines[0]
+
+
+def test_init_scan_outside_a_git_checkout_exits_2(tmp_path: Path, run_cli: RunCli) -> None:
+    result = run_cli("init-scan", cwd=tmp_path)
+
+    assert result.code == 2
+    assert "is not inside a git checkout" in result.err
+
+
+def test_init_scan_takes_no_other_argument(python_repo: Repo, run_cli: RunCli) -> None:
+    result = run_cli("init-scan", "--loud", cwd=python_repo.root)
+
+    assert result.code == 2
+    assert result.out == ""
