@@ -100,27 +100,45 @@ def state_dir(root: Path) -> Path:
     return path
 
 
+def is_local_path(path: str) -> bool:
+    """Whether `path` is one of Gauntlet's local `.gauntlet/` files or lies inside one of its
+    local folders (matched case-insensitively)."""
+    low = path.lstrip("/").lower()
+    for local in LOCAL_PATHS:
+        clean = local.lstrip("/").lower()
+        if clean.endswith("/"):
+            if low.startswith(clean) or low == clean.rstrip("/"):
+                return True
+        elif low == clean:
+            return True
+    return False
+
+
 def exclude_local_paths(root: Path) -> None:
     """List the checkout's local `.gauntlet/` paths in the clone's `info/exclude`, once. Call it
     before the first write to any of them."""
     exclude = common_dir(root) / "info" / "exclude"
-    text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
-    listed = {line.strip() for line in text.splitlines()}
-    missing = [path for path in LOCAL_PATHS if path not in listed]
-    if not missing:
-        return
-    exclude.parent.mkdir(parents=True, exist_ok=True)
-    lead = "" if not text or text.endswith("\n") else "\n"
-    with exclude.open("a", encoding="utf-8") as handle:
-        handle.write(lead + "\n".join(missing) + "\n")
+    try:
+        text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+        listed = {line.strip() for line in text.splitlines()}
+        missing = [path for path in LOCAL_PATHS if path not in listed]
+        if not missing:
+            return
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        lead = "" if not text or text.endswith("\n") else "\n"
+        with exclude.open("a", encoding="utf-8") as handle:
+            handle.write(lead + "\n".join(missing) + "\n")
+    except OSError as error:
+        raise UsageError(
+            f"{exclude} could not be updated: {error}",
+            f"make {exclude} writable, then run the same command again",
+        ) from error
 
 
 def tracked_local_paths(root: Path) -> list[str]:
-    """Any of Gauntlet's local `.gauntlet/` paths that git currently tracks in the index or
-    committed history."""
-    specs = [path.lstrip("/").rstrip("/") for path in LOCAL_PATHS]
-    out = git("--literal-pathspecs", "ls-files", "-z", "--", *specs, cwd=root)
-    return sorted(name for name in out.split("\0") if name)
+    """Any of Gauntlet's local `.gauntlet/` paths that git currently tracks in the index."""
+    out = git("--literal-pathspecs", "ls-files", "-z", cwd=root)
+    return sorted(name for name in out.split("\0") if name and is_local_path(name))
 
 
 def current_branch(root: Path) -> str | None:

@@ -17,6 +17,7 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next tree remove <name>` | Deletes that tree and its git worktree record. Dependency links are unlinked first, so the folders they lead to are never touched. |
 | `gauntlet-next gate [--base <ref>] [--only <check>] [--part <n>] [--json] [--no-baseline-cache]` | Runs the checks described under [The gate](#the-gate) on a story branch and prints one line per check. |
 | `gauntlet-next lock tests [--base <ref>]` | Records the scenario tests as they are now, before any product code is written. See [Locked scenario tests](#locked-scenario-tests). |
+| `gauntlet-next exclude-local` | Adds Gauntlet's local `.gauntlet/` paths to the clone's `.git/info/exclude` so git keeps them untracked. |
 | `gauntlet-next rule verify <id>` | Checks a custom lint rule: its reason, its replacement and its test cases. See [Custom rules](#custom-rules). |
 | `gauntlet-next rule retire <id>` | Deletes a custom lint rule and its test file. |
 | `gauntlet-next hook-api` | Prints the hook API version. |
@@ -63,7 +64,7 @@ A tree holds the files of its commit, so a file that git ignores is missing ther
 
 | Check | Passes when |
 |---|---|
-| `clean-tree` | No tracked file has uncommitted changes and no untracked file exists that git does not ignore |
+| `clean-tree` | No tracked file has uncommitted changes, no untracked file exists that git does not ignore, and none of Gauntlet's local `.gauntlet/` paths are tracked by git |
 | `secrets` | No added line holds a credential |
 | `no-skip-only` | No changed test file has a newly focused or skipped test |
 | `no-suppressions` | No changed source file has more of a suppression marker than on the base commit |

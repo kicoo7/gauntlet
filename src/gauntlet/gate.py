@@ -162,9 +162,15 @@ def _again(only: str | None) -> str:
 
 
 def _verdict(done: Sequence[Result], only: str | None) -> Verdict:
-    failed = [result.name for result in done if result.status == "fail"]
+    failed = [result for result in done if result.status == "fail"]
     if failed:
-        fix = _FIXES.get(failed[0], _PRODUCT).format(name=failed[0])
+        first = failed[0]
+        if first.name == "clean-tree" and first.detail.startswith(
+            "local Gauntlet path is tracked by git:"
+        ):
+            fix = "remove the tracked local Gauntlet paths with git rm --cached and commit that"
+        else:
+            fix = _FIXES.get(first.name, _PRODUCT).format(name=first.name)
         return Verdict(False, f"{fix}, then run {_again(only)} again")
     if only == review_quotes.NAME:
         return Verdict(True, "work on the bugs of the review, each one quotes a changed line")

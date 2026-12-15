@@ -87,7 +87,9 @@ def _lock(args: argparse.Namespace) -> Outcome:
 
 def _exclude_local(_args: argparse.Namespace) -> Outcome:
     git_ops.exclude_local_paths(config.repo_root())
-    return Outcome(EXIT_OK, "write .gauntlet/plan.md; git will keep it local and untracked")
+    return Outcome(
+        EXIT_OK, "continue; git now keeps Gauntlet's local .gauntlet/ files out of commits"
+    )
 
 
 def _hook_api(args: argparse.Namespace) -> Outcome:

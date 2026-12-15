@@ -293,10 +293,12 @@ def clean_tree(context: Context) -> Result:
     if tracked:
         more = f", and {len(tracked) - NAMED_FILES} more" if len(tracked) > NAMED_FILES else ""
         shown = ", ".join(tracked[:NAMED_FILES])
+        cmd_paths = " ".join(shlex.quote(p) for p in tracked[:NAMED_FILES])
         return Result(
             "clean-tree",
             "fail",
-            f"local Gauntlet path is tracked by git: {shown}{more} (remove with git rm --cached)",
+            f"local Gauntlet path is tracked by git: {shown}{more}: "
+            f"run git rm --cached {cmd_paths} and commit that",
         )
     return Result("clean-tree", "pass", "nothing uncommitted or untracked")
 
