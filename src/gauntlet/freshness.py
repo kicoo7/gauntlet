@@ -101,8 +101,8 @@ class Report:
         about = f"setup scanned {self.commit}"
         if self.changed is not None:
             about += (
-                f" from {self.commit_date}, {self.age_days:g} days ago, and "
-                f"{len(self.changed)} files changed since"
+                f" from {self.commit_date}, {_count(self.age_days or 0, 'day')} ago, and "
+                f"{_count(len(self.changed), 'file')} changed since"
             )
         reasons = [f"stale by {rule}: {detail}" for rule, detail, _ in self.stale]
         files = [change.line() for change in self.changed or ()]
@@ -113,7 +113,8 @@ class Report:
             return "the files changed since setup are not known"
         if not self.changed:
             return "no file changed since setup"
-        return f"pass the {len(self.changed)} changed files to the Planner"
+        files = "file" if len(self.changed) == 1 else "files"
+        return f"pass the {len(self.changed)} changed {files} to the Planner"
 
     @property
     def next_step(self) -> str:
@@ -226,6 +227,10 @@ def changes(root: Path, settings: Config, commit: str, head: str) -> list[Change
     return sorted(found)
 
 
+def _count(count: float, noun: str) -> str:
+    return f"{count:g} {noun}" if count == 1 else f"{count:g} {noun}s"
+
+
 def _paths(found: Sequence[Change], kind: str) -> tuple[str, ...]:
     return tuple(change.path for change in found if change.kind == kind)
 
@@ -233,12 +238,15 @@ def _paths(found: Sequence[Change], kind: str) -> tuple[str, ...]:
 def _stale(found: Sequence[Change], age: float, max_days: int) -> Iterator[Stale]:
     configs, sources = _paths(found, "config"), _paths(found, "source")
     if configs:
-        detail = f"{len(configs)} manifests or tool configurations changed since setup"
+        detail = (
+            "a manifest or a tool configuration changed since setup, in "
+            f"{_count(len(configs), 'file')}"
+        )
         yield Stale(CONFIG_CHANGED, detail, configs)
     if sources and age > max_days * DAY:
         detail = (
-            f"{len(sources)} source files changed and the setup commit is {age / DAY:.1f} days "
-            f"old, more than setupMaxAgeDays ({max_days})"
+            f"{_count(len(sources), 'source file')} changed and the setup commit is "
+            f"{age / DAY:.1f} days old, more than setupMaxAgeDays ({max_days})"
         )
         yield Stale(SOURCES_OLD, detail, sources)
 

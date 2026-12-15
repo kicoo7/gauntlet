@@ -1298,6 +1298,7 @@ With `--json` the command prints one object:
 | `setupCommit`, `setupSource` | The commit the comparison starts from, and where it was read: `.gauntlet/setup.md` or `last_scan` |
 | `setupCommitDate` | The day that commit was made, in UTC |
 | `ageDays` | Days since that commit was made, to one decimal |
+| `setupMaxAgeDays` | The age limit in use, from `.gauntlet.json` or the default |
 | `stale` | One entry for each rule that makes setup stale, with the files behind it. Empty when setup is fresh |
 | `changed` | The changed files, sorted by path. `status` is `added`, `modified`, `deleted` or `renamed` (then `from` holds the old path), and `kind` is `config`, `source` or `other`. `null` when the setup commit could not be compared with `HEAD` |
 | `lastScan` | `null` without a `last_scan` file, else its `sha`, whether it was `used`, and the `reason` when it was not |

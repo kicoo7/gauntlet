@@ -18,7 +18,11 @@ SOURCES = [f"src/feature{number}.ts" for number in range(1, 9)]
 
 def commit_days_ago(repo: Repo, message: str, days: float) -> str:
     """Commit everything with a commit date that lies `days` days back."""
-    when = f"{int(time.time() - days * DAY)} +0000"
+    return commit_at(repo, message, f"{int(time.time() - days * DAY)} +0000")
+
+
+def commit_at(repo: Repo, message: str, when: str) -> str:
+    """Commit everything with `when` as the commit date."""
     dated = {**os.environ, "GIT_COMMITTER_DATE": when, "GIT_AUTHOR_DATE": when}
     repo.git("add", "--all")
     subprocess.run(
@@ -92,7 +96,7 @@ def test_setup_from_5_days_ago_with_8_changed_source_files_is_stale_and_git_stat
     assert found["setupMaxAgeDays"] == 3
     assert [entry["rule"] for entry in found["stale"]] == ["sources-changed-past-max-age"]
     assert found["stale"][0]["files"] == SOURCES
-    assert "8 source files changed" in found["stale"][0]["detail"]
+    assert found["stale"][0]["detail"].startswith("8 source files changed and ")
     assert "5.0 days old, more than setupMaxAgeDays (3)" in found["stale"][0]["detail"]
     assert found["changed"] == [
         {"path": name, "status": "added", "kind": "source"} for name in SOURCES
@@ -123,7 +127,7 @@ def test_source_files_changed_within_the_limit_leave_setup_fresh(
     assert found["setupMaxAgeDays"] == 3
     assert found["changed"] == [{"path": repo.source, "status": "modified", "kind": "source"}]
     assert result.next_lines == [
-        "next: continue with the story, setup is fresh; pass the 1 changed files to the Planner"
+        "next: continue with the story, setup is fresh; pass the 1 changed file to the Planner"
     ]
 
 
@@ -196,7 +200,7 @@ def test_a_changed_manifest_or_tool_configuration_makes_setup_stale_at_once(
     assert found["stale"] == [
         {
             "rule": "config-changed",
-            "detail": "1 manifests or tool configurations changed since setup",
+            "detail": "a manifest or a tool configuration changed since setup, in 1 file",
             "files": [name],
         }
     ]
@@ -256,6 +260,30 @@ def test_setup_is_stale_only_once_the_commit_is_older_than_the_limit(js_repo: Re
     assert (at_the_limit.state, at_the_limit.age_days) == ("fresh", 7.0)
     assert (past_it.state, past_it.max_age_days) == ("stale", 7)
     assert (before_the_commit.state, before_the_commit.age_days) == ("fresh", -1.0)
+
+
+def test_the_day_of_the_setup_commit_is_the_day_in_utc_not_in_the_zone_of_the_commit(
+    js_repo: Repo,
+) -> None:
+    commit_at(js_repo, "Tidy up", "2026-03-01T00:30:00 +0200")
+    record_setup(js_repo)
+    first_of_march_utc = 1772323200
+
+    found = freshness.check(js_repo.root, config.load(js_repo.root), first_of_march_utc + 2 * DAY)
+
+    assert (found.commit_date, found.age_days) == ("2026-02-28", 2.1)
+
+
+def test_one_day_and_one_file_are_counted_in_the_singular(js_repo: Repo) -> None:
+    scanned = commit_days_ago(js_repo, "Tidy up", days=1)
+    record_setup(js_repo)
+    change(js_repo, "src/orders.ts")
+    committed = int(js_repo.git("show", "--no-patch", "--format=%ct", scanned))
+
+    found = freshness.check(js_repo.root, config.load(js_repo.root), committed + DAY)
+
+    assert found.lines()[0].endswith(", 1 day ago, and 1 file changed since")
+    assert found.next_step.endswith("pass the 1 changed file to the Planner")
 
 
 def test_run_reads_the_time_from_the_clock_it_is_given(
@@ -762,7 +790,7 @@ def test_without_json_the_check_prints_the_state_the_reasons_and_one_line_per_fi
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     scanned = commit_days_ago(js_repo, "Tidy up", days=5)
-    day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 5 * DAY))
+    day = js_repo.git("show", "--no-patch", "--format=%cs", scanned)
     record_setup(js_repo)
     js_repo.git("mv", "src/cart.ts", "src/basket.ts")
     js_repo.write("package.json", '{"name": "shop", "version": "2.0.0"}\n')
@@ -772,8 +800,9 @@ def test_without_json_the_check_prints_the_state_the_reasons_and_one_line_per_fi
 
     assert result.out.splitlines() == [
         f"stale: setup scanned {scanned} from {day}, 5 days ago, and 2 files changed since",
-        "stale by config-changed: 1 manifests or tool configurations changed since setup",
-        "stale by sources-changed-past-max-age: 1 source files changed and the setup commit is "
+        "stale by config-changed: a manifest or a tool configuration changed since setup, "
+        "in 1 file",
+        "stale by sources-changed-past-max-age: 1 source file changed and the setup commit is "
         "5.0 days old, more than setupMaxAgeDays (3)",
         "modified package.json (config)",
         "renamed src/cart.ts -> src/basket.ts (source)",
