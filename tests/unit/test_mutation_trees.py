@@ -152,59 +152,6 @@ def test_a_dependency_folder_beside_the_files_that_dep_dirs_lacks_is_missing(
     assert mutation_trees.missing_dep_dirs(tmp_path, files, listed) == []
 
 
-def venv_with(root: Path, tree: Path, name: str, text: str) -> None:
-    site = root / ".venv/lib/python3.12/site-packages"
-    site.mkdir(parents=True)
-    (site / name).write_text(text, encoding="utf-8")
-    tree.mkdir(exist_ok=True)
-    (tree / ".venv").symlink_to(root / ".venv")
-
-
-@pytest.mark.parametrize(
-    ("name", "text"),
-    [
-        ("_shop.pth", "{root}/src\n"),
-        ("__editable__.shop-0.1.pth", "import os\n{root}/src\n"),
-        ("__editable___shop_0_1_finder.py", "MAPPING = {{'shop': '{root}/src/shop'}}\n"),
-    ],
-)
-def test_an_editable_install_of_the_checkout_in_a_linked_venv_is_found(
-    tmp_path: Path, name: str, text: str
-) -> None:
-    root, tree = tmp_path / "checkout", tmp_path / "tree"
-    venv_with(root, tree, name, text.format(root=root))
-
-    found = mutation_trees.stale_link(root, tree, "src/shop/cart.py", DEPS)
-
-    assert found == f".venv/lib/python3.12/site-packages/{name}"
-    assert mutation_trees.stale_link(root, tree, "scripts/run.py", DEPS) is None
-
-
-@pytest.mark.parametrize(
-    "text",
-    ["src\n", "import shop_hook\n", "# {root}/src\n", "/elsewhere/src\n"],
-)
-def test_a_path_file_that_puts_no_checkout_folder_on_the_path_is_not_counted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
-) -> None:
-    root, tree = tmp_path / "checkout", tmp_path / "tree"
-    venv_with(root, tree, "_shop.pth", text.format(root=root))
-    monkeypatch.chdir(root)
-
-    assert mutation_trees.stale_link(root, tree, "src/shop/cart.py", DEPS) is None
-
-
-def test_an_editable_install_in_a_venv_the_tree_has_of_its_own_is_not_counted(
-    tmp_path: Path,
-) -> None:
-    root, tree = tmp_path / "checkout", tmp_path / "tree"
-    site = tree / ".venv/lib/python3.12/site-packages"
-    site.mkdir(parents=True)
-    (site / "_shop.pth").write_text(f"{root}/src\n", encoding="utf-8")
-
-    assert mutation_trees.stale_link(root, tree, "src/shop/cart.py", DEPS) is None
-
-
 def git(cwd: Path, *args: str) -> str:
     done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True)
     return done.stdout

@@ -1,6 +1,7 @@
 import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -1008,29 +1009,6 @@ def test_a_workspace_package_the_checkout_links_in_is_the_trees_copy(
     assert trees(js_repo) == []
 
 
-def test_a_file_an_editable_install_imports_from_the_checkout_is_not_tested(
-    python_repo: Repo, run_cli: RunCli, runs: Path
-) -> None:
-    site = python_repo.root / ".venv/lib/python3.12/site-packages"
-    site.mkdir(parents=True)
-    (site / "_shop.pth").write_text(f"{python_repo.root / 'src'}\n", encoding="utf-8")
-    configured(python_repo, f"{RUNNER} --junit {{out}} {{tests}}")
-    test = "# test returns | src/shop/cart.py | return total >= 100\n"
-    story(python_repo, {"src/shop/cart.py": SHIPPING, "tests/test_cart.py": test})
-
-    result = only(run_cli, python_repo, "mutation")
-
-    assert result.code == 1
-    assert result.out == (
-        "FAIL mutation: 2 mutants of src/shop/cart.py not tested: its tests would import the "
-        "checkout's copy of it through .venv/lib/python3.12/site-packages/_shop.pth, not the one "
-        f"{IN_TREE} (tests/test_cart.py)\n"
-    )
-    assert result.next_lines == [SETUP_FIX]
-    assert recorded(runs) == []
-    assert trees(python_repo) == []
-
-
 def one_tree(tmp_path: Path, deadline: float = 60) -> tuple[mutation_check.Trees, Path]:
     tree = tmp_path / "tree"
     (tree / "src").mkdir(parents=True)
@@ -1039,8 +1017,9 @@ def one_tree(tmp_path: Path, deadline: float = 60) -> tuple[mutation_check.Trees
     free: Queue[Path] = Queue()
     free.put(tree)
     line = f"touch ran; {ALONE}"
+    envs: dict[Path, dict[str, str]] = {tree: {}}
     return mutation_check.Trees(
-        context, line, {}, free, time.monotonic() + deadline, Groups()
+        context, line, envs, free, time.monotonic() + deadline, Groups()
     ), tree
 
 
@@ -1177,3 +1156,100 @@ def test_a_secret_in_the_mutated_code_never_shows_and_the_ids_stay_apart(
         'mutant:src/discount.ts:3:"[redacted]"#1:"[redacted]"->null',
     ]
     assert entries(found)[-1]["original"] == '"[redacted]"'
+
+
+HATCHLING = (
+    "[build-system]\n"
+    'requires = ["hatchling"{more}]\n'
+    'build-backend = "hatchling.build"\n'
+    "[project]\n"
+    'name = "shop"\n'
+    'version = "0.1.0"\n'
+    'requires-python = ">=3.12"\n'
+    'dependencies = ["pytest"{more}]\n'
+    "[tool.hatch.build.targets.wheel]\n"
+    'packages = ["src/shop"]\n'
+)
+SETUPTOOLS_FLAT = (
+    "[build-system]\n"
+    'requires = ["setuptools"]\n'
+    'build-backend = "setuptools.build_meta"\n'
+    "[project]\n"
+    'name = "shop"\n'
+    'version = "0.1.0"\n'
+    'requires-python = ">=3.12"\n'
+    'dependencies = ["pytest"]\n'
+    "[tool.setuptools]\n"
+    'packages = ["shop"]\n'
+)
+UV_PYTEST = "uv run python -m pytest -q -p no:cacheprovider --junitxml={out} {tests}"
+VENV_PYTEST = ".venv/bin/python -m pytest -q -p no:cacheprovider --junitxml={out} {tests}"
+UV_LAYOUTS = {
+    "hatchling-src": ("src/shop", HATCHLING.format(more=""), UV_PYTEST),
+    "hatchling-src-venv-python": ("src/shop", HATCHLING.format(more=""), VENV_PYTEST),
+    "hatchling-src-pytest-pythonpath": (
+        "src/shop",
+        HATCHLING.format(more="") + '[tool.pytest.ini_options]\npythonpath = ["src"]\n',
+        UV_PYTEST,
+    ),
+    "hatchling-dev-mode-exact": (
+        "src/shop",
+        HATCHLING.format(more=', "editables"') + "[tool.hatch.build]\ndev-mode-exact = true\n",
+        VENV_PYTEST,
+    ),
+    "setuptools-flat": ("shop", SETUPTOOLS_FLAT, UV_PYTEST),
+}
+
+
+def synced(repo: Repo, package: str, pyproject: str, line: str) -> None:
+    """Make the checkout a uv project with an editable install of its package in `.venv`,
+    or skip the test where uv cannot install it."""
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip("uv is not installed")
+    shutil.rmtree(repo.root / ".venv", ignore_errors=True)
+    repo.write(".gitignore", ".venv/\n*.egg-info/\nuv.lock\n__pycache__/\n")
+    repo.write("pyproject.toml", pyproject)
+    if package != "src/shop":
+        repo.git("rm", "-r", "-q", "src/shop")
+        repo.write(f"{package}/__init__.py", "")
+        repo.write(f"{package}/cart.py", SHIPPING.split("\n\n\n")[0] + "\n")
+    publish(repo, settings(commands={"scenarioTest": line}))
+    try:
+        subprocess.run([uv, "sync"], cwd=repo.root, check=True, capture_output=True)
+    except subprocess.CalledProcessError:
+        pytest.skip("uv sync failed (offline or missing cache)")
+    assert installed(repo)
+
+
+def installed(repo: Repo) -> dict[Path, str]:
+    """The editable install files of the checkout's `.venv` with their text."""
+    found = (repo.root / ".venv").glob("lib/python*/site-packages/*shop*")
+    return {path: path.read_text(encoding="utf-8") for path in found if path.is_file()}
+
+
+@pytest.mark.parametrize("layout", list(UV_LAYOUTS))
+def test_real_uv_editable_installs_are_mutated_in_the_tree(
+    python_repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch, layout: str
+) -> None:
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.delenv("UV_NO_SYNC", raising=False)
+    package, pyproject, line = UV_LAYOUTS[layout]
+    synced(python_repo, package, pyproject, line)
+    product = f"{package}/cart.py"
+    story(python_repo, {product: SHIPPING, "tests/test_shipping.py": WEAK_PYTEST})
+    before = installed(python_repo)
+
+    weak = only(run_cli, python_repo, "mutation")
+    python_repo.write("tests/test_shipping.py", BOUNDARY_PYTEST)
+    python_repo.commit("Test the boundary")
+    strong = only(run_cli, python_repo, "mutation")
+
+    assert weak.out == (
+        f"FAIL mutation: 1 of 2 mutants not killed: {product}:6: >= -> > "
+        f"[mutant:{product}:6:total >= 100#1:>=->>]\n"
+    )
+    assert strong.out == "PASS mutation: 2 mutants in 1 file: 2 killed\n"
+    assert trees(python_repo) == []
+    assert not list(git_ops.trees_dir(python_repo.root).parent.glob("*/.*.py"))
+    assert installed(python_repo) == before

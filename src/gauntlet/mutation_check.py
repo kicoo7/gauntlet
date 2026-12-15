@@ -16,6 +16,7 @@ from typing import NamedTuple
 from gauntlet import (
     ast_engine,
     dep_checks,
+    git_ops,
     mutation_trees,
     related,
     secret_scan,
@@ -123,12 +124,12 @@ class Findings(NamedTuple):
 @dataclass(frozen=True)
 class Trees:
     """The throwaway trees the test runs share, each used by one run at a time, the command
-    line and environment of a run, the moment the check runs out of time and the process
-    groups of the runs going on."""
+    line of a run, the environment of a run in each tree, the moment the check runs out of
+    time and the process groups of the runs going on."""
 
     context: Context
     line: str
-    env: Mapping[str, str]
+    envs: Mapping[Path, Mapping[str, str]]
     free: Queue[Path]
     deadline: float
     groups: Groups
@@ -226,7 +227,7 @@ def _report(trees: Trees, tree: Path, tests: Sequence[str], timeout: float) -> R
     expanded = expand(trees.line, replace(context, tests=tuple(tests)), out)
     keep = context.settings.env_keep
     try:
-        timed = run_shell_timed(expanded, tree, keep, timeout, trees.env, trees.groups)
+        timed = run_shell_timed(expanded, tree, keep, timeout, trees.envs[tree], trees.groups)
     except UsageError:
         return Ran(None, None)
     try:
@@ -447,10 +448,15 @@ def run(context: Context, line: str, found: Sequence[Target]) -> Findings:
         free: Queue[Path] = Queue()
         for tree in made:
             free.put(tree)
-        trees = Trees(context, capped, {**env, **_ENV}, free, deadline, Groups())
+        envs = {tree: {**env, **_ENV, **_tree_env(context, tree)} for tree in made}
+        trees = Trees(context, capped, envs, free, deadline, Groups())
         return mutate(trees, found, stale)
     finally:
         mutation_trees.remove_trees(context.root, names, settings.dep_dirs)
+
+
+def _tree_env(context: Context, tree: Path) -> dict[str, str]:
+    return git_ops.tree_env(context.root, tree, context.settings.dep_dirs)
 
 
 def _stale_links(context: Context, tree: Path, found: Sequence[Target]) -> dict[str, str]:

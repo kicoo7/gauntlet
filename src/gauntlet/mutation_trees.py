@@ -18,7 +18,6 @@ BIN = ".bin"
 # which must land in the tree and not in the checkout's folder.
 _OWN_CACHES = (".vite", ".cache")
 _IGNORE_SPECIAL = re.compile(r"([\\*?\[!#])")
-_QUOTED_PATH = re.compile(r"""['"](/[^'"\n]+)['"]""")
 
 
 def write(tree: Path, file: str, text: str) -> None:
@@ -124,41 +123,17 @@ def _node_link(
     return None
 
 
-def _named_paths(file: Path) -> list[str]:
-    try:
-        text = file.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
-    if file.suffix == ".pth":
-        return [line.strip() for line in text.splitlines() if line.startswith("/")]
-    return _QUOTED_PATH.findall(text)
-
-
-def _editable(tree: Path, name: str, wanted: Path, root: Path) -> str | None:
-    folder = tree / name
-    if not folder.is_symlink():
-        return None
-    found = [*folder.glob("lib/python*/site-packages/*.pth")]
-    found += folder.glob("lib/python*/site-packages/__editable__*finder.py")
-    for file in sorted(found):
-        for named in _named_paths(file):
-            place = Path(named).resolve()
-            if place.is_relative_to(root) and wanted.is_relative_to(place):
-                return file.relative_to(tree).as_posix()
-    return None
-
-
 def stale_link(root: Path, tree: Path, file: str, dep_dirs: Sequence[str]) -> str | None:
     """The path in the tree through which the tests of `file` would import the checkout's copy
     of it instead of the tree's: a `node_modules` entry that leads into the checkout's folder of
-    the file, a command in `.bin` of the checkout's package of the file, or an editable install
-    in a linked virtual environment that puts such a folder on Python's path. None when there
-    is none."""
+    the file, or a command in `.bin` of the checkout's package of the file. None when there is
+    none. A Python import needs no such check: the environment of `git_ops.tree_env` makes it
+    find the tree's copy."""
     real = root.resolve()
     wanted = real / file
     homes = _homes(real, dep_dirs)
     for name in dep_dirs:
-        found = _node_link(tree, name, wanted, real, homes) or _editable(tree, name, wanted, real)
+        found = _node_link(tree, name, wanted, real, homes)
         if found:
             return found
     return None
