@@ -1,0 +1,136 @@
+from collections.abc import Mapping
+from pathlib import Path
+
+import pytest
+
+from gauntlet.scan_hooks import Hook, pre_commit
+
+
+def _write(root: Path, files: Mapping[str, str]) -> set[str]:
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return set(files)
+
+
+PRE_COMMIT = """\
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    hooks:
+      - id: ruff
+      - id: ruff-format
+        entry: not used
+  - repo: local
+    hooks:
+      - id: pyright
+        entry: uv run pyright
+      - id: no-entry
+      - entry: 7
+        id: number-entry
+  - repo: https://example.com/hooks
+    hooks: not a list
+  - just a string
+"""
+
+
+def test_husky_keeps_the_commands_without_comments_blanks_or_the_husky_sh_line(
+    tmp_path: Path,
+) -> None:
+    text = (
+        '#!/usr/bin/env sh\n. "$(dirname -- "$0")/_/husky.sh"\n\n'
+        "  # lint first\n  npx lint-staged  \nnpm test\n"
+    )
+    tracked = _write(tmp_path, {".husky/pre-commit": text})
+
+    assert pre_commit(tmp_path, tracked) == (
+        Hook("npx lint-staged", ".husky/pre-commit"),
+        Hook("npm test", ".husky/pre-commit"),
+    )
+
+
+def test_husky_skips_a_byte_order_mark(tmp_path: Path) -> None:
+    tracked = _write(tmp_path, {".husky/pre-commit": "\ufeffnpm test\n"})
+
+    assert pre_commit(tmp_path, tracked) == (Hook("npm test", ".husky/pre-commit"),)
+
+
+def test_a_husky_hook_that_is_not_utf8_or_missing_gives_nothing(tmp_path: Path) -> None:
+    (tmp_path / ".husky").mkdir()
+    (tmp_path / ".husky" / "pre-commit").write_bytes(b"npm test \xff\n")
+
+    assert pre_commit(tmp_path, {".husky/pre-commit"}) == ()
+    assert pre_commit(tmp_path / "missing", {".husky/pre-commit"}) == ()
+
+
+def test_pre_commit_config_keeps_ids_and_the_entries_of_local_hooks(tmp_path: Path) -> None:
+    tracked = _write(tmp_path, {".pre-commit-config.yaml": PRE_COMMIT})
+
+    assert [hook.run for hook in pre_commit(tmp_path, tracked)] == [
+        "ruff",
+        "ruff-format",
+        "uv run pyright",
+        "no-entry",
+        "number-entry",
+    ]
+
+
+def test_lefthook_keeps_the_run_of_each_pre_commit_command(tmp_path: Path) -> None:
+    text = (
+        "pre-push:\n  commands:\n    audit:\n      run: npm audit\n"
+        "pre-commit:\n  commands:\n"
+        "    lint:\n      run: npx eslint {staged_files}\n"
+        "    skipped:\n      glob: '*.ts'\n"
+        "    odd: just a string\n"
+        "    test:\n      run: npm test\n"
+    )
+    tracked = _write(tmp_path, {"lefthook.yaml": text})
+
+    assert pre_commit(tmp_path, tracked) == (
+        Hook("npx eslint {staged_files}", "lefthook.yaml"),
+        Hook("npm test", "lefthook.yaml"),
+    )
+
+
+def test_the_hooks_come_in_the_order_husky_pre_commit_lefthook(tmp_path: Path) -> None:
+    tracked = _write(
+        tmp_path,
+        {
+            "lefthook.yml": "pre-commit:\n  commands:\n    a:\n      run: one\n",
+            "lefthook.yaml": "pre-commit:\n  commands:\n    b:\n      run: two\n",
+            ".pre-commit-config.yaml": "repos:\n  - repo: x\n    hooks:\n      - id: three\n",
+            ".husky/pre-commit": "four\n",
+        },
+    )
+
+    assert pre_commit(tmp_path, tracked) == (
+        Hook("four", ".husky/pre-commit"),
+        Hook("three", ".pre-commit-config.yaml"),
+        Hook("one", "lefthook.yml"),
+        Hook("two", "lefthook.yaml"),
+    )
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {".pre-commit-config.yaml": "repos: [\n"},
+        {".pre-commit-config.yaml": "- not an object\n"},
+        {"lefthook.yml": "pre-commit: {\n"},
+        {"lefthook.yml": "pre-commit:\n  commands: [run]\n"},
+        {"web/.husky/pre-commit": "npm test\n"},
+        {".husky/pre-push": "npm test\n"},
+    ],
+)
+def test_a_config_that_does_not_parse_or_is_elsewhere_gives_nothing(
+    tmp_path: Path, files: Mapping[str, str]
+) -> None:
+    tracked = _write(tmp_path, files)
+
+    assert pre_commit(tmp_path, tracked) == ()
+
+
+def test_an_untracked_config_gives_nothing(tmp_path: Path) -> None:
+    _write(tmp_path, {".husky/pre-commit": "npm test\n", "lefthook.yml": "pre-commit: {}\n"})
+
+    assert pre_commit(tmp_path, set()) == ()
