@@ -87,6 +87,10 @@ def test_a_cgroup_v1_controller_folder_of_its_own_name(
         ("4:memory:/job\n", {"memory/job/cpu.cfs_quota_us": "1\n"}),
         ("3:cpu:/job\n", {}),
         ("garbage\n", {"cpu.max": "100000 100000\n"}),
+        (
+            "3:cpuacct:/job\n",
+            {"cpuacct/job/cpu.cfs_quota_us": "1\n", "cpuacct/job/cpu.cfs_period_us": "1\n"},
+        ),
     ],
 )
 def test_no_quota(

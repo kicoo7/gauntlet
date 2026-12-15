@@ -167,6 +167,12 @@ def test_the_values_a_bench_printed(stdout: str, found: object) -> None:
     assert bench.values(stdout) == found
 
 
+def test_a_budget_below_zero_shows_no_share() -> None:
+    result = bench.verdict({"drift": Metric(-10.0)}, {"drift": -5})
+
+    assert result.detail == "drift: -5, budget -10 (+5)"
+
+
 def test_a_budget_of_zero_shows_no_share() -> None:
     result = bench.verdict({"errors": Metric(0.0)}, {"errors": 2})
 

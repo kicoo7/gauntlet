@@ -83,12 +83,19 @@ def _by_graph(graph: Graph, source: str, is_test: Callable[[str], bool]) -> set[
     return {name for name in reached if is_test(name)}
 
 
+def _in_test_tree(test: str) -> bool:
+    """Whether the test file lies in a folder of tests of its own, such as `tests/` or the
+    `test/` folder of a workspace package, rather than in a `__tests__` folder beside some
+    other source file."""
+    return is_test_support(test) and "__tests__" not in PurePosixPath(test).parts
+
+
 def _named_after(source: str, test: str) -> bool:
     """Whether the test file is named after the source file and stands beside it, in its
     `__tests__` folder or in a folder of tests."""
     if _test_stem(test) != _stem(source):
         return False
-    return _test_home(test) == PurePosixPath(source).parent.as_posix() or is_test_support(test)
+    return _test_home(test) == PurePosixPath(source).parent.as_posix() or _in_test_tree(test)
 
 
 def _frontier(source: str, sources: Iterable[str], read: Callable[[str], str]) -> set[str]:

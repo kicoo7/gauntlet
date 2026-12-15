@@ -52,7 +52,9 @@ def test_a_test_that_imports_a_file_that_imports_it_is_about_it(tmp_path: Path) 
 def test_two_test_files_in_a_row_do_not_make_a_middle(tmp_path: Path) -> None:
     graph = {"src/cart.ts": frozenset({"src/a.spec.ts"}), "src/a.spec.ts": frozenset({"x.spec.ts"})}
 
-    found = related.related_specs(tmp_path, "src/cart.ts", list(graph), IS_TEST, graph)
+    files = [*graph, "x.spec.ts"]
+
+    found = related.related_specs(tmp_path, "src/cart.ts", files, IS_TEST, graph)
 
     assert found == ["src/a.spec.ts"]
 
@@ -87,7 +89,10 @@ def test_the_import_graph_finds_python_tests_of_a_src_layout(tmp_path: Path) -> 
         ("src/cart.ts", "src/__tests__/cart.test.ts", True),
         ("src/cart.ts", "lib/cart.spec.ts", False),
         ("src/cart.ts", "src/inner/cart.spec.ts", False),
-        ("src/cart.ts", "src/__tests__/inner/cart.test.ts", True),
+        ("src/cart.ts", "src/__tests__/inner/cart.test.ts", False),
+        ("src/cart.ts", "src/other/__tests__/cart.test.ts", False),
+        ("src/cart.ts", "__tests__/cart.test.ts", False),
+        ("cart.ts", "__tests__/cart.test.ts", True),
         ("src/cart.ts", "test/cart.spec.ts", True),
         ("src/cart.ts", "src/carts.spec.ts", False),
         ("src/cart/index.ts", "src/cart/cart.spec.ts", True),

@@ -349,6 +349,41 @@ def test_a_test_run_that_cannot_start_never_counts_as_a_kill(
     assert trees(js_repo) == []
 
 
+def test_a_mutant_that_keeps_a_test_file_from_loading_is_killed(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    broken = "src/broken.spec.ts"
+    configured(js_repo, when_mutated(f"{RUNNER} {{out}} {broken}; exit 1"))
+    story(js_repo, {DISCOUNT: BIG, SPEC: WEAK, broken: "// needs src/nowhere.ts\n"})
+
+    result = only(run_cli, js_repo, "mutation")
+
+    assert result.out == "PASS mutation: 1 mutant in 1 file: 1 killed\n"
+
+
+def test_each_file_gets_its_text_back_before_the_next_run_in_the_tree(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    configured(js_repo, mutation={"workers": 1})
+    other = "src/other.ts"
+    story(
+        js_repo,
+        {
+            DISCOUNT: BIG,
+            SPEC: STRONG,
+            other: "export const small = (total: number): boolean => total < 10;\n",
+            "src/other.spec.ts": STRONG + "// test names it | src/other.ts | small\n",
+        },
+    )
+
+    result = only(run_cli, js_repo, "mutation")
+
+    assert result.out == (
+        "FAIL mutation: 1 of 2 mutants not killed: src/other.ts:1: < -> <= "
+        "[mutant:src/other.ts:1:<-><=]\n"
+    )
+
+
 def test_a_mutant_whose_run_cannot_start_is_not_killed() -> None:
     timed = Timed(1, "", 0.1)
     assert mutation_check.status(Ran(None, None)) == "not started"
@@ -513,6 +548,7 @@ def test_each_test_run_gets_its_share_of_the_cpus(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(workers, "usable_cpus", lambda: 6)
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
     folder = tmp_path_factory.mktemp("vitest").resolve()
     log = folder / "log.jsonl"
     program = folder / "vitest"
