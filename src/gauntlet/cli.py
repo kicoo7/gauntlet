@@ -1,4 +1,5 @@
 import argparse
+import json
 import secrets
 import shlex
 import signal
@@ -14,6 +15,7 @@ from gauntlet import (
     approvals,
     caps,
     config,
+    freshness,
     gate,
     git_ops,
     locks,
@@ -32,7 +34,6 @@ PROG = "gauntlet-next"
 HOOK_API = 2
 NOT_BUILT = (
     "init-scan",
-    "check-freshness",
     "checks",
     "guard",
     "stats",
@@ -254,6 +255,16 @@ def _sabotage(args: argparse.Namespace) -> Outcome:
     return Outcome(EXIT_OK if verdict.ok else EXIT_CHECK_FAILED, verdict.next_step)
 
 
+def _check_freshness(args: argparse.Namespace) -> Outcome:
+    root = config.repo_root()
+    found = freshness.check(root, config.load(root))
+    if args.json:
+        print(json.dumps(freshness.as_json(found)))
+    else:
+        print("\n".join(freshness.lines(found)))
+    return Outcome(EXIT_OK, freshness.next_step(found))
+
+
 def _hook_api(args: argparse.Namespace) -> Outcome:
     print(HOOK_API)
     return Outcome(EXIT_OK, f"install only hooks written for hook API {HOOK_API}")
@@ -274,6 +285,7 @@ _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "clock": _clock,
     "sabotage": _sabotage,
     "exclude-local": _exclude_local,
+    "check-freshness": _check_freshness,
     "hook-api": _hook_api,
     "version": _version,
 }
@@ -418,6 +430,10 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser(
         "exclude-local", help="add Gauntlet's local .gauntlet/ paths to git's info/exclude"
     )
+    fresh = commands.add_parser(
+        "check-freshness", help="say whether .gauntlet/setup.md still describes the code"
+    )
+    fresh.add_argument("--json", action="store_true", help="print one JSON object")
     commands.add_parser("hook-api", help="print the hook API version")
     commands.add_parser("version", help="print the version")
     for name in NOT_BUILT:

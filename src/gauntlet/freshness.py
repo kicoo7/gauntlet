@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from gauntlet import check_files, git_ops, manifests, rules
+from gauntlet.anticheat import many
 from gauntlet.config import Config
 
 SETUP_FILE = ".gauntlet/setup.md"
@@ -143,3 +144,38 @@ def check(root: Path, settings: Config, clock: Callable[[], float] = time.time) 
         reason = f"setup is {age} days old, limit {limit}"
         return Freshness(STALE, commit, reason, changed, limit, (), note)
     return Freshness(FRESH, commit, "", changed, limit, (), note)
+
+
+def lines(found: Freshness) -> list[str]:
+    """The text report: the status line, each changed file on its own line, then the note."""
+    if found.status == MISSING:
+        return [f"{MISSING}: {found.reason}"]
+    count = many(len(found.changed), "file")
+    if found.status == FRESH:
+        head = f"{FRESH}: {count} changed since {(found.commit or '')[:12]}"
+    elif found.configs:
+        head = f"{STALE} ({found.reason}): {', '.join(found.configs)}"
+    else:
+        head = f"{STALE} ({found.reason}): {count} changed"
+    note = [f"note: {found.note}"] if found.note else []
+    return [head, *(f"  {path}" for path in found.changed), *note]
+
+
+def as_json(found: Freshness) -> dict[str, object]:
+    """The verdict as the object `--json` prints."""
+    reason = "; ".join(part for part in (found.reason, found.note) if part)
+    return {
+        "status": found.status,
+        "setupCommit": found.commit,
+        "reason": reason,
+        "changed": list(found.changed),
+        "limitDays": found.limit_days,
+    }
+
+
+def next_step(found: Freshness) -> str:
+    if found.status == FRESH:
+        return "continue, setup still describes the code"
+    if found.status == STALE:
+        return "tell the user setup is stale and rescan the repository before you plan from it"
+    return f"tell the user there is no usable {SETUP_FILE} and scan the repository to write it"
