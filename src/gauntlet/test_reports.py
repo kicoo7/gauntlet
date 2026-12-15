@@ -3,7 +3,7 @@ import os
 import re
 from collections.abc import Iterator, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 from xml.etree import ElementTree
@@ -33,6 +33,7 @@ class Case:
 class LoadError:
     file: str
     message: str
+    text: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True)
@@ -96,11 +97,13 @@ def _case(file: str, assertion: dict[str, Json]) -> Case:
     return Case(file, title, full_name, status, _first_line("".join(messages[:1])), text)
 
 
-def _load_error(file: str, suite: dict[str, Json], assertions: list[dict[str, Json]]) -> str | None:
+def _load_error(
+    file: str, suite: dict[str, Json], assertions: list[dict[str, Json]]
+) -> LoadError | None:
     if suite.get("status") != "failed" or assertions:
         return None
-    message = _text(suite.get("message")) or _text(suite.get("failureMessage"))
-    return _first_line(message, _SUITE_HEADING)
+    raw = _text(suite.get("message")) or _text(suite.get("failureMessage"))
+    return LoadError(file, _first_line(raw, _SUITE_HEADING), COLOUR.sub("", raw)[:_TEXT_LIMIT])
 
 
 def _read(path: Path) -> dict[str, Json]:
@@ -123,9 +126,9 @@ def jest_json(path: Path, root: Path) -> Report:
         assertions = _objects(suite.get("assertionResults")) or _objects(suite.get("testResults"))
         files.append(file)
         tests += [_case(file, assertion) for assertion in assertions]
-        message = _load_error(file, suite, assertions)
-        if message is not None:
-            load_errors.append(LoadError(file, message))
+        error = _load_error(file, suite, assertions)
+        if error is not None:
+            load_errors.append(error)
     return Report(
         total=_count(raw.get("numTotalTests")),
         passed=_count(raw.get("numPassedTests")),
@@ -213,7 +216,7 @@ def pytest_junit(path: Path, root: Path) -> Report:
         skipped=statuses.count("skipped"),
         files=tuple(sorted(files - {""})),
         tests=tuple(tests),
-        load_errors=tuple(LoadError(case.file, case.message) for case in broken),
+        load_errors=tuple(LoadError(case.file, case.message, case.text) for case in broken),
     )
 
 
