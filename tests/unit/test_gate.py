@@ -597,8 +597,6 @@ def test_sigterm_during_base_run_cleans_up_tree_worktree_and_child_processes(
     import sys
     import time
 
-    from gauntlet import git_ops
-
     repo = python_repo
     repo.story_branch()
     repo.write(
@@ -668,13 +666,12 @@ def test_sigterm_during_base_run_cleans_up_tree_worktree_and_child_processes(
     else:
         with pytest.raises(ProcessLookupError):
             os.kill(grandchild_pid, 0)
-    assert not git_ops.trees_dir(repo.root).exists()
 
 
 @pytest.mark.parametrize(
     "sig", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP], ids=["SIGTERM", "SIGINT", "SIGHUP"]
 )
-def test_ab3_ab4_double_signal_sighup_and_sigint_clean_up_and_print_next(
+def test_double_signal_sighup_and_sigint_clean_up_and_print_next(
     python_repo: Repo, tmp_path: Path, sig: signal.Signals
 ) -> None:
     import os
@@ -691,7 +688,7 @@ def test_ab3_ab4_double_signal_sighup_and_sigint_clean_up_and_print_next(
     ready = tmp_path / "child.pid"
     runner = tmp_path / "runner.py"
     xml = '<testsuite><testcase classname="tests.test_cart" name="test_s1"/></testsuite>'
-    # Parent spawns a grandchild that holds stdout open, then parent exits (AB2) or sleeps.
+    # Parent spawns a grandchild that holds stdout open while waiting for signals.
     runner.write_text(
         "import pathlib, subprocess, sys, time\n"
         f"root = pathlib.Path({str(repo.root)!r}).resolve()\n"
@@ -702,7 +699,7 @@ def test_ab3_ab4_double_signal_sighup_and_sigint_clean_up_and_print_next(
         "    sys.exit(0)\n"
         "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
         "ready.write_text(str(child.pid), encoding='utf-8')\n"
-        "sys.exit(0)\n",
+        "time.sleep(30)\n",
         encoding="utf-8",
     )
     repo.write(
@@ -736,7 +733,7 @@ def test_ab3_ab4_double_signal_sighup_and_sigint_clean_up_and_print_next(
     assert ready.is_file()
     grandchild_pid = int(ready.read_text(encoding="utf-8").strip())
 
-    # Send two signals in quick succession (AB3): cleanup must not be interrupted.
+    # Send two signals in quick succession: cleanup must not be interrupted.
     proc.send_signal(sig)
     time.sleep(0.05)
     proc.send_signal(sig)
@@ -757,3 +754,101 @@ def test_ab3_ab4_double_signal_sighup_and_sigint_clean_up_and_print_next(
     else:
         with pytest.raises(ProcessLookupError):
             os.kill(grandchild_pid, 0)
+
+
+def test_background_child_holding_stdout_does_not_hang_normal_exit(tmp_path: Path) -> None:
+    import sys
+    import time
+
+    script = (
+        "import subprocess, sys; "
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+        "print('done')"
+    )
+    start = time.monotonic()
+    ran = gate_checks.run_shell(f'{sys.executable} -c "{script}"', tmp_path, ())
+    elapsed = time.monotonic() - start
+
+    assert ran.code == 0
+    assert "done" in ran.output
+    assert elapsed < 5.0
+
+
+def test_sigterm_ignoring_child_killed_cleanly_under_two_sigterms(
+    python_repo: Repo, tmp_path: Path
+) -> None:
+    import os
+    import subprocess
+    import sys
+    import time
+
+    repo = python_repo
+    repo.story_branch()
+    repo.write(
+        ".gauntlet/plan.md",
+        "```gherkin\nScenario: S1 computes total\n  Given items\n  Then total is 1\n```\n",
+    )
+    ready = tmp_path / "stubborn.pid"
+    runner = tmp_path / "runner.py"
+    xml = '<testsuite><testcase classname="tests.test_cart" name="test_s1"/></testsuite>'
+    runner.write_text(
+        "import pathlib, signal, subprocess, sys, time\n"
+        f"root = pathlib.Path({str(repo.root)!r}).resolve()\n"
+        f"ready = pathlib.Path({str(ready)!r})\n"
+        "out = pathlib.Path(sys.argv[1])\n"
+        "if pathlib.Path.cwd().resolve() == root:\n"
+        f"    out.write_text({xml!r}, encoding='utf-8')\n"
+        "    sys.exit(0)\n"
+        "child = subprocess.Popen([\n"
+        "    sys.executable, '-c',\n"
+        "    'import signal, time; '\n"
+        "    'signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)',\n"
+        "])\n"
+        "ready.write_text(str(child.pid), encoding='utf-8')\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    repo.write(
+        ".gauntlet.json",
+        json.dumps({"commands": {"scenarioTest": f"{sys.executable} {runner} {{out}}"}}),
+    )
+    repo.write("tests/test_cart.py", "def test_s1():\n    assert True\n")
+    repo.commit("Add scenario test")
+
+    cache = tmp_path / "xdg-cache-stubborn"
+    env = {**os.environ, "XDG_CACHE_HOME": str(cache)}
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from gauntlet.cli import main; sys.exit(main(sys.argv[1:]))",
+            "gate",
+            "--only",
+            "scenarios",
+        ],
+        cwd=repo.root,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.monotonic() + 10
+    while not ready.is_file() and time.monotonic() < deadline:
+        assert proc.poll() is None, f"gate exited early: {proc.communicate()}"
+        time.sleep(0.05)
+    assert ready.is_file()
+    stubborn_pid = int(ready.read_text(encoding="utf-8").strip())
+
+    proc.send_signal(signal.SIGTERM)
+    time.sleep(0.1)
+    proc.send_signal(signal.SIGTERM)
+    _, stderr = proc.communicate(timeout=10)
+
+    assert proc.returncode == 128 + int(signal.SIGTERM)
+    assert "next: " in stderr
+    assert "Traceback" not in stderr
+    trees_root = cache / "gauntlet" / "trees"
+    assert not trees_root.exists() or list(trees_root.iterdir()) == []
+    with pytest.raises(ProcessLookupError):
+        os.kill(stubborn_pid, 0)

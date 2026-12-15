@@ -1021,7 +1021,7 @@ def test_sweep_stale_trees_removes_dead_gate_trees_and_keeps_manual_and_live_tre
     assert subprocess is not None and sys is not None
 
 
-def test_ab1_concurrent_create_and_sweep_never_guts_live_tree(
+def test_concurrent_create_and_sweep_never_guts_live_tree(
     python_repo: Repo, tmp_path: Path
 ) -> None:
     import subprocess
@@ -1062,7 +1062,7 @@ def test_ab1_concurrent_create_and_sweep_never_guts_live_tree(
     assert not tree.exists()
 
 
-def test_ab5_tree_create_rejects_reserved_gate_and_baseline_prefixes(
+def test_tree_create_rejects_reserved_gate_and_baseline_prefixes(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     for bad in ("gate-mine", "baseline-notes"):

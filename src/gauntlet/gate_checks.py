@@ -1,8 +1,10 @@
 import os
 import re
+import selectors
 import shlex
 import signal
 import subprocess
+import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -268,10 +270,43 @@ def _stop_group(proc: subprocess.Popen[bytes]) -> None:
             proc.wait(timeout=2)
 
 
+def _read_ready(sel: selectors.BaseSelector, buffers: dict[int, bytearray]) -> None:
+    for key, _ in sel.select(timeout=0.05):
+        chunk = os.read(key.fd, 65536)
+        if chunk:
+            buffers[key.fd].extend(chunk)
+        else:
+            sel.unregister(key.fileobj)
+
+
+def _drain_pipes(proc: subprocess.Popen[bytes]) -> tuple[bytes, bytes]:
+    """Read stdout/stderr until EOF; if `proc` exits while a background child still holds a pipe
+    open, wait briefly and then terminate the child process group."""
+    streams = [s for s in (proc.stdout, proc.stderr) if s is not None]
+    buffers: dict[int, bytearray] = {s.fileno(): bytearray() for s in streams}
+    sel = selectors.DefaultSelector()
+    for stream in streams:
+        sel.register(stream, selectors.EVENT_READ)
+    exited_at: float | None = None
+    try:
+        while sel.get_map():
+            _read_ready(sel, buffers)
+            if proc.poll() is not None:
+                exited_at = exited_at or time.monotonic()
+                if time.monotonic() - exited_at >= 0.2:
+                    _stop_group(proc)
+                    exited_at = time.monotonic() + 10.0
+    finally:
+        sel.close()
+    proc.wait()
+    out = bytes(buffers[proc.stdout.fileno()]) if proc.stdout is not None else b""
+    err = bytes(buffers[proc.stderr.fileno()]) if proc.stderr is not None else b""
+    return out, err
+
+
 def _shell(
     line: str, cwd: Path, keep: Sequence[str], stderr: int
 ) -> subprocess.CompletedProcess[bytes]:
-    kwargs: dict[str, object] = {"process_group": 0} if os.name == "posix" else {}
     try:
         proc = subprocess.Popen(
             line,
@@ -281,24 +316,16 @@ def _shell(
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=stderr,
-            **kwargs,  # type: ignore[arg-type]
+            start_new_session=os.name == "posix",
         )
     except OSError as error:
         raise UsageError(f"the shell could not start in {cwd}: {error}") from error
-    pgid_marker = git_ops.pgid_file(cwd) if cwd.parent.parent.name == "trees" else None
-    if pgid_marker is not None:
-        with suppress(OSError):
-            pgid_marker.write_text(str(proc.pid), encoding="utf-8")
     with proc:
         try:
-            stdout, err = proc.communicate()
+            stdout, err = _drain_pipes(proc)
         except BaseException:
             _stop_group(proc)
             raise
-        finally:
-            if pgid_marker is not None:
-                with suppress(OSError):
-                    pgid_marker.unlink(missing_ok=True)
     return subprocess.CompletedProcess(line, proc.returncode, stdout, err)
 
 

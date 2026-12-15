@@ -2,7 +2,6 @@ import hashlib
 import os
 import re
 import shutil
-import signal
 import subprocess
 import tempfile
 import time
@@ -552,23 +551,31 @@ def _lock_file(tree: Path) -> Path:
     return tree.parent / f".{tree.name}.lock"
 
 
-def pgid_file(tree: Path) -> Path:
-    """Marker holding the active child process-group id running inside `tree`."""
-    return tree.parent / f".{tree.name}.pgid"
-
-
 def _acquire_lock(tree: Path) -> None:
     lock = _lock_file(tree)
-    fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        if fcntl is not None:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        os.ftruncate(fd, 0)
-        os.write(fd, str(os.getpid()).encode("ascii"))
-    except BaseException:
-        os.close(fd)
-        raise
-    _HELD_LOCKS[lock] = fd
+    for _ in range(5):
+        tree.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                st_path = lock.stat()
+            except FileNotFoundError:
+                os.close(fd)
+                continue
+            st_fd = os.fstat(fd)
+            if (st_fd.st_dev, st_fd.st_ino) != (st_path.st_dev, st_path.st_ino):
+                os.close(fd)
+                continue
+            os.ftruncate(fd, 0)
+            os.write(fd, str(os.getpid()).encode("ascii"))
+        except BaseException:
+            os.close(fd)
+            raise
+        _HELD_LOCKS[lock] = fd
+        return
+    raise BlockingIOError(f"could not acquire lock for {tree.name}")
 
 
 def _release_lock(tree: Path) -> None:
@@ -582,20 +589,6 @@ def _release_lock(tree: Path) -> None:
                 fcntl.flock(fd, fcntl.LOCK_UN)
         with suppress(OSError):
             os.close(fd)
-
-
-def _kill_recorded_pgid(tree: Path) -> None:
-    marker = pgid_file(tree)
-    if not marker.is_file():
-        return
-    with suppress(OSError, ValueError):
-        pgid = int(marker.read_text(encoding="utf-8").strip())
-        if pgid > 0 and os.name == "posix":
-            os.killpg(pgid, signal.SIGTERM)
-            time.sleep(0.05)
-            os.killpg(pgid, getattr(signal, "SIGKILL", signal.SIGTERM))
-    with suppress(OSError):
-        marker.unlink(missing_ok=True)
 
 
 def _lock_is_held(lock: Path) -> bool:
@@ -812,8 +805,6 @@ def remove_tree(root: Path, name: str, dep_dirs: Sequence[str]) -> None:
     with suppress(OSError):
         _pid_file(path).unlink(missing_ok=True)
     with suppress(OSError):
-        pgid_file(path).unlink(missing_ok=True)
-    with suppress(OSError):
         path.parent.rmdir()
 
 
@@ -839,18 +830,46 @@ def _stale_names(root: Path, folder: Path, prefixes: Sequence[str]) -> list[str]
     return sorted(names)
 
 
+def _try_unlink_orphan_lock(folder: Path, entry: Path, tree_name: str) -> None:
+    if entry in _HELD_LOCKS or os.path.lexists(folder / tree_name):
+        return
+    try:
+        fd = os.open(entry, os.O_RDWR)
+    except OSError:
+        return
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not os.path.lexists(folder / tree_name):
+            with suppress(OSError):
+                entry.unlink(missing_ok=True)
+    except (BlockingIOError, OSError):
+        return
+    finally:
+        with suppress(OSError):
+            os.close(fd)
+
+
+def _prune_marker(folder: Path, entry: Path) -> None:
+    if entry.name.startswith(".") and entry.name.endswith(".lock"):
+        _try_unlink_orphan_lock(folder, entry, entry.name[1:-5])
+    elif (
+        entry.name.startswith(".")
+        and entry.name.endswith(".pid")
+        and not os.path.lexists(folder / entry.name[1:-4])
+    ):
+        with suppress(OSError):
+            entry.unlink()
+
+
 def _prune_orphan_markers(folder: Path) -> None:
     if not folder.is_dir():
         return
     for entry in folder.iterdir():
-        for suffix in (".pid", ".lock", ".pgid"):
-            if entry.name.startswith(".") and entry.name.endswith(suffix):
-                tree_name = entry.name[1 : -len(suffix)]
-                if not os.path.lexists(folder / tree_name) and entry not in _HELD_LOCKS:
-                    with suppress(OSError):
-                        entry.unlink()
-    with suppress(OSError):
-        folder.rmdir()
+        _prune_marker(folder, entry)
+    if not any(e.name.endswith(".lock") for e in folder.iterdir()):
+        with suppress(OSError):
+            folder.rmdir()
 
 
 def sweep_stale_trees(
@@ -868,7 +887,6 @@ def sweep_stale_trees(
         tree = folder / name
         if _tree_is_active(tree, min_age):
             continue
-        _kill_recorded_pgid(tree)
         with suppress(UsageError, OSError):
             remove_tree(root, name, dep_dirs)
             removed.append(name)
