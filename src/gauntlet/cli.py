@@ -1,4 +1,5 @@
 import argparse
+import json
 import secrets
 import shlex
 import signal
@@ -17,6 +18,7 @@ from gauntlet import (
     gate,
     git_ops,
     locks,
+    models,
     plan_checks,
     rules,
     sabotage,
@@ -36,7 +38,6 @@ NOT_BUILT = (
     "checks",
     "guard",
     "stats",
-    "models",
 )
 
 
@@ -264,6 +265,15 @@ def _version(args: argparse.Namespace) -> Outcome:
     return Outcome(EXIT_OK, f"run {PROG} --help to list the commands")
 
 
+def _models(args: argparse.Namespace) -> Outcome:
+    choice = models.choose(args.family, args.model, Path.home())
+    if args.json:
+        print(json.dumps(models.as_json(choice), indent=2))
+    else:
+        print("\n".join(models.render(choice)))
+    return Outcome(EXIT_OK, "start each role's subagent on the model and effort printed above")
+
+
 _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "gate": _gate,
     "tree": _tree,
@@ -273,6 +283,7 @@ _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "attempt": _attempt,
     "clock": _clock,
     "sabotage": _sabotage,
+    "models": _models,
     "exclude-local": _exclude_local,
     "hook-api": _hook_api,
     "version": _version,
@@ -394,6 +405,12 @@ def _add_sabotage_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_models_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--family", help="model family of the session, such as claude or gpt")
+    parser.add_argument("--model", help="the session's model id, from which the family follows")
+    parser.add_argument("--json", action="store_true", help="print one JSON object")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=PROG, description="Model-free checks for the work of a coding agent."
@@ -414,6 +431,9 @@ def build_parser() -> argparse.ArgumentParser:
         commands.add_parser(
             "sabotage", help="prove each gate check catches a planted violation in a throwaway tree"
         )
+    )
+    _add_models_options(
+        commands.add_parser("models", help="print the model and effort each role runs on")
     )
     commands.add_parser(
         "exclude-local", help="add Gauntlet's local .gauntlet/ paths to git's info/exclude"

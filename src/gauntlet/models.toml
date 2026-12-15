@@ -1,0 +1,72 @@
+# The model and effort each role runs on, by model family. A developer overrides single values
+# in ~/.gauntlet/models.toml with the same table names.
+
+[inherit]
+plan = "high"
+code = "medium"
+review = "high"
+
+[families.claude]
+prefix = "claude"
+
+[families.claude.plan]
+model = "claude-opus-5-5"
+effort = "high"
+
+[families.claude.code]
+model = "claude-sonnet-5-5"
+effort = "medium"
+
+[families.claude.review]
+model = "claude-opus-5-5"
+effort = "high"
+
+[families.gpt]
+prefix = "gpt"
+
+[families.gpt.plan]
+model = "gpt-6.2-sol"
+effort = "high"
+
+[families.gpt.code]
+model = "gpt-6.2-sol"
+effort = "medium"
+
+[families.gpt.review]
+model = "gpt-6.2-sol"
+effort = "high"
+
+[families.gemini]
+prefix = "gemini"
+
+[families.gemini.plan]
+model = "gemini-3-pro"
+effort = "high"
+
+[families.gemini.code]
+model = "gemini-3-flash"
+effort = "medium"
+
+[families.gemini.review]
+model = "gemini-3-pro"
+effort = "high"
+
+[hosts.claude-code]
+families = ["claude"]
+model = "model"
+effort = "effortLevel"
+
+[hosts.codex]
+families = ["gpt"]
+model = "model"
+effort = "model_reasoning_effort"
+
+[hosts.gemini-cli]
+families = ["gemini"]
+model = "model"
+
+[hosts.antigravity]
+families = ["claude", "gemini"]
+model = "model"
+effort_suffix = "-"
+models_command = ["agy", "models"]
