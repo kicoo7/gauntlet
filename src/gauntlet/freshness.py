@@ -1,7 +1,8 @@
 """`gauntlet-next check-freshness`: whether the setup of a repository still describes its code.
 Setup scans one commit and names it on line 1 of `.gauntlet/setup.md`. The commit that brought
 that line into the file is the setup commit: the changed files and the age of setup are counted
-from it, so what setup itself committed is no change. The check writes no file anywhere."""
+from it, so what setup itself committed is no change, and what a developer changes afterwards
+is one. The check writes no file anywhere."""
 
 import json
 import re
@@ -27,6 +28,7 @@ FIX = (
 NO_COMMIT = "make the first commit of this repository, then run the same command again"
 CONFIG_CHANGED = "config-changed"
 SOURCES_OLD = "sources-changed-past-max-age"
+AGE_UNKNOWN = "setup-age-unknown"
 HISTORY_REWRITTEN = "history-rewritten"
 COMMIT_UNKNOWN = "setup-commit-unknown"
 DAY = 86400
@@ -34,7 +36,9 @@ DAY = 86400
 _SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _MARKED = re.compile(r"<!--\s*scanned:\s*(\S+)\s*-->")
 _STATUS = {"A": "added", "D": "deleted", "R": "renamed"}
-_is_tool_config = matches_any((*check_files.CI, *check_files.LINT, *check_files.TESTS))
+_is_tool_config = matches_any(
+    (*check_files.CI, *check_files.LINT, *check_files.TESTS, *check_files.HOOKS)
+)
 
 
 class Change(NamedTuple):
@@ -63,11 +67,13 @@ class Stale(NamedTuple):
 
 class _Start(NamedTuple):
     """Where the comparison starts: the commit, the file that decides it, and the time setup
-    ran, in seconds since the epoch."""
+    ran, in seconds since the epoch. `own` says that setup has no commit of its own yet, so the
+    commits after `commit` may be the ones setup made."""
 
     commit: str
     source: str
     at: float
+    own: bool = False
 
 
 class _Record(NamedTuple):
@@ -86,9 +92,10 @@ class _Record(NamedTuple):
 class Report:
     """What `check` found. `state` is `fresh`, `stale` or `missing`. `scanned` is the commit
     that setup scanned, `commit` the setup commit the comparison starts from, `source` the file
-    that names them and `commit_date` the day setup ran. `last_scan` is what the local scan
-    record holds and whether it was used (None without that file). `changed` is None when HEAD
-    could not be compared with the setup commit."""
+    that names them and `commit_date` the day setup ran. `age_days` is None when that day lies
+    in the future. `last_scan` is what the local scan record holds and whether it was used
+    (None without that file). `changed` is None when HEAD could not be compared with the setup
+    commit."""
 
     state: str
     max_age_days: int
@@ -126,8 +133,9 @@ class Report:
             return [f"missing: this repository has no {SETUP_FILE}"]
         about = f"setup scanned {self.scanned}"
         if self.changed is not None:
+            ago = "in the future" if self.age_days is None else f"{_days(self.age_days)} ago"
             about += (
-                f" on {self.commit_date}, {_count(self.age_days or 0, 'day')} ago, and "
+                f" on {self.commit_date}, {ago}, and "
                 f"{_count(len(self.changed), 'file')} changed since"
             )
         reasons = [f"stale by {rule}: {detail}" for rule, detail, _ in self.stale]
@@ -199,7 +207,7 @@ def _recorded(root: Path, scanned: str, head: str) -> _Start:
         ).split()
         if found:
             return _Start(found[0], SETUP_FILE, float(found[1]))
-    return _Start(scanned, SETUP_FILE, (root / SETUP_FILE).stat().st_mtime)
+    return _Start(scanned, SETUP_FILE, (root / SETUP_FILE).stat().st_mtime, own=True)
 
 
 def _refused(root: Path, word: str, setup: str, head: str) -> str | None:
@@ -226,7 +234,19 @@ def _scan_time(path: Path, words: Sequence[str]) -> float | None:
     return (when if when.tzinfo else when.replace(tzinfo=UTC)).timestamp()
 
 
-def _last_scan(root: Path, setup: str, head: str) -> _Record | None:
+def _bad_time(words: Sequence[str], at: float | None, now: float) -> str | None:
+    """Why the time of the local scan record cannot be used, or None when it can. A time later
+    than `now` would make setup look younger than it can be."""
+    if at is None:
+        shown = secret_scan.redact(words[1])[:40]
+        return f"the time after its SHA, {shown}, is no ISO 8601 time"
+    if at > now:
+        when = datetime.fromtimestamp(at, UTC).isoformat(timespec="seconds")
+        return f"its time, {when}, lies in the future"
+    return None
+
+
+def _last_scan(root: Path, setup: str, head: str, now: float) -> _Record | None:
     """What `<git-common-dir>/gauntlet/last_scan` holds, whether its commit is used in place of
     the setup commit, and the reason when it is not. None when there is no such file."""
     path = git_ops.common_dir(root) / "gauntlet" / LAST_SCAN
@@ -238,18 +258,15 @@ def _last_scan(root: Path, setup: str, head: str) -> _Record | None:
     except (OSError, UnicodeDecodeError) as error:
         return _Record(None, f"it cannot be read: {error}")
     word = (words or [""])[0].lower()
-    reason = _refused(root, word, setup, head)
-    if reason is None and at is None:
-        shown = secret_scan.redact(words[1])[:40]
-        reason = f"the time after its SHA, {shown}, is no ISO 8601 time"
+    reason = _refused(root, word, setup, head) or _bad_time(words, at, now)
     return _Record(word if _SHA.fullmatch(word) else None, reason, at or 0.0)
 
 
-def _start(root: Path, scanned: str, head: str) -> tuple[_Start, _Record | None]:
+def _start(root: Path, scanned: str, head: str, now: float) -> tuple[_Start, _Record | None]:
     """Where the comparison starts and what the local scan record holds. A record that is used
     gives the commit, and the later of its time and the time of the setup commit."""
     start = _recorded(root, scanned, head)
-    record = _last_scan(root, start.commit, head)
+    record = _last_scan(root, start.commit, head, now)
     if record and record.sha and record.reason is None:
         start = _Start(record.sha, LAST_SCAN, max(start.at, record.at))
     return start, record
@@ -295,10 +312,20 @@ def _only_setup_parts(root: Path, commit: str, head: str, path: str) -> bool:
     return check_files.only_setup_parts_changed(path, then, now)
 
 
-def changes(root: Path, settings: Config, commit: str, head: str) -> list[Change]:
+def _by_setup(
+    root: Path, commit: str, head: str, paths: Sequence[str], rule_dirs: Sequence[str]
+) -> bool:
+    """Whether a file that changed while setup had no commit of its own is one setup wrote: a
+    lint configuration, a git hook, or a manifest that differs only in the parts setup writes."""
+    if all(check_files.written_by_setup(path, rule_dirs) for path in paths):
+        return True
+    return _only_setup_parts(root, commit, head, paths[-1])
+
+
+def changes(root: Path, settings: Config, commit: str, head: str, own: bool) -> list[Change]:
     """The files that differ between `commit` and `head`, a renamed file once under its new
-    name, without the files that Gauntlet's own setup and learn skills write and without a
-    manifest of which only the parts they write changed."""
+    name. What only Gauntlet's setup and learn skills write is never among them. With `own`,
+    for the commits setup itself made, what setup writes beside that is left out as well."""
     try:
         rule_dirs = rules.folders(root)
     except UsageError:
@@ -306,8 +333,8 @@ def changes(root: Path, settings: Config, commit: str, head: str) -> list[Change
     found: list[Change] = []
     for status, old, new in _entries(root, commit, head):
         paths = tuple(dict.fromkeys((old, new)))
-        by_setup = all(check_files.written_by_setup(path, rule_dirs) for path in paths)
-        if not by_setup and not _only_setup_parts(root, commit, head, new):
+        ignored = all(check_files.written_by_gauntlet(path, rule_dirs) for path in paths)
+        if not ignored and not (own and _by_setup(root, commit, head, paths, rule_dirs)):
             kind = _kind(paths, settings.source_exts)
             was = old if old != new else None
             found.append(Change(new, _STATUS.get(status, "modified"), kind, was))
@@ -318,11 +345,27 @@ def _count(count: float, noun: str) -> str:
     return f"{count:g} {noun}" if count == 1 else f"{count:g} {noun}s"
 
 
+def _days(count: float) -> str:
+    return _count(count, "day")
+
+
 def _paths(found: Sequence[Change], kind: str) -> tuple[str, ...]:
     return tuple(change.path for change in found if change.kind == kind)
 
 
-def _stale(found: Sequence[Change], age: float, max_days: int) -> Iterator[Stale]:
+def _too_old(age: float | None, max_days: int) -> tuple[str, str] | None:
+    """(rule, why) when changed source files make a setup of this age stale. `age` is None when
+    the time setup ran lies in the future: then its age cannot be known, and changed source
+    files count as they do for an old setup."""
+    if age is None:
+        return AGE_UNKNOWN, "the age of setup is not known: the time it ran lies in the future"
+    if age > max_days * DAY:
+        old = f"setup is {age / DAY:.1f} days old, more than setupMaxAgeDays ({max_days})"
+        return SOURCES_OLD, old
+    return None
+
+
+def _stale(found: Sequence[Change], age: float | None, max_days: int) -> Iterator[Stale]:
     configs, sources = _paths(found, "config"), _paths(found, "source")
     if configs:
         detail = (
@@ -330,12 +373,10 @@ def _stale(found: Sequence[Change], age: float, max_days: int) -> Iterator[Stale
             f"{_count(len(configs), 'file')}"
         )
         yield Stale(CONFIG_CHANGED, detail, configs)
-    if sources and age > max_days * DAY:
-        detail = (
-            f"{_count(len(sources), 'source file')} changed and setup is "
-            f"{age / DAY:.1f} days old, more than setupMaxAgeDays ({max_days})"
-        )
-        yield Stale(SOURCES_OLD, detail, sources)
+    old = _too_old(age, max_days)
+    if sources and old:
+        detail = f"{_count(len(sources), 'source file')} changed and {old[1]}"
+        yield Stale(old[0], detail, sources)
 
 
 def _unusable(root: Path, scanned: str, head: str) -> Stale | None:
@@ -371,9 +412,9 @@ def check(root: Path, settings: Config, now: float) -> Report:
     broken = _unusable(root, scanned, head)
     if broken:
         return Report("stale", max_days, head, scanned, SETUP_FILE, stale=(broken,))
-    start, record = _start(root, scanned, head)
-    found = changes(root, settings, start.commit, head)
-    age = now - start.at
+    start, record = _start(root, scanned, head, now)
+    found = changes(root, settings, start.commit, head, start.own)
+    age = now - start.at if start.at <= now else None
     stale = tuple(_stale(found, age, max_days))
     return Report(
         state="stale" if stale else "fresh",
@@ -383,7 +424,7 @@ def check(root: Path, settings: Config, now: float) -> Report:
         source=start.source,
         commit=start.commit,
         commit_date=datetime.fromtimestamp(start.at, UTC).date().isoformat(),
-        age_days=round(age / DAY, 1),
+        age_days=None if age is None else round(age / DAY, 1),
         stale=stale,
         changed=tuple(found),
         last_scan=record.as_json() if record else None,

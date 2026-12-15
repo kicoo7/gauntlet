@@ -1275,25 +1275,35 @@ gauntlet-next check-freshness --json
 
 Setup then commits that file together with whatever else it wrote. The commit that brought the SHA into `.gauntlet/setup.md` is the setup commit, and the check counts from it: the changed files are the ones that differ between the setup commit and `HEAD`, and the age of setup is the time since the setup commit was made. So what setup itself committed is no change, and setup that ran today on old code is not old. A later edit of the notes that keeps line 1 does not move the setup commit. While `.gauntlet/setup.md` is new or changed and not committed yet, setup has no commit: the check then counts the files from the scanned commit and the age from the time the file was written.
 
-A setup run that changed no tracked file records itself in `<git-common-dir>/gauntlet/last_scan` instead: the SHA of the commit it scanned as the first word and, after it, the time it ran as an ISO 8601 time such as `2026-12-15T09:30:00Z` (UTC when it names no zone). Without a time, the time the file was written counts. That commit is used in place of the setup commit when it is the setup commit or comes after it in history and leads to `HEAD`, and the age is then the time since that scan. A record that names anything else is left unused, and `lastScan.reason` says why.
+Setup should therefore commit `.gauntlet/setup.md` last, or in one commit with everything else it writes. A lint configuration that setup commits after the setup commit reads as a change a developer made.
+
+A setup run that changed no tracked file records itself in `<git-common-dir>/gauntlet/last_scan` instead: the SHA of the commit it scanned as the first word and, after it, the time it ran as an ISO 8601 time such as `2026-12-15T09:30:00Z` (UTC when it names no zone). Without a time, the time the file was written counts. That commit is used in place of the setup commit when it is the setup commit or comes after it in history and leads to `HEAD`, and the age is then the time since that scan. A record that names anything else is left unused, and `lastScan.reason` says why. So is a record whose time lies in the future, because it would make setup look younger than it can be.
+
+When the time setup itself ran lies in the future, as after a commit made with a wrong clock, its age cannot be known: `ageDays` is `null`, and changed source files make setup stale as they do for an old setup (rule `setup-age-unknown`).
 
 **The state** is one of three:
 
 | State | When |
 |---|---|
 | `missing` | The checkout has no `.gauntlet/setup.md` |
-| `stale` | A manifest or a tool configuration changed since the setup commit (rule `config-changed`). Or source files changed and setup ran more than `setupMaxAgeDays` days ago (rule `sources-changed-past-max-age`). Or the scanned commit does not lead to `HEAD` (rule `history-rewritten`) or is not in the repository (rule `setup-commit-unknown`), as after a rebase or in a shallow clone |
+| `stale` | A manifest or a tool configuration changed since the setup commit (rule `config-changed`). Or source files changed and setup ran more than `setupMaxAgeDays` days ago (rule `sources-changed-past-max-age`), or at a time that lies in the future (rule `setup-age-unknown`). Or the scanned commit does not lead to `HEAD` (rule `history-rewritten`) or is not in the repository (rule `setup-commit-unknown`), as after a rebase or in a shallow clone |
 | `fresh` | Anything else |
 
-A manifest or tool configuration is a `package.json`, a `pyproject.toml`, a `requirements*.txt`, the lock file of a package manager, or one of the lint, format, type, test, coverage and CI files that [`checks-unchanged`](#anti-cheat-checks) protects, such as `tsconfig*.json`, `vitest.config.*`, `pytest.ini` and `.github/workflows/`. A source file is a file with an extension in `sourceExts`. Any other file, such as a document, never makes setup stale.
+A manifest or tool configuration is a `package.json`, a `pyproject.toml`, a `requirements*.txt`, the lock file of a package manager, a git hook file (`.husky/`, `lefthook.*`, `.pre-commit-config.yaml`, `.lintstagedrc*`), or one of the lint, format, type, test, coverage and CI files that [`checks-unchanged`](#anti-cheat-checks) protects, such as `eslint.config.*`, `ruff.toml`, `tsconfig*.json`, `vitest.config.*`, `pytest.ini` and `.github/workflows/`. A source file is a file with an extension in `sourceExts`. Any other file, such as a document, never makes setup stale.
 
-**The changed files** are every file that differs between the setup commit and `HEAD`, a renamed file once under its new name. What the setup and learn skills write themselves is left out and never makes setup stale:
+**The changed files** are every file that differs between the setup commit and `HEAD`, a renamed file once under its new name.
 
-- `.gauntlet.json`, everything in `.gauntlet/`, `sgconfig.yml` and the rule folders it names, the configuration files of oxlint, ruff and ESLint, and the git hook files (`.husky/`, `lefthook.*`, `.pre-commit-config.yaml`, `.lintstagedrc*`);
+What only the setup and learn skills write is always left out and never makes setup stale, also when it changes after the setup commit: `.gauntlet.json`, everything in `.gauntlet/`, `sgconfig.yml` and the rule folders it names.
+
+What setup writes among the files a developer keeps on changing is setup's own only in the commits setup made. Those commits lie before the setup commit, so they are not compared at all. After the setup commit, a new or edited `eslint.config.*`, `.oxlintrc*`, `ruff.toml` or hook file is a changed tool configuration, and so is a `package.json` or `pyproject.toml` with another `eslintConfig`, `lint-staged`, `husky` key, `prepare` script or `[tool.ruff]` table.
+
+While `.gauntlet/setup.md` is not committed yet, the commits after the scanned commit may be the ones setup made. Only then these are left out as well:
+
+- the configuration files of oxlint, ruff and ESLint, and the git hook files;
 - a `package.json` that both commits hold and that differs only in its `eslintConfig`, `lint-staged` or `husky` key or in its `prepare` script;
 - a `pyproject.toml` that both commits hold and that differs only in its `[tool.ruff]` tables.
 
-Any other change to a manifest counts, such as a new dependency or another test script, and so does a manifest that is new, removed, renamed or does not parse.
+Any other change to a manifest counts there too, such as a new dependency or another test script, and so does a manifest that is new, removed, renamed or does not parse.
 
 With `--json` the command prints one object:
 
@@ -1331,10 +1341,10 @@ With `--json` the command prints one object:
 | `setupCommit` | The commit the changed files are counted from: the setup commit, the scanned commit while `.gauntlet/setup.md` is not committed, or the commit of `last_scan`. `null` when setup is stale because the scanned commit cannot be compared with `HEAD` |
 | `setupSource` | The file that decided it: `.gauntlet/setup.md` or `last_scan` |
 | `setupCommitDate` | The day setup ran, in UTC: the day the setup commit was made, the file was written or the recorded scan ran |
-| `ageDays` | Days since then, to one decimal |
+| `ageDays` | Days since then, to one decimal. `null` when that day lies in the future |
 | `setupMaxAgeDays` | The age limit in use, from `.gauntlet.json` or the default |
 | `stale` | One entry for each rule that makes setup stale, with the files behind it. Empty when setup is fresh |
-| `changed` | The changed files, sorted by path. `status` is `added`, `modified`, `deleted` or `renamed` (then `from` holds the old path), and `kind` is `config`, `source` or `other`. `null` when the setup commit could not be compared with `HEAD` |
+| `changed` | The changed files, sorted by path. `status` is `added`, `modified`, `deleted` or `renamed` (then `from` holds the old path), and `kind` is `config`, `source` or `other`. `null` when the setup commit could not be compared with `HEAD`. A secret in a file name is shown as `[redacted]`, as in [the scan](#the-repository-scan) |
 | `lastScan` | `null` without a `last_scan` file, else its `sha`, whether it was `used`, and the `reason` when it was not |
 
 When setup is `missing`, every key but `state` and `setupMaxAgeDays` is `null` or empty. Without `--json` the command prints the state on the first line, then one line for each rule and for each changed file.

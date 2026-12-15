@@ -262,14 +262,61 @@ def test_setup_is_stale_only_once_the_commit_is_older_than_the_limit(js_repo: Re
 
     at_the_limit = freshness.check(js_repo.root, settings, committed + 7 * DAY)
     past_it = freshness.check(js_repo.root, settings, committed + 7 * DAY + 1)
-    before_the_commit = freshness.check(js_repo.root, settings, committed - DAY)
+    at_the_commit = freshness.check(js_repo.root, settings, committed)
 
     half_a_day_later = freshness.check(js_repo.root, settings, committed + 1.5 * DAY)
 
     assert (half_a_day_later.state, half_a_day_later.age_days) == ("fresh", 1.5)
     assert (at_the_limit.state, at_the_limit.age_days) == ("fresh", 7.0)
     assert (past_it.state, past_it.max_age_days) == ("stale", 7)
-    assert (before_the_commit.state, before_the_commit.age_days) == ("fresh", -1.0)
+    assert (at_the_commit.state, at_the_commit.age_days) == ("fresh", 0.0)
+
+
+def test_a_setup_commit_from_the_future_has_no_age_and_changed_sources_make_it_stale(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    record_setup(js_repo)
+    js_repo.write(SETUP, f"<!-- scanned: {js_repo.head()} -->\n# Setup\n")
+    ahead = int(time.time()) + 400 * DAY
+    commit_at(js_repo, "Scan again", f"{ahead} +0000")
+    day = time.strftime("%Y-%m-%d", time.gmtime(ahead))
+
+    nothing_changed = report(run_cli, js_repo)
+    change(js_repo, "docs/orders.md", "src/orders.ts", "src/refunds.ts")
+    as_json = run_cli("check-freshness", "--json", cwd=js_repo.root)
+    as_lines = run_cli("check-freshness", cwd=js_repo.root)
+
+    found = json.loads(as_json.out)
+    assert (nothing_changed["state"], nothing_changed["ageDays"]) == ("fresh", None)
+    assert (found["state"], found["ageDays"], found["setupCommitDate"]) == ("stale", None, day)
+    assert found["stale"] == [
+        {
+            "rule": "setup-age-unknown",
+            "detail": "2 source files changed and the age of setup is not known: the time it "
+            "ran lies in the future",
+            "files": ["src/orders.ts", "src/refunds.ts"],
+        }
+    ]
+    assert "setup is stale (setup-age-unknown)" in as_json.next_lines[0]
+    assert as_lines.out.splitlines()[0] == (
+        f"stale: setup scanned {found['scannedCommit']} on {day}, in the future, and "
+        "3 files changed since"
+    )
+
+
+def test_setup_notes_written_in_the_future_and_not_committed_have_no_age(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    scanned = js_repo.head()
+    change(js_repo, "src/orders.ts")
+    js_repo.write(SETUP, f"<!-- scanned: {scanned} -->\n# Setup\n")
+    ahead = time.time() + 2 * DAY
+    os.utime(js_repo.root / SETUP, (ahead, ahead))
+
+    found = report(run_cli, js_repo)
+
+    assert (found["state"], found["ageDays"]) == ("stale", None)
+    assert [entry["rule"] for entry in found["stale"]] == ["setup-age-unknown"]
 
 
 def test_the_day_of_the_setup_commit_is_the_day_in_utc_not_in_the_zone_of_the_commit(
@@ -422,17 +469,48 @@ select = ["B006"]
 """
 
 
+SETUP_FILES = {
+    ".oxlintrc.json": "{}\n",
+    "oxlint.config.ts": "export default {};\n",
+    "ruff.toml": "line-length = 100\n",
+    "packages/api/.ruff.toml": "line-length = 100\n",
+    "eslint.config.js": "export default [];\n",
+    ".eslintrc.json": "{}\n",
+    ".husky/pre-commit": "gauntlet-next gate --hook\n",
+    "lefthook.yml": "pre-commit:\n  commands: {}\n",
+    ".pre-commit-config.yaml": "repos: []\n",
+}
+GAUNTLET_FILES = {
+    ".gauntlet.json": '{"crapMax": 8}\n',
+    ".gauntlet/memory/orders.md": "# Orders\n",
+    "sgconfig.yml": "ruleDirs:\n  - rules\n  - lint/custom\n",
+    "rules/no-raw-fetch.yml": "id: no-raw-fetch\n",
+    "rules/__tests__/no-raw-fetch-test.yml": "id: no-raw-fetch\n",
+    "lint/custom/no-sleep.yml": "id: no-sleep\n",
+}
+PLAIN_PYPROJECT = '[project]\nname = "shop-tools"\ndependencies = ["httpx>=0.27"]\n'
+
+
+def write_all(repo: Repo, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        repo.write(name, text)
+
+
+def set_up(repo: Repo) -> None:
+    """Write what setup writes beside its notes: its own files, the lint configurations, the
+    hooks and its parts of the two manifests."""
+    write_all(repo, {**GAUNTLET_FILES, **SETUP_FILES})
+    repo.write("pyproject.toml", SETUP_PYPROJECT)
+    repo.write("package.json", json.dumps(SETUP_PACKAGE))
+
+
 def test_what_the_setup_commit_itself_writes_leaves_setup_fresh_and_a_new_dependency_does_not(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
-    js_repo.write(
-        "pyproject.toml", '[project]\nname = "shop-tools"\ndependencies = ["httpx>=0.27"]\n'
-    )
+    js_repo.write("pyproject.toml", PLAIN_PYPROJECT)
     scanned = js_repo.commit("Add the tools")
     js_repo.write(SETUP, f"<!-- scanned: {scanned} -->\n# Setup\n")
-    js_repo.write(".gauntlet.json", '{"commands": {"test": "npm test"}}')
-    js_repo.write("pyproject.toml", SETUP_PYPROJECT)
-    js_repo.write("package.json", json.dumps(SETUP_PACKAGE))
+    set_up(js_repo)
     js_repo.commit("Set up Gauntlet")
 
     after_setup = report(run_cli, js_repo)
@@ -445,26 +523,128 @@ def test_what_the_setup_commit_itself_writes_leaves_setup_fresh_and_a_new_depend
     assert after_a_dependency["stale"][0]["files"] == ["package.json"]
 
 
-def test_a_manifest_that_changed_after_setup_only_in_what_setup_writes_is_no_change(
+def test_setup_that_commits_its_files_first_and_its_notes_last_is_fresh(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
+    js_repo.write("pyproject.toml", PLAIN_PYPROJECT)
+    scanned = js_repo.commit("Add the tools")
+    set_up(js_repo)
+    js_repo.commit("Add the lint rules and the hooks")
+    before_the_notes = js_repo.head()
+    js_repo.write(SETUP, f"<!-- scanned: {scanned} -->\n# Setup\n")
+    recorded = js_repo.commit("Add the setup notes")
+
+    found = report(run_cli, js_repo)
+
+    assert before_the_notes != recorded
+    assert (found["scannedCommit"], found["setupCommit"]) == (scanned, recorded)
+    assert (found["state"], found["changed"]) == ("fresh", [])
+
+
+def test_while_the_setup_notes_are_not_committed_what_setup_committed_is_no_change(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.write("pyproject.toml", PLAIN_PYPROJECT)
+    before = {**SETUP_PACKAGE, "scripts": {"test": "vitest run"}}
+    del before["lint-staged"]
+    js_repo.write("package.json", json.dumps(before))
+    scanned = js_repo.commit("Add the tools")
+    set_up(js_repo)
+    js_repo.commit("Add the lint rules and the hooks")
+    js_repo.write(SETUP, f"<!-- scanned: {scanned} -->\n# Setup\n")
+
+    after_setup = report(run_cli, js_repo)
+    js_repo.write("pyproject.toml", SETUP_PYPROJECT.replace("0.27", "0.28"))
+    js_repo.git("add", "pyproject.toml")
+    js_repo.git("commit", "--quiet", "--message", "Raise httpx")
+    after_a_dependency = report(run_cli, js_repo)
+
+    assert (after_setup["setupCommit"], after_setup["state"]) == (scanned, "fresh")
+    assert after_setup["changed"] == []
+    assert after_a_dependency["state"] == "stale"
+    assert paths(after_a_dependency) == ["pyproject.toml"]
+
+
+PART_EDITS = {
+    "the ruff table": ("pyproject.toml", SETUP_PYPROJECT.replace('"B006"', '"B006", "B904"')),
+    "a new ruff table": ("pyproject.toml", SETUP_PYPROJECT + "[tool.ruff.format]\n"),
+    "lint-staged": (
+        "package.json",
+        json.dumps({**SETUP_PACKAGE, "lint-staged": {"*.ts": "oxlint --deny-warnings"}}),
+    ),
+    "eslintConfig": ("package.json", json.dumps({**SETUP_PACKAGE, "eslintConfig": {"root": True}})),
+    "husky": (
+        "package.json",
+        json.dumps({**SETUP_PACKAGE, "husky": {"hooks": {"pre-commit": "npm test"}}}),
+    ),
+    "the prepare script": (
+        "package.json",
+        json.dumps(
+            {**SETUP_PACKAGE, "scripts": {"test": "vitest run", "prepare": "lefthook install"}}
+        ),
+    ),
+}
+
+
+@pytest.mark.parametrize("part", sorted(PART_EDITS))
+def test_an_edit_after_the_setup_commit_of_a_part_setup_wrote_in_a_manifest_makes_setup_stale(
+    js_repo: Repo, run_cli: RunCli, part: str
+) -> None:
+    name, text = PART_EDITS[part]
     js_repo.write("pyproject.toml", SETUP_PYPROJECT)
     js_repo.write("package.json", json.dumps(SETUP_PACKAGE))
     js_repo.commit("Add the tools")
     record_setup(js_repo)
-    js_repo.write("pyproject.toml", SETUP_PYPROJECT.replace('"B006"', '"B006", "B904"'))
-    learned = {**SETUP_PACKAGE, "lint-staged": {"*.ts": "oxlint --deny-warnings"}}
-    js_repo.write("package.json", json.dumps(learned))
-    js_repo.commit("Learn a rule")
+    js_repo.write(name, text)
+    js_repo.commit("Change the lint rules")
 
-    after_a_rule = report(run_cli, js_repo)
-    js_repo.write("pyproject.toml", SETUP_PYPROJECT.replace("0.27", "0.28"))
-    js_repo.commit("Raise httpx")
-    after_a_dependency = report(run_cli, js_repo)
+    found = report(run_cli, js_repo)
 
-    assert (after_a_rule["state"], after_a_rule["changed"]) == ("fresh", [])
-    assert after_a_dependency["state"] == "stale"
-    assert paths(after_a_dependency) == ["pyproject.toml"]
+    assert found["state"] == "stale"
+    assert [(entry["rule"], entry["files"]) for entry in found["stale"]] == [
+        ("config-changed", [name])
+    ]
+    assert found["changed"] == [{"path": name, "status": "modified", "kind": "config"}]
+
+
+@pytest.mark.parametrize("part", sorted(PART_EDITS))
+def test_the_same_edit_is_no_change_while_the_setup_notes_are_not_committed(
+    js_repo: Repo, run_cli: RunCli, part: str
+) -> None:
+    name, text = PART_EDITS[part]
+    js_repo.write("pyproject.toml", SETUP_PYPROJECT)
+    js_repo.write("package.json", json.dumps(SETUP_PACKAGE))
+    scanned = js_repo.commit("Add the tools")
+    js_repo.write(name, text)
+    js_repo.commit("Change the lint rules")
+    js_repo.write(SETUP, f"<!-- scanned: {scanned} -->\n# Setup\n")
+
+    found = report(run_cli, js_repo)
+
+    assert (found["state"], found["changed"]) == ("fresh", [])
+
+
+@pytest.mark.parametrize("name", sorted(SETUP_FILES))
+def test_a_lint_configuration_or_a_hook_that_is_new_or_edited_after_the_setup_commit_is_a_change(
+    js_repo: Repo, run_cli: RunCli, name: str
+) -> None:
+    commit_days_ago(js_repo, "Tidy up", days=20)
+    record_setup(js_repo)
+    js_repo.write(name, SETUP_FILES[name])
+    js_repo.commit("Add a configuration")
+    new = report(run_cli, js_repo)
+    record_setup(js_repo)
+    js_repo.write(name, SETUP_FILES[name] + "\n")
+    js_repo.commit("Edit the configuration")
+    edited = report(run_cli, js_repo)
+
+    assert new["changed"] == [{"path": name, "status": "added", "kind": "config"}]
+    assert edited["changed"] == [{"path": name, "status": "modified", "kind": "config"}]
+    for found in (new, edited):
+        assert found["state"] == "stale"
+        assert [(entry["rule"], entry["files"]) for entry in found["stale"]] == [
+            ("config-changed", [name])
+        ]
 
 
 @pytest.mark.parametrize("name", ["package.json", "pyproject.toml"])
@@ -474,7 +654,7 @@ def test_a_manifest_that_is_new_removed_or_renamed_since_setup_is_a_change(
     text = '{{"name": "{}"}}\n' if name == "package.json" else '[project]\nname = "{}"\n'
     js_repo.write(f"tools/{name}", text.format("tools"))
     js_repo.write(f"apps/web/{name}", text.format("web"))
-    js_repo.commit("Add two packages")
+    scanned = js_repo.commit("Add two packages")
     record_setup(js_repo)
     js_repo.write(f"services/api/{name}", text.format("api"))
     js_repo.git("rm", "--quiet", f"tools/{name}")
@@ -482,8 +662,11 @@ def test_a_manifest_that_is_new_removed_or_renamed_since_setup_is_a_change(
     js_repo.commit("Move the packages")
 
     found = report(run_cli, js_repo)
+    js_repo.write(SETUP, f"<!-- scanned: {scanned} -->\n# Setup\n\nScanned again.\n")
+    before_the_notes_are_committed = report(run_cli, js_repo)
 
-    assert found["state"] == "stale"
+    assert found["state"] == before_the_notes_are_committed["state"] == "stale"
+    assert found["changed"] == before_the_notes_are_committed["changed"]
     assert [(entry["path"], entry["status"]) for entry in found["changed"]] == [
         (f"apps/shop/{name}", "renamed"),
         (f"services/api/{name}", "added"),
@@ -632,6 +815,59 @@ def test_a_password_in_a_url_after_the_sha_of_a_last_scan_is_hidden(
     assert found["lastScan"]["reason"] == (
         "the time after its SHA, redis://:[redacted]@cache, is no ISO 8601 time"
     )
+
+
+def test_a_last_scan_with_a_time_in_the_future_is_not_used(js_repo: Repo, run_cli: RunCli) -> None:
+    commit_days_ago(js_repo, "Tidy up", days=9)
+    scanned = record_setup(js_repo)
+    recorded = js_repo.head()
+    change(js_repo, "src/orders.ts")
+    record_last_scan(js_repo, f"{js_repo.head()} 2100-01-01T12:00:00Z\n")
+
+    found = report(run_cli, js_repo)
+
+    assert found["lastScan"] == {
+        "sha": js_repo.head(),
+        "used": False,
+        "reason": "its time, 2100-01-01T12:00:00+00:00, lies in the future",
+    }
+    assert (found["scannedCommit"], found["setupCommit"]) == (scanned, recorded)
+    assert (found["setupSource"], found["ageDays"], found["state"]) == (SETUP, 9.0, "stale")
+    assert paths(found) == ["src/orders.ts"]
+
+
+def test_a_last_scan_without_a_time_whose_file_was_written_in_the_future_is_not_used(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    commit_days_ago(js_repo, "Tidy up", days=9)
+    record_setup(js_repo)
+    change(js_repo, "src/orders.ts")
+    record_last_scan(js_repo, f"{js_repo.head()}\n", days=-2)
+
+    found = report(run_cli, js_repo)
+
+    reason = found["lastScan"]["reason"]
+    assert found["lastScan"]["used"] is False
+    assert reason.startswith("its time, 20") and reason.endswith("+00:00, lies in the future")
+    assert (found["setupSource"], found["ageDays"], found["state"]) == (SETUP, 9.0, "stale")
+
+
+def test_a_last_scan_is_used_up_to_the_second_the_check_runs_in(js_repo: Repo) -> None:
+    record_setup(js_repo)
+    now = int(time.time()) + 100
+    settings = config.load(js_repo.root)
+
+    record_last_scan(js_repo, f"{js_repo.head()} {datetime.fromtimestamp(now, UTC).isoformat()}\n")
+    at_that_second = freshness.check(js_repo.root, settings, now)
+    a_second_before = freshness.check(js_repo.root, settings, now - 1)
+
+    assert (at_that_second.source, at_that_second.age_days) == ("last_scan", 0.0)
+    assert a_second_before.source == SETUP
+    assert a_second_before.last_scan == {
+        "sha": js_repo.head(),
+        "used": False,
+        "reason": f"its time, {datetime.fromtimestamp(now, UTC).isoformat()}, lies in the future",
+    }
 
 
 def test_a_last_scan_with_an_older_time_than_the_setup_commit_does_not_make_setup_older(
@@ -866,36 +1102,34 @@ def test_a_configuration_renamed_to_another_name_still_counts_as_a_changed_confi
     ]
 
 
-OWN_FILES = {
-    ".gauntlet.json": '{"crapMax": 8}\n',
-    ".gauntlet/memory/orders.md": "# Orders\n",
-    "sgconfig.yml": "ruleDirs:\n  - rules\n  - lint/custom\n",
-    "rules/no-raw-fetch.yml": "id: no-raw-fetch\n",
-    "rules/__tests__/no-raw-fetch-test.yml": "id: no-raw-fetch\n",
-    "lint/custom/no-sleep.yml": "id: no-sleep\n",
-    ".oxlintrc.json": "{}\n",
-    "ruff.toml": "line-length = 100\n",
-    "packages/api/.ruff.toml": "line-length = 100\n",
-    "eslint.config.js": "export default [];\n",
-    ".eslintrc.json": "{}\n",
-    ".husky/pre-commit": "gauntlet-next gate --hook\n",
-    "lefthook.yml": "pre-commit:\n  commands: {}\n",
-    ".pre-commit-config.yaml": "repos: []\n",
-}
-
-
-def test_the_files_setup_and_learn_write_are_not_listed_and_never_make_setup_stale(
+def test_what_only_setup_and_learn_write_is_never_listed_and_never_makes_setup_stale(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     commit_days_ago(js_repo, "Tidy up", days=20)
     record_setup(js_repo)
-    for name, text in OWN_FILES.items():
-        js_repo.write(name, text)
+    write_all(js_repo, GAUNTLET_FILES)
+    js_repo.commit("Learn a rule")
+    new = report(run_cli, js_repo)
+    write_all(js_repo, {name: text + "\n" for name, text in GAUNTLET_FILES.items()})
+    js_repo.write(SETUP, (js_repo.root / SETUP).read_text(encoding="utf-8") + "\nA note.\n")
+    js_repo.commit("Learn another rule")
+    edited = report(run_cli, js_repo)
+
+    assert (new["state"], new["changed"]) == ("fresh", [])
+    assert (edited["state"], edited["changed"]) == ("fresh", [])
+
+
+def test_while_the_setup_notes_are_not_committed_the_files_setup_writes_are_not_listed(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    scanned = commit_days_ago(js_repo, "Tidy up", days=20)
+    write_all(js_repo, {**GAUNTLET_FILES, **SETUP_FILES, "src/orders.ts": "export {};\n"})
     js_repo.commit("Set Gauntlet up")
+    js_repo.write(SETUP, f"<!-- scanned: {scanned} -->\n# Setup\n")
 
     found = report(run_cli, js_repo)
 
-    assert (found["state"], found["changed"]) == ("fresh", [])
+    assert (found["state"], paths(found)) == ("fresh", ["src/orders.ts"])
 
 
 def test_a_file_moved_out_of_the_rule_folder_is_listed(js_repo: Repo, run_cli: RunCli) -> None:

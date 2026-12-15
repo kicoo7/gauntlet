@@ -9,6 +9,7 @@ from gauntlet.check_files import (
     parts_changed,
     snapshot,
     snapshot_changed,
+    written_by_gauntlet,
     written_by_setup,
 )
 
@@ -135,33 +136,45 @@ def test_the_rule_folders_are_the_ones_given() -> None:
     assert kind("rules/no-raw-fetch.yml", ()) is None
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        ".gauntlet.json",
-        ".gauntlet/setup.md",
-        ".gauntlet/memory/decisions.md",
-        ".gauntlet/plan.md",
-        "sgconfig.yml",
-        "rules",
-        "rules/no-raw-fetch.yml",
-        "rules/__tests__/no-raw-fetch-test.yml",
-        ".oxlintrc.json",
-        "apps/web/.oxlintrc.json",
-        "oxlint.config.ts",
-        "ruff.toml",
-        "services/api/.ruff.toml",
-        "eslint.config.mjs",
-        "apps/web/.eslintrc.cjs",
-        ".pre-commit-config.yaml",
-        ".husky/pre-commit",
-        "lefthook.yml",
-        "lefthook-local.yml",
-        "apps/web/.lintstagedrc.json",
-    ],
-)
-def test_the_files_that_setup_and_learn_write_are_known(path: str) -> None:
+ONLY_GAUNTLET_WRITES = [
+    ".gauntlet.json",
+    ".gauntlet/setup.md",
+    ".gauntlet/memory/decisions.md",
+    ".gauntlet/plan.md",
+    "sgconfig.yml",
+    "rules",
+    "rules/no-raw-fetch.yml",
+    "rules/__tests__/no-raw-fetch-test.yml",
+]
+SETUP_ALSO_WRITES = [
+    ".oxlintrc.json",
+    "apps/web/.oxlintrc.json",
+    "oxlint.config.ts",
+    "ruff.toml",
+    "services/api/.ruff.toml",
+    "eslint.config.mjs",
+    "apps/web/.eslintrc.cjs",
+    ".pre-commit-config.yaml",
+    ".husky/pre-commit",
+    "lefthook.yml",
+    "lefthook-local.yml",
+    "apps/web/.lintstagedrc.json",
+]
+
+
+@pytest.mark.parametrize("path", [*ONLY_GAUNTLET_WRITES, *SETUP_ALSO_WRITES])
+def test_the_files_that_setup_writes_are_known(path: str) -> None:
     assert written_by_setup(path, RULES)
+
+
+@pytest.mark.parametrize("path", ONLY_GAUNTLET_WRITES)
+def test_the_files_that_only_setup_and_learn_write_are_known(path: str) -> None:
+    assert written_by_gauntlet(path, RULES)
+
+
+@pytest.mark.parametrize("path", SETUP_ALSO_WRITES)
+def test_a_lint_configuration_or_a_hook_is_not_a_file_that_only_gauntlet_writes(path: str) -> None:
+    assert not written_by_gauntlet(path, RULES)
 
 
 @pytest.mark.parametrize(
@@ -189,14 +202,16 @@ def test_the_files_that_setup_and_learn_write_are_known(path: str) -> None:
 )
 def test_any_other_file_is_not_written_by_setup(path: str) -> None:
     assert not written_by_setup(path, RULES)
+    assert not written_by_gauntlet(path, RULES)
 
 
 def test_the_rule_folders_that_setup_writes_are_the_ones_given() -> None:
     folders = ("lint/rules", "lint/tests")
 
-    assert written_by_setup("lint/rules/no-raw-fetch.yml", folders)
-    assert written_by_setup("lint/tests/no-raw-fetch-test.yml", folders)
-    assert not written_by_setup("rules/no-raw-fetch.yml", folders)
+    for written in (written_by_setup, written_by_gauntlet):
+        assert written("lint/rules/no-raw-fetch.yml", folders)
+        assert written("lint/tests/no-raw-fetch-test.yml", folders)
+        assert not written("rules/no-raw-fetch.yml", folders)
 
 
 SHOP_PACKAGE = {

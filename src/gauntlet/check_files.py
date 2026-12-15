@@ -108,9 +108,12 @@ PKG_KEYS = (
 # [tool.<name>*], and [tool.black] exactly
 PY_TABLES = ("pytest", "coverage", "ruff", "mypy", "pylint", "pyright", "flake8", "tox")
 RULES_CONFIG = "sgconfig.yml"
-SETUP_WRITES = (".gauntlet.json", ".gauntlet/**", RULES_CONFIG, *RULE_CONFIGS, *HOOKS)
-# What setup and learn write inside a manifest: some of `PKG_KEYS`, the script that installs
-# the git hooks, and some of `PY_TABLES`.
+# What only Gauntlet's setup and learn skills write, beside the folders of the custom lint
+# rules, and what setup writes once among the files a developer keeps on changing.
+GAUNTLET_WRITES = (".gauntlet.json", ".gauntlet/**", RULES_CONFIG)
+SETUP_WRITES = (*RULE_CONFIGS, *HOOKS)
+# What setup writes inside a manifest: some of `PKG_KEYS`, the script that installs the git
+# hooks, and some of `PY_TABLES`.
 SETUP_PKG_KEYS = ("eslintConfig", "lint-staged", "husky")
 SETUP_PKG_SCRIPTS = ("prepare",)
 SETUP_PY_TABLES = ("ruff",)
@@ -124,6 +127,7 @@ _KINDS = (
 )
 _PATTERNS = tuple((kind, tuple(glob_pattern(glob) for glob in globs)) for kind, globs in _KINDS)
 _SNAPSHOTS = tuple(glob_pattern(glob) for glob in SNAPSHOTS)
+_GAUNTLET_WRITES = tuple(glob_pattern(glob) for glob in GAUNTLET_WRITES)
 _SETUP_WRITES = tuple(glob_pattern(glob) for glob in SETUP_WRITES)
 _SNAP_ENTRY = re.compile(r"exports\[`((?:[^`\\]|\\.)*)`\]\s*=\s*`((?:[^`\\]|\\.)*)`;", re.S)
 _NAMED_ENTRIES = 2
@@ -200,12 +204,20 @@ def kind(path: str, rule_dirs: Sequence[str]) -> str | None:
     )
 
 
-def written_by_setup(path: str, rule_dirs: Sequence[str]) -> bool:
-    """Whether the path is one that Gauntlet's setup and learn skills write: `.gauntlet.json`,
-    anything in `.gauntlet/`, `sgconfig.yml` and the folders of the custom lint rules, the
-    configuration of oxlint, ruff and ESLint, and the git hook files."""
+def written_by_gauntlet(path: str, rule_dirs: Sequence[str]) -> bool:
+    """Whether the path is one that only Gauntlet's setup and learn skills write:
+    `.gauntlet.json`, anything in `.gauntlet/`, `sgconfig.yml` and the folders of the custom
+    lint rules."""
     in_rules = any(_inside(path, folder) for folder in rule_dirs)
-    return in_rules or any(glob.fullmatch(path) for glob in _SETUP_WRITES)
+    return in_rules or any(glob.fullmatch(path) for glob in _GAUNTLET_WRITES)
+
+
+def written_by_setup(path: str, rule_dirs: Sequence[str]) -> bool:
+    """Whether the path is one that Gauntlet's setup writes when it sets a repository up: what
+    `written_by_gauntlet` names, the configuration of oxlint, ruff and ESLint, and the git hook
+    files."""
+    by_gauntlet = written_by_gauntlet(path, rule_dirs)
+    return by_gauntlet or any(glob.fullmatch(path) for glob in _SETUP_WRITES)
 
 
 def snapshot(path: str) -> bool:
@@ -312,9 +324,9 @@ def _rest(path: str, text: str) -> dict[str, object] | None:
 
 def only_setup_parts_changed(path: str, then: str, now: str) -> bool:
     """Whether a `package.json` or a `pyproject.toml` differs between two contents only in what
-    Gauntlet's setup and learn skills write there: the `eslintConfig`, `lint-staged` and
-    `husky` keys and the `prepare` script, or the `[tool.ruff]` tables. A content that does
-    not parse counts as changed in full."""
+    Gauntlet's setup writes there: the `eslintConfig`, `lint-staged` and `husky` keys and the
+    `prepare` script, or the `[tool.ruff]` tables. A content that does not parse counts as
+    changed in full."""
     before = _rest(path, then)
     return before is not None and before == _rest(path, now)
 
