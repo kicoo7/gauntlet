@@ -26,11 +26,12 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next rule retire <id>` | Deletes a custom lint rule and its test file. |
 | `gauntlet-next models (--model <id> \| --family <name>) [--host <host>] [--json]` | Prints the model and the effort each role (`plan`, `code`, `review`) runs on, for the model family of the session. See [Models for each role](#models-for-each-role). |
 | `gauntlet-next models --check [--host <host>]` | Looks every role's model up in the model list a host prints, and exits with 1 when one is missing. |
+| `gauntlet-next init-scan [--json]` | Lists the facts of the repository that setup starts from. It changes no file of the checkout. See [The repository scan](#the-repository-scan). |
 | `gauntlet-next check-freshness [--json]` | Says whether the setup of the repository still describes its code, and lists the files that changed since setup. It writes no file. See [The freshness check](#the-freshness-check). |
 | `gauntlet-next hook-api` | Prints the hook API version. |
 | `gauntlet-next version` | Prints the version. |
 
-The other commands (`init-scan`, `checks`, `guard`, `stats`) are routed and answer "not built yet".
+The other commands (`checks`, `guard`, `stats`) are routed and answer "not built yet".
 
 Every command ends with one line on stderr that starts with `next: ` and tells the agent what to do next. Exit codes: `0` success, `1` a check failed, `2` wrong usage or environment, `3` stop and ask the user, `129`/`130`/`143` interrupted by `SIGHUP`/`SIGINT`/`SIGTERM` (after cleaning up throwaway trees and child process groups).
 
@@ -1114,6 +1115,31 @@ Not every built-in value is confirmed against its host yet. `agy models` confirm
 - how a subagent of Antigravity takes its effort. The `agy` command has an `--effort` flag of its own, so the model ID with the effort as its suffix is confirmed as an ID of the list and not yet as what a subagent reads.
 
 Exit codes of `gauntlet-next models`: `0` when the roles were printed, also when every role keeps the session model, and for `--check` when no checked host lacks a model, also when every host was skipped; `1` for `--check` when a model is missing or a list could not be read; `2` for a wrong command line, an unknown host and a wrong `~/.gauntlet/models.toml`. The `next:` line of `--check` counts the hosts that were checked and the ones that were skipped.
+
+## The repository scan
+
+`gauntlet-next init-scan` lists what a repository holds, so that the setup skill starts from facts and not from guesses. It reads the files git tracks, without the ones inside a `node_modules` or `.venv` folder, and changes no file of the checkout.
+
+```sh
+gauntlet-next init-scan --json
+```
+
+With `--json` the command prints one object with these keys. Without it, it prints one line for each value, with the keys that lead to the value joined by dots in front.
+
+| Key | What it holds |
+|---|---|
+| `head` | The commit `HEAD` is on, `null` in a repository without a commit |
+| `languages` | One entry for each language with tracked files, the one with the most files first: `language`, `files`, and the count for each of its `extensions` |
+| `packageManagers` | One entry for each package manager the repository shows signs of, with the `evidence`: its lock file, or the `packageManager` field of a `package.json`. Two managers are both listed |
+| `manifests` | Every `package.json`, `pyproject.toml` and `requirements*.txt` with its `path`, the `name` it gives the package and the names of the `dependencies` it declares (`null` when the file does not parse) |
+| `workspaces` | For each file that declares workspaces (`workspaces` in a `package.json`, a `pnpm-workspace.yaml`, `[tool.uv.workspace]` in a `pyproject.toml`): its `path`, the `globs` as written, and the manifests of the `members` they match |
+| `promptFiles` | Every tracked `CLAUDE.md`, `AGENTS.md` and `GEMINI.md`, in any folder, with its number of `lines`. A file that is a link has `linkTo` |
+| `linters` | The lint tools the repository already has (ESLint, oxlint, ruff, ast-grep, Biome, flake8, pylint): the `configs` found for each, and the manifests it is `declaredIn` |
+| `unread` | The files a fact needed and that could not be read or parsed, each with the `reason` |
+
+Every text the scan repeats from a file has its credentials replaced by `[redacted]`.
+
+The exit code is `0` when the scan ran, also when a file could not be read: `unread` and the `next:` line then say so. It is `2` outside a git checkout.
 
 ## The freshness check
 

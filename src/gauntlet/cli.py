@@ -22,6 +22,7 @@ from gauntlet import (
     plan_checks,
     rules,
     sabotage,
+    setup_scan,
     state,
 )
 from gauntlet import plan as plan_file
@@ -33,7 +34,6 @@ from gauntlet.plan import Absent
 PROG = "gauntlet-next"
 HOOK_API = 2
 NOT_BUILT = (
-    "init-scan",
     "checks",
     "guard",
     "stats",
@@ -260,6 +260,10 @@ def _models(args: argparse.Namespace) -> Outcome:
     return Outcome(EXIT_OK if verdict.ok else EXIT_CHECK_FAILED, verdict.next_step)
 
 
+def _init_scan(args: argparse.Namespace) -> Outcome:
+    return Outcome(EXIT_OK, setup_scan.run(config.repo_root(), args.json))
+
+
 def _check_freshness(args: argparse.Namespace) -> Outcome:
     root = config.repo_root()
     return Outcome(EXIT_OK, freshness.run(root, config.load(root), args.json))
@@ -286,6 +290,7 @@ _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "sabotage": _sabotage,
     "exclude-local": _exclude_local,
     "models": _models,
+    "init-scan": _init_scan,
     "check-freshness": _check_freshness,
     "hook-api": _hook_api,
     "version": _version,
@@ -439,6 +444,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     models.add_arguments(
         commands.add_parser("models", help="print the model and the effort of each role")
+    )
+    _add_json_option(
+        commands.add_parser("init-scan", help="list the facts of the repository for setup")
     )
     _add_json_option(
         commands.add_parser(
