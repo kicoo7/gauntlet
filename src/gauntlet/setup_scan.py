@@ -9,7 +9,15 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, cast
 
-from gauntlet import git_ops, manifests, scan_files, scan_git, scan_scripts, secret_scan
+from gauntlet import (
+    git_ops,
+    manifests,
+    scan_files,
+    scan_git,
+    scan_hooks,
+    scan_scripts,
+    secret_scan,
+)
 from gauntlet.gate_checks import matches_any
 from gauntlet.scan_files import Checkout, folder_of, items, strings, table
 
@@ -264,7 +272,8 @@ def scan(root: Path) -> Scan:
         "workspaces": _workspaces(tree),
         "scripts": scan_scripts.candidates(tree),
         "promptFiles": _prompt_files(tree),
-        "git": scan_git.facts(tree),
+        "git": {**scan_git.facts(tree), "hooksPath": scan_hooks.hooks_path(tree)},
+        "hooks": scan_hooks.hooks(tree),
         "linters": _linters(tree, found),
     }
     facts["unread"] = [

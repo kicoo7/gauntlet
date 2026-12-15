@@ -249,4 +249,5 @@ def test_a_repository_without_a_commit_has_no_subjects_and_no_branches(
         "branches": {"read": 0, "prefixes": [], "unprefixed": 0},
         "commitSubjects": {"read": 0, "styles": []},
         "prTemplates": [],
+        "hooksPath": None,
     }

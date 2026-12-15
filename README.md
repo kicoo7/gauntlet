@@ -1136,6 +1136,7 @@ With `--json` the command prints one object with these keys. Without it, it prin
 | `scripts` | For each of `test`, `lint`, `types`, `coverage` and `bench`, the commands of the repository that may be that check. See [Script candidates](#script-candidates) |
 | `promptFiles` | Every tracked `CLAUDE.md`, `AGENTS.md` and `GEMINI.md`, in any folder, with its number of `lines`. A file that is a link has `linkTo` |
 | `git` | How the repository uses git and pull requests. See [Git facts](#git-facts) |
+| `hooks` | One entry for each pre-commit hook the repository has, and whether it runs tests or type checks. See [Pre-commit hooks](#pre-commit-hooks) |
 | `linters` | The lint tools the repository already has (ESLint, oxlint, ruff, ast-grep, Biome, flake8, pylint): the `configs` found for each, and the manifests it is `declaredIn` |
 | `unread` | The files a fact needed and that could not be read or parsed, each with the `reason` |
 
@@ -1162,11 +1163,37 @@ The scan never chooses. When a repository has two test scripts, both are listed,
 
 | Key of `git` | What it holds |
 |---|---|
+| `hooksPath` | What git's `core.hooksPath` setting holds, `null` when it is not set |
 | `defaultBranch` | The branch `origin/HEAD` names, `null` when the clone does not have it set (`git remote set-head origin --auto` sets it) |
 | `currentBranch` | The branch `HEAD` is on, `null` when it is on none |
 | `branches` | The `prefixes` in use, each with the number of `branches` that start with it, as in `feat/cart`. The names come from the local branches, the branches of `origin` and the branches that merge commits name, without the default branch. `read` is how many names there were and `unprefixed` how many have no `/` |
 | `commitSubjects` | How the last 100 commits that are no merges write their subject. `read` is how many there were, and each of `styles` has the `style`, the number of `commits`, the `share` of them from 0 to 1 and one `example`. The styles are `conventional` (`fix(cart): round the total`), `ticket` (`SHOP-12 Add refunds`) and `sentence` (anything else) |
 | `prTemplates` | Each pull-request template (`pull_request_template.md` in the root, in `docs/` or in `.github/`, and the files of a `PULL_REQUEST_TEMPLATE/` folder) with its `path` and its Markdown `headings` as written |
+
+### Pre-commit hooks
+
+The scan reads the repository's own pre-commit hook in each form it knows, and lists one entry for each that is there:
+
+| `kind` | What is read |
+|---|---|
+| `husky` | The lines of `.husky/pre-commit` |
+| `pre-commit` | The hooks of `.pre-commit-config.yaml` that run at commit: their `id`, `entry` and `args` |
+| `lefthook` | The `run` lines of the `pre-commit` part of `lefthook.yml`, `lefthook.yaml` or `lefthook.toml` |
+| `core.hooksPath` | The `pre-commit` file in the folder that git's `core.hooksPath` setting names, when that folder lies inside the checkout. `git.hooksPath` holds the setting |
+
+```json
+{
+  "kind": "husky",
+  "path": ".husky/pre-commit",
+  "runsTests": true,
+  "runsTypes": false,
+  "evidence": [
+    {"runs": "tests", "line": "pnpm run verify", "lineNumber": 3, "via": "package.json script verify: vitest run"}
+  ]
+}
+```
+
+`runsTests` and `runsTypes` are `true` with the lines that show it in `evidence`, or `false`. A hook line that starts a script of the root `package.json`, or lint-staged, is judged by what that runs, and `via` names it. When a hook cannot be judged, the entry has `unknown` with the reason and the answers it could not give are `null`: the hook file or the lint-staged configuration could not be read, the lint-staged configuration is a script, or `core.hooksPath` leads out of the checkout. A repository without a pre-commit hook has an empty `hooks` list.
 
 ## The freshness check
 
