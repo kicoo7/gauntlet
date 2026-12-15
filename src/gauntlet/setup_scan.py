@@ -270,16 +270,6 @@ def _notices(
         yield f"{len(tree.unread)} {files} could not be read, 'unread' lists them"
 
 
-def _redacted(value: object) -> object:
-    """The value with every secret in a text of it hidden, and the rest of the text as it is."""
-    if isinstance(value, str):
-        return secret_scan.redact_secrets(value)
-    if isinstance(value, dict):
-        return {key: _redacted(inner) for key, inner in cast(dict[str, object], value).items()}
-    listed = items(value)
-    return [_redacted(item) for item in listed] if listed else value
-
-
 def scan(root: Path, probe_seconds: float = scan_probe.TIMEOUT) -> Scan:
     """The facts of the checkout at `root` as one JSON object, and what to do with them.
     `probe_seconds` is the time each lint probe gets. Whatever the facts repeat from a file, from
@@ -305,7 +295,7 @@ def scan(root: Path, probe_seconds: float = scan_probe.TIMEOUT) -> Scan:
         {"path": path, "reason": reason} for path, reason in sorted(tree.unread.items())
     ]
     next_step = "; ".join([USE, *_notices(tree, probes, scripts)])
-    return Scan(cast(dict[str, object], _redacted(facts)), next_step)
+    return Scan(cast(dict[str, object], secret_scan.redact_secrets_in(facts)), next_step)
 
 
 def _shown(value: object) -> str:

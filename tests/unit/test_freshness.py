@@ -604,7 +604,34 @@ def test_what_stands_after_the_sha_of_a_last_scan_is_shown_short_and_without_a_c
 
     found = report(run_cli, js_repo)
 
+    assert found["lastScan"]["reason"] == (
+        f"the time after its SHA, [redacted]-{'y' * 29}, is no ISO 8601 time"
+    )
+
+
+def test_a_long_credential_after_the_sha_of_a_last_scan_is_hidden_before_the_text_is_cut(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    record_setup(js_repo)
+    token = "github_pat_" + "a1B2_" * 14
+    record_last_scan(js_repo, f"{js_repo.head()} {token}{'y' * 100}\n")
+
+    found = report(run_cli, js_repo)
+
     assert found["lastScan"]["reason"] == "the time after its SHA, [redacted], is no ISO 8601 time"
+
+
+def test_a_password_in_a_url_after_the_sha_of_a_last_scan_is_hidden(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    record_setup(js_repo)
+    record_last_scan(js_repo, f"{js_repo.head()} redis://:pw@cache\n")
+
+    found = report(run_cli, js_repo)
+
+    assert found["lastScan"]["reason"] == (
+        "the time after its SHA, redis://:[redacted]@cache, is no ISO 8601 time"
+    )
 
 
 def test_a_last_scan_with_an_older_time_than_the_setup_commit_does_not_make_setup_older(
@@ -1094,6 +1121,52 @@ def test_a_credential_on_line_1_is_not_repeated_in_the_message(
     assert result.code == 2
     assert token not in result.err
     assert "[redacted]" in result.err
+
+
+@pytest.mark.parametrize(
+    ("first", "shown"),
+    [
+        ("see redis://:pw@cache for the notes", "see redis://:[redacted]@cache for the notes"),
+        ("STAGE=live notes", "STAGE=[redacted] notes"),
+        (f"{'x' * 60} ghp_{'a1B2' * 9} notes", f"{'x' * 60} [redacted] notes"),
+        (f"{'x' * 100} notes", "x" * 80),
+    ],
+)
+def test_line_1_is_repeated_with_its_secrets_hidden_and_then_cut_to_80_characters(
+    js_repo: Repo, run_cli: RunCli, first: str, shown: str
+) -> None:
+    js_repo.write(SETUP, f"{first}\n")
+
+    result = run_cli("check-freshness", cwd=js_repo.root)
+
+    assert result.code == 2
+    assert f"names no commit, it reads: {shown}\n" in result.err
+
+
+def test_a_secret_in_the_name_of_a_changed_file_is_hidden(js_repo: Repo, run_cli: RunCli) -> None:
+    record_setup(js_repo)
+    key = "AKIA" + "IOSFODNN7EXAMPLE"
+    js_repo.write(f"docs/{key}.md", "# Notes\n")
+    js_repo.write("docs/DB_PASS=hunter2.md", "# Notes\n")
+    js_repo.write("pyproject.toml", "[project]\n")
+    js_repo.git("add", "--all")
+    js_repo.git("mv", "pyproject.toml", "TOKEN=abc.toml")
+    js_repo.commit("Add notes")
+
+    as_json = run_cli("check-freshness", "--json", cwd=js_repo.root)
+    as_lines = run_cli("check-freshness", cwd=js_repo.root)
+
+    found = json.loads(as_json.out)
+    assert found["changed"] == [
+        {"path": "TOKEN=[redacted]", "status": "added", "kind": "other"},
+        {"path": "docs/[redacted].md", "status": "added", "kind": "other"},
+        {"path": "docs/DB_PASS=[redacted]", "status": "added", "kind": "other"},
+    ]
+    assert as_lines.out.splitlines()[1:] == [
+        "added TOKEN=[redacted] (other)",
+        "added docs/[redacted].md (other)",
+        "added docs/DB_PASS=[redacted] (other)",
+    ]
 
 
 @pytest.mark.parametrize("content", [b"\xff\xfe scanned\n", None])

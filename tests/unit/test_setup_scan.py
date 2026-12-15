@@ -473,3 +473,43 @@ def test_equal_tables_that_are_not_the_same_one_are_each_read() -> None:
     data = yaml.safe_load("unit: {run: pytest}\nnightly: {run: pytest}\n")
 
     assert [trail for trail, _ in scan_files.tables(data)] == ["", "unit", "nightly"]
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        (
+            "REDIS_URL=redis://:Xk29vLq8mZ@redis.prod:6379 vitest run",
+            "REDIS_URL=redis://:[redacted]@redis.prod:6379 vitest run",
+        ),
+        (
+            "DATABASE_URL=postgres://u:p@h/db npm test",
+            "DATABASE_URL=postgres://u:[redacted]@h/db npm test",
+        ),
+        ("SSH_PRIVATE_KEY=abc npm test", "SSH_PRIVATE_KEY=[redacted] npm test"),
+        ("AWS_ACCESS_KEY=abc npm test", "AWS_ACCESS_KEY=[redacted] npm test"),
+        ("PASS=hunter2 npm test", "PASS=[redacted] npm test"),
+        ("DB_PASS=hunter2 npm test", "DB_PASS=[redacted] npm test"),
+        ("npm test -- --password hunter2", "npm test -- --password [redacted]"),
+        ("curl -u ci:hunter2 shop.test && npm test", "curl -u ci:[redacted] shop.test && npm test"),
+        (
+            "npm test -- --url https://shop.test/orders",
+            "npm test -- --url https://shop.test/orders",
+        ),
+        ("npm test -- --url https://ci@shop.test/x", "npm test -- --url https://ci@shop.test/x"),
+        (
+            "git ls-remote git@github.com:shop/orders.git && npm test",
+            "git ls-remote git@github.com:shop/orders.git && npm test",
+        ),
+    ],
+)
+def test_a_command_shows_its_secrets_hidden_as_a_script_candidate_and_as_a_hook_line(
+    js_repo: Repo, run_cli: RunCli, command: str, shown: str
+) -> None:
+    manifest = json.dumps({"name": "shop", "scripts": {"test:ci": command}})
+    publish(js_repo, {"package.json": manifest, ".husky/pre-commit": f"{command}\n"})
+
+    found = scan(run_cli, js_repo)
+
+    assert [script["command"] for script in found["scripts"]["test"]] == [shown]
+    assert [line["line"] for line in found["hooks"][0]["evidence"]] == [shown]

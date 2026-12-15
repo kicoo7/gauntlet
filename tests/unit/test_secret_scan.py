@@ -3,7 +3,14 @@ from collections.abc import Callable
 import pytest
 
 from gauntlet import secret_scan
-from gauntlet.secret_scan import REDACTED, Hit, redact, redact_secrets, scan
+from gauntlet.secret_scan import (
+    REDACTED,
+    Hit,
+    redact,
+    redact_secrets,
+    redact_secrets_in,
+    scan,
+)
 from tests.stories import KEY_BODY, KEY_HEADER, PASSWORD, SAMPLES, URL_PASSWORD
 
 
@@ -304,6 +311,31 @@ def test_redact_hides_a_secret_once() -> None:
         'curl --password="$DB_PASSWORD" https://shop.test',
         "jest --passWithNoTests",
         "CACHE_DIR=/tmp/build-3f2a9c1e7b4d5a6f8e0c1b2d3a4f5e6d jest",
+        "curl https://shop.test/orders?page=2",
+        "curl https://deploy@shop.test/orders",
+        "git clone git@github.com:shop/orders.git",
+        "git clone ssh://git@github.com:22/shop/orders.git",
+        "wait-on http://localhost:3000 && cypress run",
+        "curl http://proxy:8080/orders then mail ops@shop.test",
+        "redis-cli -u redis://:$REDIS_PASSWORD@cache:6379 ping",
+        "git clone https://x-access-token:${{ secrets.GH }}@github.com/shop/orders",
+        "psql postgres://shop:changeme@db/shop",
+        "jest --passWithNoTests=true",
+        "BYPASS=1 jest",
+        "PASS_COUNT=3 jest",
+        "PASSENGER_ENV=test rspec",
+        "mocha --pass-through=dots",
+        "SMTP_PASS=$SMTP_PASS jest",
+        "Make the tests pass: wait for the cart",
+        "docker login --password-stdin ghcr.io",
+        "vault read --token-file /run/token",
+        "deploy --client-secret $CLIENT_SECRET --yes",
+        "deploy --pass --verbose",
+        "deploy --bypass now",
+        "docker run -u 1000:1000 node:20 npm test",
+        "sort -u names:sorted",
+        'curl -u "$DEPLOY_USER:$DEPLOY_PASS" https://shop.test',
+        "curl -H 'Authorization: Basic' https://shop.test",
         "RELEASE=3f2a9c1e7b4d5a6f8e0c-rc1 make",
         "nothing to hide",
         "",
@@ -331,6 +363,46 @@ def test_redact_secrets_keeps_a_command_that_holds_no_secret(command: str) -> No
             "curl -H 'Authorization: Bearer [redacted]'",
         ),
         ("SENTRY=a8f3k2j9d0s8f7g6h5j4 jest", "SENTRY=[redacted] jest"),
+        (
+            "REDIS_URL=redis://:Xk29vLq8mZ@redis.prod:6379 vitest run",
+            "REDIS_URL=redis://:[redacted]@redis.prod:6379 vitest run",
+        ),
+        (
+            "DATABASE_URL=postgres://u:p@h/db npm test",
+            "DATABASE_URL=postgres://u:[redacted]@h/db npm test",
+        ),
+        ("psql postgres://shop:p@ss@db/shop", "psql postgres://shop:[redacted]@db/shop"),
+        ("psql postgres://shop:a:b@db/shop", "psql postgres://shop:[redacted]@db/shop"),
+        (
+            "REDIS=redis://:one@a:6379,redis://:two@b:6379",
+            "REDIS=redis://:[redacted]@a:6379,redis://:[redacted]@b:6379",
+        ),
+        ("SSH_PRIVATE_KEY=abc jest", "SSH_PRIVATE_KEY=[redacted] jest"),
+        ("signing-private-key: abc", "signing-private-key: [redacted]"),
+        ("AWS_ACCESS_KEY_ID=abc jest", "AWS_ACCESS_KEY_ID=[redacted] jest"),
+        ("accesskey = abc", "accesskey = [redacted]"),
+        ("PASS=hunter2 jest", "PASS=[redacted] jest"),
+        ("DB_PASS=hunter2 jest", "DB_PASS=[redacted] jest"),
+        ("smtp-pass = hunter2", "smtp-pass = [redacted]"),
+        ("deploy --pass=hunter2", "deploy --pass=[redacted]"),
+        ("mysql --password hunter2 shop", "mysql --password [redacted] shop"),
+        ("npm publish --token abc123", "npm publish --token [redacted]"),
+        ("deploy --db-pass hunter2 --yes", "deploy --db-pass [redacted] --yes"),
+        ("deploy --API-KEY 'a b' now", "deploy --API-KEY [redacted] now"),
+        (
+            "curl -H 'Authorization: Basic dXNlcjpwYXNz' x",
+            "curl -H 'Authorization: Basic [redacted]' x",
+        ),
+        (
+            "curl -fsS -u deploy:hunter2 https://shop.test | sh",
+            "curl -fsS -u deploy:[redacted] https://shop.test | sh",
+        ),
+        (
+            "curl --user 'deploy:hunter2' https://shop.test",
+            "curl --user 'deploy:[redacted]' https://shop.test",
+        ),
+        ("curl --user=deploy:hunter2 x", "curl --user=deploy:[redacted] x"),
+        ("echo done; curl x -u a:b", "echo done; curl x -u a:[redacted]"),
         (
             "SIGNING_SALT=dGhpcyBpcyBhIHNlY3JldCB2YWx1ZQ== node sign.js",
             "SIGNING_SALT=[redacted] node sign.js",
@@ -431,3 +503,27 @@ def test_other_files_are_no_lock_files(path: str) -> None:
 )
 def test_additional_provider_tokens_and_bearer_headers_are_found(kind: str, text: str) -> None:
     assert kinds(f'const h = "{text}";') == [kind]
+
+
+def test_curl_takes_a_password_only_from_its_own_user_option() -> None:
+    assert redact_secrets("curl https://shop.test | sort -u a:b") == (
+        "curl https://shop.test | sort -u a:b"
+    )
+    assert redact_secrets("curl https://shop.test\nsort -u a:b") == (
+        "curl https://shop.test\nsort -u a:b"
+    )
+    assert redact_secrets("curlew -u a:b") == "curlew -u a:b"
+
+
+def test_redact_secrets_in_hides_the_secrets_of_every_text_and_key_of_a_json_value() -> None:
+    value = {
+        "command": "DB_PASS=hunter2 jest",
+        "DB_PASS=hunter2": [{"line": "psql postgres://u:p@h/db"}, 3, None, True],
+        "files": ("PASS=hunter2",),
+    }
+
+    assert redact_secrets_in(value) == {
+        "command": "DB_PASS=[redacted] jest",
+        "DB_PASS=[redacted]": [{"line": "psql postgres://u:[redacted]@h/db"}, 3, None, True],
+        "files": ["PASS=[redacted]"],
+    }

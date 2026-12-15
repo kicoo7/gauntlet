@@ -1146,7 +1146,17 @@ With `--json` the command prints one object with these keys. Without it, it prin
 | `probes` | What a short, recommended rule set of oxlint and of ruff finds in the code today. See [Lint probes](#lint-probes) |
 | `unread` | The files a fact needed and that could not be read or parsed, each with the `reason` |
 
-Every text the scan repeats from a file or from git has its secrets replaced by `[redacted]` and is otherwise shown as it is written, so `NODE_ENV=test jest` stays that command. A secret is a credential of a known format, the password in a URL, the value after a name that says secret, such as `DB_PASSWORD=` or `api_key:`, and the value of an environment variable that looks random: 20 or more letters and digits. A placeholder and a reference such as `TOKEN=$TOKEN` are no secrets. What a lint tool printed when it failed is a log: there the value of every environment variable is hidden as well.
+Every text the scan repeats from a file or from git has its secrets replaced by `[redacted]` and is otherwise shown as it is written, so `NODE_ENV=test jest` stays that command. These count as a secret:
+
+- a credential of a known format, such as a GitHub token or a private key;
+- the password in a URL, of any length and also after an empty user name, as in `redis://:pw@cache`;
+- the value after a name that says secret, set with `=` or with a colon and a space: a name that holds `password`, `passwd`, `pwd`, `secret`, `token`, `credential`, `api_key`, `private_key` or `access_key`, and one that ends in the word `pass` and is set with `=`, such as `DB_PASS=`;
+- the word after an option whose name ends that way, as in `--password hunter2`;
+- what follows `Bearer`, and `Basic` in an `Authorization` header;
+- the password that `curl` gets with `-u user:password`;
+- the value of an environment variable that looks random: 20 or more letters and digits.
+
+A placeholder and a reference such as `TOKEN=$TOKEN` are no secrets, and neither is a URL without a password, such as `https://user@host/x` or `git@github.com:org/repo.git`. What a lint tool printed when it failed is a log: there the value of every environment variable is hidden as well. A password that a command takes in a form of its own, such as `mysql -phunter2`, is not found.
 
 The exit code is `0` when the scan ran, also when a file could not be read, a lint probe could not run or no test command was found: the `next:` line then says so, and a repository without a test suite is something to tell the user, never a failure. It is `2` for a wrong option and outside a git checkout.
 

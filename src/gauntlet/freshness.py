@@ -169,7 +169,7 @@ def scanned_commit(root: Path) -> str | None:
     marked = _MARKED.fullmatch(first)
     word = (marked[1] if marked else (first.split() or [""])[0]).lower()
     if not _SHA.fullmatch(word):
-        shown = secret_scan.redact(first[:80])
+        shown = secret_scan.redact_secrets(secret_scan.redact(first))[:80]
         raise UsageError(f"line 1 of {SETUP_FILE} names no commit, it reads: {shown}", FIX)
     return word
 
@@ -240,7 +240,8 @@ def _last_scan(root: Path, setup: str, head: str) -> _Record | None:
     word = (words or [""])[0].lower()
     reason = _refused(root, word, setup, head)
     if reason is None and at is None:
-        reason = f"the time after its SHA, {secret_scan.redact(words[1][:40])}, is no ISO 8601 time"
+        shown = secret_scan.redact(words[1])[:40]
+        reason = f"the time after its SHA, {shown}, is no ISO 8601 time"
     return _Record(word if _SHA.fullmatch(word) else None, reason, at or 0.0)
 
 
@@ -390,7 +391,11 @@ def check(root: Path, settings: Config, now: float) -> Report:
 
 
 def run(root: Path, settings: Config, as_json: bool, clock: Callable[[], float] = time.time) -> str:
-    """Print what `check` finds and return the next step."""
+    """Print what `check` finds, with the secrets in a file name hidden, and return the next
+    step."""
     report = check(root, settings, clock())
-    print(json.dumps(report.as_json()) if as_json else "\n".join(report.lines()))
+    if as_json:
+        print(json.dumps(secret_scan.redact_secrets_in(report.as_json())))
+    else:
+        print("\n".join(map(secret_scan.redact_secrets, report.lines())))
     return report.next_step

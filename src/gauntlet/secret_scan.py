@@ -5,7 +5,7 @@ command, and `scan`, which finds them on the added lines of a file."""
 import re
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import PurePosixPath
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 REDACTED = "[redacted]"
 PRIVATE_KEY = "private-key"
@@ -69,10 +69,34 @@ IN_LOGS = (
     _ENV_VALUE,
     _BEARER_VALUE,
 )
-# For `redact_secrets`: the value after a name that says secret, set with `=` or with a colon
-# and a space, so that the script name `secrets:scan` stays. And what a random value looks
-# like: 20 or more letters and digits, with both among them.
-_NAMED_VALUE = re.compile(r"(?i)(" + _SECRET_NAME + r"(?:\s*=\s*|:\s+))" + _VALUE)
+# For `redact_secrets` only, each with the value as its last group. The password of a URL may
+# be of any length and follow an empty user name, which `url-credentials` above does not find.
+# A name that says secret is set with `=` or with a colon and a space, so that the script name
+# `secrets:scan` stays. `pass` says secret only as a whole word at the end of a name and with
+# `=`, so that `--passWithNoTests`, `BYPASS=1` and "make the tests pass: " stay. An option
+# hands a secret over as its next word only when its name ends in the word that says secret:
+# `--password-stdin` does not.
+_SECRET_WORD = r"passw(?:or)?d|pwd|secret|token|credential|(?:api|private|access)[_-]?key"
+_PASS = r"(?<![a-z])pass"
+_SET = r"(?:\s*=\s*|:\s+)"
+_IN_TEXT = (
+    re.compile(r"\b[a-z][a-z0-9+.-]*://[^/\s:@]*:([^/\s]+)@"),
+    re.compile(
+        r"(?i)([\w.-]*(?:(?:"
+        + _SECRET_WORD
+        + r")[\w.-]*"
+        + _SET
+        + "|"
+        + _PASS
+        + r"\s*=\s*))"
+        + _VALUE
+    ),
+    re.compile(r"(?i)(--[\w-]*(?:" + _SECRET_WORD + "|" + _PASS + r")\s+)(?!-)" + _VALUE),
+    _BEARER_VALUE,
+    re.compile(r"(?i)(\bauthorization:\s*basic\s+)([A-Za-z0-9+/=]{8,})"),
+    re.compile(r"(\bcurl\b[^|;&\n]*?\s(?:-u|--user)[\s=]+[\"']?[^\s:\"']+:)([^\s\"']+)"),
+)
+# What a random value looks like: 20 or more letters and digits, with both among them.
 _RANDOM = re.compile(r"(?=[^0-9]*[0-9])(?=[^A-Za-z]*[A-Za-z])[A-Za-z0-9+=]{20,}")
 
 # In a file that is not source code, such as a YAML or an env file, a value needs no quotes.
@@ -148,14 +172,28 @@ def _random_hidden(found: re.Match[str]) -> str:
 def redact_secrets(text: str) -> str:
     """`text` with its secrets replaced by `[redacted]` and every other value kept, so that a
     command stays the command it is: `NODE_ENV=test jest`. A secret is a credential of a known
-    format, the password of a URL, the value after a name that says secret, and the value of
-    an environment variable that looks random. A placeholder and a reference to an environment
-    variable, as in `TOKEN=$TOKEN`, are no secrets."""
+    format, the password of a URL or of `curl --user`, the value after a name or an option that
+    says secret, what follows `Bearer` or `Basic`, and the value of an environment variable that
+    looks random. A placeholder and a reference to an environment variable, as in
+    `TOKEN=$TOKEN`, are no secrets."""
     for _, pattern in PATTERNS:
         text = pattern.sub(_value_hidden if pattern.groups else REDACTED, text)
-    for pattern in (_NAMED_VALUE, _BEARER_VALUE):
+    for pattern in _IN_TEXT:
         text = pattern.sub(_value_hidden, text)
     return _ENV_VALUE.sub(_random_hidden, text)
+
+
+def redact_secrets_in(value: object) -> object:
+    """A JSON value with `redact_secrets` applied to every text in it, the keys of its tables
+    included."""
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, dict):
+        entries = cast(dict[str, object], value).items()
+        return {redact_secrets(key): redact_secrets_in(inner) for key, inner in entries}
+    if isinstance(value, list | tuple):
+        return [redact_secrets_in(item) for item in cast(list[object], value)]
+    return value
 
 
 def lock_file(path: str) -> bool:
