@@ -9,6 +9,7 @@ import pytest
 from gauntlet import gate_checks
 from gauntlet.errors import UsageError
 from tests.conftest import Repo, Result, RunCli, check_lines
+from tests.stories import caps_line
 
 NO_PLAN = "SKIP scenarios: no .gauntlet/plan.md"
 NO_LINTER = "SKIP rules: no linter configured"
@@ -418,6 +419,7 @@ def test_json_prints_one_object_and_keeps_the_next_line_on_stderr(
             *as_json(SLOW_AFTER_FAILURE),
         ],
         "approvalsUsed": [],
+        "caps": caps_line(js_repo),
         "envScrubbed": 0,
     }
     assert len(result.out.splitlines()) == 1

@@ -75,7 +75,9 @@ def test_a_wrong_locked_test_fails_with_its_unlock_id_until_one_correction_after
     assert pending.code == 1
     assert checks(pending)["scenarios"]["detail"].endswith("[unlock-test:S1]")
     assert corrected.code == 0
-    assert json.loads(corrected.out)["approvalsUsed"] == [{"id": "unlock-test:S1", "commit": given}]
+    assert json.loads(corrected.out)["approvalsUsed"] == [
+        {"id": "unlock-test:S1", "commit": given, "correction": fixed}
+    ]
     assert checks(locked)[LOCKED]["detail"] == (
         f"1 scenario test as locked, 1 approved; S1 locked again at {fixed[:12]} by unlock-test:S1"
     )
@@ -285,7 +287,7 @@ def test_the_correction_is_recorded_on_the_approval(js_repo: Repo, run_cli: RunC
     [entry] = saved[BRANCH]["items"]
     assert (entry["id"], entry["commit"], entry["correction"]) == ("unlock-test:S1", given, fixed)
     assert approvals.load(js_repo.root, BRANCH).latest("unlock-test:S1") == approvals.Given(
-        "unlock-test:S1", given, fixed, entry["patch"]
+        "unlock-test:S1", given, fixed, entry["tests"]
     )
 
 
@@ -345,3 +347,50 @@ def test_a_changed_correction_fails(js_repo: Repo, run_cli: RunCli) -> None:
 
     assert result.code == 1
     assert checks(result)[LOCKED]["detail"] == moved(fixed)
+
+
+CHECKED = (
+    'import { applyDiscount } from "../src/discount.js";\n'
+    'import { check } from "./helpers/check.js";\n'
+    "\n"
+    'test("S1 — applies discount", () => {\n'
+    "  check(applyDiscount(100));\n"
+    "});\n"
+)
+STRICT = "export const check = (total) => expect(total).toBe(90);\n"
+LENIENT = "export const check = () => {};\n"
+
+
+def test_the_same_correction_on_a_weakened_helper_does_not_count(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    setup(js_repo)
+    files = {TEST: CHECKED.replace("../src/discount.js", "../src/wrong_path.js")}
+    commit(js_repo, "Add the scenario test", **files, **{"tests/helpers/check.js": STRICT})
+    commit(js_repo, "Apply the discount", **{MODULE: RIGHT})
+    given = unlock(run_cli, js_repo)
+    fixed = commit(js_repo, "Import the module the plan creates", **{TEST: CHECKED})
+    assert scenarios(run_cli, js_repo).code == 0
+    js_repo.git("reset", "--hard", "--quiet", given)
+    commit(js_repo, "Simplify the check", **{"tests/helpers/check.js": LENIENT})
+    js_repo.git("cherry-pick", fixed)
+    commit(js_repo, "Drop the discount", **{MODULE: WRONG})
+
+    result = only(run_cli, js_repo, LOCKED, "--json")
+
+    assert result.code == 1
+    assert checks(result)[LOCKED]["detail"] == moved(fixed)
+
+
+def test_the_gate_lists_the_correction_next_to_its_approval(js_repo: Repo, run_cli: RunCli) -> None:
+    given, fixed = corrected(js_repo, run_cli)
+
+    result = only(run_cli, js_repo, LOCKED)
+    as_json = only(run_cli, js_repo, LOCKED, "--json")
+
+    assert f"  unlock-test:S1 (given at {given[:12]}, correction {fixed[:12]})" in (
+        result.out.splitlines()
+    )
+    assert json.loads(as_json.out)["approvalsUsed"] == [
+        {"id": "unlock-test:S1", "commit": given, "correction": fixed}
+    ]

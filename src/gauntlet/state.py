@@ -213,6 +213,11 @@ def _change_part[T](
     return _change(root, branch, apply)
 
 
+def has_counts(root: Path, branch: str) -> bool:
+    """Whether the branch has a record of counts, even an empty one."""
+    return branch in _read(state_file(root))
+
+
 def attempts(root: Path, branch: str, part: int) -> Attempts:
     """The returns recorded for the part of the branch."""
     return _load_part(root, branch, part).attempts

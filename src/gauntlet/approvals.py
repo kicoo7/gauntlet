@@ -10,7 +10,7 @@ holds the SHA-256 of each protected local file as it was then and `commit` is th
 was on. `items` are the exceptions the user approved since, such as
 `protected-path:package.json`, each with the commit HEAD was on when it was approved.
 `extend-caps:<part>` appears once for each time the user extended the caps of a part.
-The gate adds `correction` and `patch` to an `unlock-test` item the first time it sees the
+The gate adds `correction` and `tests` to an `unlock-test` item the first time it sees the
 commit that corrected the scenario's test after it.
 
 The file stays writable for the agent, so what makes an approval visible is the gate: it names
@@ -47,12 +47,13 @@ _APPROVABLE = re.compile(
 class Given:
     """One approval: its id and the commit HEAD was on when the user gave it. For an
     `unlock-test` approval, `correction` is the commit that corrected the locked test after it,
-    as the gate first saw it, and `patch` the `git patch-id` of that commit's changes."""
+    as the gate first saw it, and `tests` the SHA-256 of the test and test-support files that
+    differ between the approval's commit and the correction."""
 
     id: str
     commit: str
     correction: str | None = None
-    patch: str | None = None
+    tests: str | None = None
 
 
 @dataclass(frozen=True)
@@ -108,14 +109,14 @@ def _is_commit(value: object) -> bool:
 def _given(value: object) -> Given | None:
     entry = cast(dict[str, object], value) if isinstance(value, dict) else {}
     item, commit = entry.get("id"), entry.get("commit")
-    correction, patch = entry.get("correction"), entry.get("patch")
+    correction, tests = entry.get("correction"), entry.get("tests")
     if not (isinstance(item, str) and item and _is_commit(commit)):
         return None
-    if (correction is None) != (patch is None) or not all(
-        _is_commit(value) for value in (correction, patch) if value is not None
+    if (correction is None) != (tests is None) or not all(
+        _is_commit(value) for value in (correction, tests) if value is not None
     ):
         return None
-    return Given(item, cast(str, commit), cast(str | None, correction), cast(str | None, patch))
+    return Given(item, cast(str, commit), cast(str | None, correction), cast(str | None, tests))
 
 
 def _items(branch: str, value: object) -> tuple[Given, ...]:
@@ -239,16 +240,16 @@ def approve_item(root: Path, branch: str, item: str, commit: str) -> None:
     _update(root, branch, add)
 
 
-def record_correction(root: Path, branch: str, given: Given, correction: str, patch: str) -> None:
-    """Record on the approval `given` the commit that corrected its locked test and the patch id
-    of that commit. An approval given again since then is left as it is."""
+def record_correction(root: Path, branch: str, given: Given, correction: str, tests: str) -> None:
+    """Record on the approval `given` the commit that corrected its locked test and the digest
+    of the test files around it. An approval given again since then is left as it is."""
 
     def add(fields: dict[str, object]) -> None:
         entries = [cast(dict[str, object], entry) for entry in _entries(fields)]
         for entry in reversed(entries):
             if entry["id"] == given.id:
                 if entry["commit"] == given.commit:
-                    entry.update(correction=correction, patch=patch)
+                    entry.update(correction=correction, tests=tests)
                 break
         fields["items"] = entries
 

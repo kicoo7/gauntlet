@@ -65,10 +65,16 @@ def committed(root: Path) -> Source:
         found = git_ops.try_git("merge-base", "HEAD", ref, cwd=root)
         if found:
             base = found.strip()
-            line = f"caps from {config.CONFIG_FILE} at {base[:12]} ({name})"
+            line = f"caps from {config.CONFIG_FILE} at {base[:12]} ({name}{_unusual(default)})"
             return Source(config.load_at(root, base), base, line)
     line = f"built-in caps: neither origin/{default} nor {default} shares a commit with HEAD"
-    return Source(Config(), None, line)
+    return Source(Config(), None, line + _unusual(default))
+
+
+def _unusual(default: str) -> str:
+    if default in ("main", "master"):
+        return ""
+    return ", the branch origin/HEAD names instead of main or master"
 
 
 def limits(settings: Config, approved: Approvals, part: int) -> Limits:
@@ -84,11 +90,40 @@ def limits(settings: Config, approved: Approvals, part: int) -> Limits:
     )
 
 
-def kept_for(root: Path, base: str | None, branch: str, part: int | None) -> tuple[str, int]:
-    """(the branch the counts of the story are kept for, the part a command counts for). The
-    counts belong to the branch the plan names when HEAD's branch is that branch renamed, so
-    renaming does not reset them, and else to the branch HEAD is on. The part is `part` when
-    given, else the plan's first part; a story without a plan has only part 1."""
+def _copied_from(named: str, branch: str) -> UsageError:
+    return UsageError(
+        f"{plan_file.PLAN_FILE} is the plan of the branch '{named}', which still exists, and "
+        f"HEAD on '{branch}' continues its story: its counts and caps stay with '{named}'",
+        f"switch to '{named}' and run the same command there, or stop and ask the user",
+    )
+
+
+def _kept_branch(
+    root: Path, base: str | None, branch: str, named: str | None, refuse_copy: bool
+) -> str:
+    """The branch the counts are kept for. They follow the branch the plan names only when HEAD
+    continues that branch's recorded story, that branch is gone, and HEAD's own branch has no
+    counts or lock record of its own: an honest rename. A copy of a branch that still exists
+    is refused, or counted as HEAD's branch where `refuse_copy` is False."""
+    if named is None or named == branch or base is None:
+        return branch
+    if not plan_checks.continues_story_of(root, base, named):
+        return branch
+    if git_ops.try_git("rev-parse", "--verify", "--quiet", f"refs/heads/{named}", cwd=root):
+        if refuse_copy:
+            raise _copied_from(named, branch)
+        return branch
+    if state.has_counts(root, branch) or plan_checks.has_lock_record(root, branch):
+        return branch
+    return named
+
+
+def kept_for(
+    root: Path, base: str | None, branch: str, part: int | None, refuse_copy: bool = True
+) -> tuple[str, int]:
+    """(the branch the counts of the story are kept for, the part a command counts for), as
+    `_kept_branch` tells. The part is `part` when given, else the plan's first part; a story
+    without a plan has only part 1."""
     path = root / plan_file.PLAN_FILE
     if not path.is_file():
         if part not in (None, 1):
@@ -98,14 +133,8 @@ def kept_for(root: Path, base: str | None, branch: str, part: int | None) -> tup
             )
         return branch, 1
     plan = plan_file.parse(path.read_text(encoding="utf-8", errors="replace"))
-    named = plan.branch
-    renamed = (
-        named is not None
-        and named != branch
-        and base is not None
-        and plan_checks.is_renamed_from(root, base, named)
-    )
-    return named if named and renamed else branch, plan_file.select_part(plan, part)
+    kept = _kept_branch(root, base, branch, plan.branch, refuse_copy)
+    return kept, plan_file.select_part(plan, part)
 
 
 class Counted(NamedTuple):
@@ -117,9 +146,9 @@ class Counted(NamedTuple):
     source: str
 
 
-def counted(root: Path, branch: str, part: int | None) -> Counted:
+def counted(root: Path, branch: str, part: int | None, refuse_copy: bool = True) -> Counted:
     source = committed(root)
-    kept, number = kept_for(root, source.base, branch, part)
+    kept, number = kept_for(root, source.base, branch, part, refuse_copy)
     limit = limits(source.settings, approvals.load(root, kept), number)
     return Counted(kept, number, limit, source.line)
 
@@ -159,9 +188,16 @@ def stop_step(part: int) -> str:
     )
 
 
+def approval_line(given: Given) -> str:
+    """How an approval is listed where it counts: its id, its commit and, for an `unlock-test`
+    approval, the correction recorded on it."""
+    correction = f", correction {given.correction[:12]}" if given.correction else ""
+    return f"  {given.id} (given at {given.commit[:12]}{correction})"
+
+
 def show_extensions(extensions: Sequence[Given]) -> None:
     if extensions:
-        lines = [f"  {given.id} (given at {given.commit[:12]})" for given in extensions]
+        lines = [approval_line(given) for given in extensions]
         print("\n".join(["Approvals used:", *lines]), flush=True)
 
 
@@ -250,6 +286,7 @@ class GateCaps:
     over: tuple[str, ...] = ()
     notice: str | None = None
     extensions: tuple[Given, ...] = ()
+    source: str = ""
 
 
 NOTICE = (
@@ -268,9 +305,10 @@ def _notice(root: Path, branch: str) -> str | None:
 def for_gate(root: Path, branch: str | None, part: int | None) -> GateCaps:
     """The caps of the part a gate run checks."""
     if branch is None:
-        return GateCaps()
+        return GateCaps(source=committed(root).line)
     # The gate checks a story without a plan whatever part it names, and counts it as part 1.
+    # A copy of a story branch is refused by the plan checks, so here it counts as itself.
     named = part if (root / plan_file.PLAN_FILE).is_file() else None
-    kept, number, limit, _ = counted(root, branch, named)
+    kept, number, limit, source = counted(root, branch, named, refuse_copy=False)
     reasons = over(state.clock(root, kept, number), limit, state.now())
-    return GateCaps(tuple(reasons), _notice(root, kept), limit.extensions)
+    return GateCaps(tuple(reasons), _notice(root, kept), limit.extensions, source)

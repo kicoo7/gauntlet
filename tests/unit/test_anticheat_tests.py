@@ -7,7 +7,7 @@ from gauntlet import baseline
 from gauntlet.baseline import BaseImports, Baseline, BaseTests, BaseTypes
 from gauntlet.config import Config
 from tests.conftest import JS_FILES, PYTHON_FILES, Repo, RunCli, check_lines
-from tests.stories import approve, checks, failed, only, publish, story, used, used_json
+from tests.stories import approve, caps_line, checks, failed, only, publish, story, used, used_json
 
 COUNT = "test-count"
 KEPT = "assertions-kept"
@@ -58,6 +58,7 @@ def test_a_story_that_keeps_every_test_passes_both_checks(js_repo: Repo, run_cli
         "baseline": {"sha": fork, "cached": True},
         "checks": [{"name": COUNT, "status": "pass", "detail": "3 tests, 3 on the base commit"}],
         "approvalsUsed": [],
+        "caps": caps_line(js_repo),
         "envScrubbed": 0,
     }
     assert json.loads(assertions.out)["baseline"] == {"sha": fork, "cached": True}

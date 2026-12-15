@@ -11,7 +11,7 @@ import pytest
 from gauntlet import config, gate, git_ops, linters
 from gauntlet.linters import Hit
 from tests.conftest import Repo, Result, RunCli, add_program, add_script, check_lines, trees
-from tests.stories import plan_text, write_plan
+from tests.stories import caps_line, plan_text, write_plan
 
 SAMPLES = Path(__file__).parents[1] / "samples" / "linters"
 FAKE = Path(__file__).parents[1] / "fake_linter.py"
@@ -988,6 +988,7 @@ def test_json_names_the_rules_check_with_its_hits_as_output(js_repo: Repo, run_c
             }
         ],
         "approvalsUsed": [],
+        "caps": caps_line(js_repo),
         "envScrubbed": 0,
     }
 

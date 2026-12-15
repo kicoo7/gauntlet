@@ -9,11 +9,13 @@ test files are free: they cannot weaken the proof because the proof runs the loc
 Approving `unlock-test:<scenario>` while HEAD is on commit A allows one correction: the
 scenario is locked again at the first commit after A that changes one of the scenario's test
 files, or at A itself until there is one. That commit must change no product file. The first
-run that sees it records it, with its patch id, on the approval in `.gauntlet/approvals.json`,
-and from then on it holds like any lock: edits after it are not part of the proof, and a
-rewritten history without it, or without a commit that makes the same change, fails until the
-user approves again."""
+run that sees it records it on the approval in `.gauntlet/approvals.json`, with a digest of
+every test and test-support file that differs between A and it. From then on it holds like any
+lock: edits after it are not part of the proof, and a rewritten history without it fails until
+the user approves again, unless the first commit after A that changes the scenario's test
+files leaves every test and test-support file as the recorded correction did."""
 
+import hashlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -437,11 +439,15 @@ def _correction(
     return None
 
 
-def _patch_id(root: Path, commit: str) -> str:
-    """The `git patch-id` of the changes of `commit`: the same for a commit whose message or
-    parent changed but whose changes did not."""
-    diff = git_ops.git("diff-tree", "--patch", "--no-color", "--no-renames", commit, cwd=root)
-    return (git_ops.git("patch-id", "--stable", cwd=root, stdin=diff).split() or [""])[0]
+def _tests_digest(
+    root: Path, settings: Config, given: str, commit: str, promoted: frozenset[str]
+) -> str:
+    """The SHA-256 of every test and test-support file that differs between the approval
+    commit `given` and `commit`: the same for a reworded or rebased correction, and different
+    once any test or helper around it changed."""
+    changed, deleted = _support_delta(root, settings, given, commit, promoted)
+    summary = json.dumps([sorted(changed.items()), sorted(deleted)])
+    return hashlib.sha256(summary.encode()).hexdigest()
 
 
 def _is_from_base(root: Path, base: str, given: str) -> bool:
@@ -473,7 +479,12 @@ def _saved_point(scope: Scope, unlock: _Unlock, promoted: frozenset[str]) -> _Fo
     if _is_ancestor(root, correction, "HEAD") and not _is_ancestor(root, correction, base):
         return _Found(correction, None)
     found = _correction(root, settings, unlock.given.commit, unlock.files, promoted)
-    if found and not found.product and _patch_id(root, found.commit) == unlock.given.patch:
+    if (
+        found
+        and not found.product
+        and _tests_digest(root, settings, unlock.given.commit, found.commit, promoted)
+        == unlock.given.tests
+    ):
         return _Found(found.commit, None)
     return _Found(None, _gone(unlock, correction))
 
@@ -497,8 +508,8 @@ def _new_point(
             f"[unlock-test:{scenario}]",
         )
     if branch is not None:
-        patch = _patch_id(root, found.commit)
-        approvals.record_correction(root, branch, given, found.commit, patch)
+        digest = _tests_digest(root, settings, given.commit, found.commit, promoted)
+        approvals.record_correction(root, branch, given, found.commit, digest)
     return _Found(found.commit, None)
 
 

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import JS_FILES, PYTHON_FILES, Repo, Result, RunCli
-from tests.stories import approve, checks, only, publish, sha256, story, used, used_json
+from tests.stories import approve, caps_line, checks, only, publish, sha256, story, used, used_json
 
 NAME = "checks-unchanged"
 PASS = "PASS checks-unchanged: no file that decides how the checks run changed\n"
@@ -106,6 +106,7 @@ def test_a_story_that_changes_only_other_files_passes(js_repo: Repo, run_cli: Ru
             }
         ],
         "approvalsUsed": [],
+        "caps": caps_line(js_repo),
         "envScrubbed": 0,
     }
 

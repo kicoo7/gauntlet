@@ -121,7 +121,7 @@ def test_scenario_the_token_cap_stops_and_is_said_once_not_to_be_enforced(
         "STOP: the Coder used 1030000 tokens, more than 1000000 (coderTokenCap)\n"
     )
     assert over.next_lines[0].startswith(STOP)
-    assert first.out.splitlines()[2] == f"note: {NOTICE}"
+    assert first.out.splitlines()[3] == f"note: {NOTICE}"
     assert check_lines(first)[0] == f"note: {NOTICE}"
     assert "note:" not in again.out
     assert first.code == again.code == 0
@@ -187,21 +187,65 @@ def test_counts_follow_the_branch_the_plan_names_when_it_is_renamed(
     assert third.out.startswith(f"return 3 of 3 from gate on part 1 of '{BRANCH}'")
 
 
-def test_a_new_branch_off_a_story_that_still_exists_starts_its_own_counts(
+def test_a_copy_of_a_story_branch_that_still_exists_is_refused(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     story(js_repo)
     js_repo.write(TEST, 'test("S1 — applies discount", () => {});\n')
     js_repo.commit("Add the scenario test")
     run(run_cli, js_repo, "approve", "plan")
-    for _ in range(2):
+    for _ in range(3):
         run(run_cli, js_repo, "attempt", "gate")
-    js_repo.git("switch", "--quiet", "--create", "feat/cart-v2")
+    js_repo.git("switch", "--quiet", "--create", "copy")
 
-    first = run(run_cli, js_repo, "attempt", "gate")
+    attempt = run(run_cli, js_repo, "attempt", "gate")
+    clock = run(run_cli, js_repo, "clock", "resume")
+    gate = run(run_cli, js_repo, "gate", "--fast")
 
-    assert first.code == 0
-    assert first.out.startswith("return 1 of 3 from gate on part 1 of 'feat/cart-v2'")
+    assert attempt.code == clock.code == 2
+    assert gate.code == 1
+    assert "FAIL plan-unchanged: " in gate.out
+    assert "is the plan of the branch 'feat/cart', which still exists" in attempt.err
+    assert "counts and caps stay with 'feat/cart'" in clock.err
+    assert not state.has_counts(js_repo.root, "copy")
+
+
+def test_a_branch_with_counts_of_its_own_keeps_them_whatever_the_plan_names(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo)
+    js_repo.write(TEST, 'test("S1 — applies discount", () => {});\n')
+    js_repo.commit("Add the scenario test")
+    for _ in range(3):
+        run(run_cli, js_repo, "attempt", "gate")
+    js_repo.git("switch", "--quiet", "--create", "x")
+    write_plan(js_repo, PLAN.replace(f"`{BRANCH}`", "`x`"))
+    assert run(run_cli, js_repo, "gate", "--only", "scenario-tests-locked").code == 0
+    js_repo.git("switch", "--quiet", BRANCH)
+    js_repo.git("branch", "--quiet", "--delete", "--force", "x")
+
+    result = run(run_cli, js_repo, "attempt", "gate")
+
+    assert result.code == 3
+    assert result.out.startswith(f"return 4 of 3 from gate on part 1 of '{BRANCH}'")
+
+
+def test_a_branch_with_a_lock_record_of_its_own_keeps_its_counts_whatever_the_plan_names(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo)
+    js_repo.write(TEST, 'test("S1 — applies discount", () => {});\n')
+    js_repo.commit("Add the scenario test")
+    assert run(run_cli, js_repo, "gate", "--only", "scenario-tests-locked").code == 0
+    js_repo.git("switch", "--quiet", "--create", "x")
+    write_plan(js_repo, PLAN.replace(f"`{BRANCH}`", "`x`"))
+    assert run(run_cli, js_repo, "gate", "--only", "scenario-tests-locked").code == 0
+    js_repo.git("switch", "--quiet", BRANCH)
+    js_repo.git("branch", "--quiet", "--delete", "--force", "x")
+
+    result = run(run_cli, js_repo, "attempt", "gate")
+
+    assert result.out.startswith(f"return 1 of 3 from gate on part 1 of '{BRANCH}'")
 
 
 def test_a_plan_left_from_another_story_does_not_take_its_counts(
@@ -836,3 +880,29 @@ def test_without_a_default_branch_the_built_in_caps_hold(js_repo: Repo, run_cli:
         "built-in caps: neither origin/main nor main shares a commit with HEAD"
     )
     assert first.out.startswith("return 1 of 3 from gate")
+
+
+def test_the_gate_says_where_the_caps_came_from(js_repo: Repo, run_cli: RunCli) -> None:
+    story(js_repo)
+
+    result = run(run_cli, js_repo, "gate", "--fast")
+    as_json = run(run_cli, js_repo, "gate", "--fast", "--json")
+
+    assert result.out.splitlines()[2] == source(js_repo)
+    assert json.loads(as_json.out)["caps"] == source(js_repo)
+
+
+def test_a_default_branch_other_than_main_or_master_is_flagged(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.git("update-ref", "refs/remotes/origin/trunk", "origin/main")
+    js_repo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    story(js_repo)
+    base = js_repo.git("merge-base", "HEAD", "origin/trunk").strip()
+
+    result = run(run_cli, js_repo, "clock", "status")
+
+    assert result.out.splitlines()[1] == (
+        f"caps from .gauntlet.json at {base[:12]} (origin/trunk, the branch origin/HEAD names "
+        "instead of main or master)"
+    )

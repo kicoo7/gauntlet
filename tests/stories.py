@@ -64,6 +64,12 @@ def approve(repo: Repo, branch: str = BRANCH, **record: object) -> None:
     repo.write(APPROVALS_FILE, json.dumps({branch: record}))
 
 
+def caps_line(repo: Repo) -> str:
+    """The line that says where the caps come from, for a story off origin/main."""
+    base = repo.git("merge-base", "HEAD", "origin/main").strip()
+    return f"caps from .gauntlet.json at {base[:12]} (origin/main)"
+
+
 def used(repo: Repo, *ids: str) -> list[str]:
     """The lines a gate run prints for approvals given at HEAD."""
     return ["Approvals used:", *(f"  {item} (given at {repo.head()[:12]})" for item in ids)]

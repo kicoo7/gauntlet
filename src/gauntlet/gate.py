@@ -131,13 +131,19 @@ def _approvals_used(
     """Each approval a check used, with the commit it was given at, then the extensions of the
     caps in force for the part."""
     ids = dict.fromkeys(used for result in done for used in result.approvals)
-    return [Given(item, approved.commit_of(item) or "") for item in ids] + list(extensions)
+    found = [approved.latest(item) or Given(item, "") for item in ids]
+    return found + list(extensions)
 
 
 def _show_approvals(used: Sequence[Given]) -> None:
     if used:
-        lines = [f"  {given.id} (given at {given.commit[:12]})" for given in used]
+        lines = [caps.approval_line(given) for given in used]
         print("\n".join(["Approvals used:", *lines]), flush=True)
+
+
+def _used_entry(given: Given) -> dict[str, str]:
+    entry = {"id": given.id, "commit": given.commit}
+    return {**entry, "correction": given.correction} if given.correction else entry
 
 
 def _measured(found: Baseline) -> str:
@@ -175,7 +181,8 @@ def _as_json(context: Context, shown: _Shown, done: Sequence[Result]) -> dict[st
         "baseline": {"sha": measured.sha, "cached": measured.cached} if measured else None,
         "tier": {"level": tier.level, "files": list(tier.files)} if tier else None,
         "checks": [_entry(result) for result in done],
-        "approvalsUsed": [{"id": given.id, "commit": given.commit} for given in shown.used],
+        "approvalsUsed": [_used_entry(given) for given in shown.used],
+        "caps": shown.limits.source,
         "envScrubbed": len(gate_checks.scrubbed(os.environ, context.settings.env_keep)),
         "notes": [note for note in (shown.limits.notice, shown.reached) if note] or None,
         "stop": list(shown.stop) or None,
@@ -319,6 +326,9 @@ def _tier(scope: Scope, options: Options) -> Tier | None:
 
 def _limits(root: Path, branch: str | None, options: Options) -> GateCaps:
     found = caps.for_gate(root, branch, options.part)
+    # Like the risk tier, where the caps came from is said for the change as a whole only.
+    if not (options.as_json or options.only):
+        print(found.source, flush=True)
     if found.notice and not options.as_json:
         print(f"note: {found.notice}", flush=True)
     return found
@@ -371,7 +381,8 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
             done.append(_check(name, run, done))
             if not options.as_json:
                 _show(done[-1])
-    used = _approvals_used(done, approved, limits.extensions)
+    # A check can record a test correction on an approval, so the approvals are read again.
+    used = _approvals_used(done, approvals.load(root, branch), limits.extensions)
     shown = _shown(done, measured, tier, used, limits)
     if options.as_json:
         print(json.dumps(_as_json(context, shown, done)))

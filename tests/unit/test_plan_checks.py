@@ -8,6 +8,7 @@ from tests.conftest import JS_FILES, Repo, Result, RunCli, check_lines
 from tests.stories import (
     BRANCH,
     approve,
+    caps_line,
     checks,
     failed,
     only,
@@ -894,6 +895,7 @@ def test_json_holds_each_plan_check_with_its_status(js_repo: Repo, run_cli: RunC
             {"name": "plan-drift", "status": "fail", "detail": found["plan-drift"]["detail"]}
         ],
         "approvalsUsed": [],
+        "caps": caps_line(js_repo),
         "envScrubbed": 0,
     }
 
