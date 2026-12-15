@@ -127,6 +127,37 @@ def test_sabotage_proves_real_pytest_mutation_and_unit_repeat(
     assert trees(python_repo) == []
 
 
+def test_sabotage_keeps_the_linked_venv_that_a_directory_only_ignore_pattern_does_not_cover(
+    python_repo: Repo, run_cli: RunCli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`.venv/` ignores only a directory, so git sees the tree's `.venv` link as untracked. The
+    probes reset the tree between plants and must not clean the link away: the mutation probe's
+    tests run through it."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str((tmp_path / "xdg-cache").resolve()))
+    (python_repo.root / ".venv").mkdir(exist_ok=True)
+    (python_repo.root / ".venv" / "marker").write_text("", encoding="utf-8")
+    gitignore = python_repo.root / ".gitignore"
+    old = gitignore.read_text(encoding="utf-8") if gitignore.exists() else ""
+    python_repo.write(".gitignore", old + ".venv/\n")
+    pytest_cmd = (
+        f"test -e .venv/marker && PYTHONPATH=src {shlex.quote(sys.executable)} -m pytest -q "
+        "-p no:cacheprovider --junitxml={out} {tests}"
+    )
+    python_repo.write(
+        ".gauntlet.json",
+        json.dumps({"commands": {"scenarioTest": pytest_cmd}, "repeatCount": 2}),
+    )
+    python_repo.commit("Configure scenarioTest that needs the linked venv")
+
+    result = run_cli("sabotage", "--json", cwd=python_repo.root)
+
+    assert result.code == 0, result.out + result.err
+    payload = json.loads(result.out)
+    assert "mutation" in payload["proved"], payload["unproved"]
+    assert "unit-repeat" in payload["proved"], payload["unproved"]
+    assert trees(python_repo) == []
+
+
 def test_sabotage_fails_loudly_when_a_check_misses_a_planted_violation(
     python_repo: Repo, run_cli: RunCli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
