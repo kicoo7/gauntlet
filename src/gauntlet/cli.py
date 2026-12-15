@@ -22,6 +22,7 @@ from gauntlet import (
     plan_checks,
     rules,
     sabotage,
+    scan_probe,
     setup_scan,
     state,
 )
@@ -261,7 +262,7 @@ def _models(args: argparse.Namespace) -> Outcome:
 
 
 def _init_scan(args: argparse.Namespace) -> Outcome:
-    return Outcome(EXIT_OK, setup_scan.run(config.repo_root(), args.json))
+    return Outcome(EXIT_OK, setup_scan.run(config.repo_root(), args.json, args.probe_timeout))
 
 
 def _check_freshness(args: argparse.Namespace) -> Outcome:
@@ -418,6 +419,23 @@ def _add_json_option(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _seconds(value: str) -> float:
+    if not value.isdecimal() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"'{value}' is not a whole number of seconds, such as 60")
+    return float(value)
+
+
+def _add_scan_options(parser: argparse.ArgumentParser) -> None:
+    _add_json_option(parser)
+    parser.add_argument(
+        "--probe-timeout",
+        metavar="SECONDS",
+        type=_seconds,
+        default=scan_probe.TIMEOUT,
+        help="the time each lint probe gets (default: %(default)g)",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=PROG, description="Model-free checks for the work of a coding agent."
@@ -445,7 +463,7 @@ def build_parser() -> argparse.ArgumentParser:
     models.add_arguments(
         commands.add_parser("models", help="print the model and the effort of each role")
     )
-    _add_json_option(
+    _add_scan_options(
         commands.add_parser("init-scan", help="list the facts of the repository for setup")
     )
     _add_json_option(

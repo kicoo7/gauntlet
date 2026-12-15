@@ -26,7 +26,7 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next rule retire <id>` | Deletes a custom lint rule and its test file. |
 | `gauntlet-next models (--model <id> \| --family <name>) [--host <host>] [--json]` | Prints the model and the effort each role (`plan`, `code`, `review`) runs on, for the model family of the session. See [Models for each role](#models-for-each-role). |
 | `gauntlet-next models --check [--host <host>]` | Looks every role's model up in the model list a host prints, and exits with 1 when one is missing. |
-| `gauntlet-next init-scan [--json]` | Lists the facts of the repository that setup starts from. It changes no file of the checkout. See [The repository scan](#the-repository-scan). |
+| `gauntlet-next init-scan [--json] [--probe-timeout <seconds>]` | Lists the facts of the repository that setup starts from. It changes no file of the checkout. See [The repository scan](#the-repository-scan). |
 | `gauntlet-next check-freshness [--json]` | Says whether the setup of the repository still describes its code, and lists the files that changed since setup. It writes no file. See [The freshness check](#the-freshness-check). |
 | `gauntlet-next hook-api` | Prints the hook API version. |
 | `gauntlet-next version` | Prints the version. |
@@ -1118,11 +1118,16 @@ Exit codes of `gauntlet-next models`: `0` when the roles were printed, also when
 
 ## The repository scan
 
-`gauntlet-next init-scan` lists what a repository holds, so that the setup skill starts from facts and not from guesses. It reads the files git tracks, without the ones inside a `node_modules` or `.venv` folder, and changes no file of the checkout.
+`gauntlet-next init-scan` lists what a repository holds, so that the setup skill starts from facts and not from guesses. It reads the files git tracks, without the ones inside a `node_modules` or `.venv` folder, runs two lint tools over them to count what a recommended rule set would find, and changes no file of the checkout.
 
 ```sh
 gauntlet-next init-scan --json
 ```
+
+| Option | Meaning |
+|---|---|
+| `--json` | Print one JSON object instead of a line per fact |
+| `--probe-timeout <seconds>` | The time each [lint probe](#lint-probes) gets, a whole number of seconds (default: 60) |
 
 With `--json` the command prints one object with these keys. Without it, it prints one line for each value, with the keys that lead to the value joined by dots in front.
 
@@ -1138,11 +1143,12 @@ With `--json` the command prints one object with these keys. Without it, it prin
 | `git` | How the repository uses git and pull requests. See [Git facts](#git-facts) |
 | `hooks` | One entry for each pre-commit hook the repository has, and whether it runs tests or type checks. See [Pre-commit hooks](#pre-commit-hooks) |
 | `linters` | The lint tools the repository already has (ESLint, oxlint, ruff, ast-grep, Biome, flake8, pylint): the `configs` found for each, and the manifests it is `declaredIn` |
+| `probes` | What a short, recommended rule set of oxlint and of ruff finds in the code today. See [Lint probes](#lint-probes) |
 | `unread` | The files a fact needed and that could not be read or parsed, each with the `reason` |
 
-Every text the scan repeats from a file or from git has its credentials replaced by `[redacted]`, and so has the value of an environment variable that a command line sets, as in `NODE_ENV=[redacted] jest`.
+Every text the scan repeats from a file, from git or from a tool has its credentials replaced by `[redacted]`, and so has the value of an environment variable that a command line sets, as in `NODE_ENV=[redacted] jest`.
 
-The exit code is `0` when the scan ran, also when a file could not be read: `unread` and the `next:` line then say so. It is `2` outside a git checkout.
+The exit code is `0` when the scan ran, also when a file could not be read or a lint probe could not run: `unread`, `probes` and the `next:` line then say so. It is `2` for a wrong option and outside a git checkout.
 
 ### Script candidates
 
@@ -1194,6 +1200,41 @@ The scan reads the repository's own pre-commit hook in each form it knows, and l
 ```
 
 `runsTests` and `runsTypes` are `true` with the lines that show it in `evidence`, or `false`. A hook line that starts a script of the root `package.json`, or lint-staged, is judged by what that runs, and `via` names it. When a hook cannot be judged, the entry has `unknown` with the reason and the answers it could not give are `null`: the hook file or the lint-staged configuration could not be read, the lint-staged configuration is a script, or `core.hooksPath` leads out of the checkout. A repository without a pre-commit hook has an empty `hooks` list.
+
+### Lint probes
+
+Setup proposes a dozen oxlint rules and a dozen ruff rules that catch real defects, not style: a duplicate key, a comparison with `NaN`, a mutable default argument, an undefined name. The probe counts how many hits each of them has today, so that the user sees the cost of a rule before confirming it. The two sets are the constants `OXLINT_RULES` and `RUFF_RULES` in `src/gauntlet/scan_probe.py`.
+
+Each tool runs once over the tracked files of its languages with exactly those rules switched on. The repository's own lint configuration cannot change the result: ruff runs with `--isolated`, and oxlint with an empty configuration file from a temporary folder, without nested configurations and ignore files. No file is fixed and no cache is written. oxlint is taken from `node_modules/.bin` and then from `PATH`, ruff from `PATH` and then from `.venv/bin`. Neither is downloaded.
+
+```json
+"probes": {
+  "oxlint": {
+    "status": "ok",
+    "program": "/repo/node_modules/.bin/oxlint",
+    "files": 212,
+    "rules": [
+      {"rule": "eslint/no-debugger", "hits": 3, "files": 2},
+      {"rule": "eslint/use-isnan", "hits": 0, "files": 0}
+    ],
+    "notParsed": {"files": 1, "first": ["src/broken.ts"]},
+    "recommended": ["eslint/no-debugger", "eslint/use-isnan"]
+  },
+  "ruff": {
+    "status": "unavailable",
+    "reason": "ruff is not installed (install it with uv tool install ruff, or pip install ruff)",
+    "recommended": ["B006", "B012"]
+  }
+}
+```
+
+| `status` | Meaning |
+|---|---|
+| `ok` | The tool ran. `rules` has one entry for each recommended rule, also the ones without a hit: `hits`, and the number of `files` that have one. `files` is how many files the tool was given, and `notParsed` counts the files it could not parse and names the first ten |
+| `skipped` | The repository tracks no file for the tool, and `reason` says so |
+| `unavailable` | There are no counts, and `reason` says why: the tool is not installed, it printed no diagnostics, it does not know one of the rules, or it did not finish within the time limit. `output` holds the start and the end of what it printed |
+
+A tool that could not answer is never shown as a tool without hits: an `unavailable` entry has no `rules`. Every entry names the `recommended` rules, so they can be proposed without counts.
 
 ## The freshness check
 

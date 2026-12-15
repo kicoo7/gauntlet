@@ -1,5 +1,5 @@
 """`gauntlet-next init-scan`: the facts of a repository that setup starts from. It reads the
-tracked files and writes nothing in the checkout."""
+tracked files and git, runs the lint probes, and writes nothing in the checkout."""
 
 import json
 import os
@@ -15,6 +15,7 @@ from gauntlet import (
     scan_files,
     scan_git,
     scan_hooks,
+    scan_probe,
     scan_scripts,
     secret_scan,
 )
@@ -242,8 +243,14 @@ def _head(root: Path) -> str | None:
     return (out or "").strip() or None
 
 
-def _next_step(tree: Checkout) -> str:
+def _next_step(tree: Checkout, probes: Mapping[str, Mapping[str, object]]) -> str:
+    down = [name for name, entry in probes.items() if entry["status"] == "unavailable"]
     step = USE
+    if down:
+        step += (
+            f"; {' and '.join(down)} gave no hit counts (probes.<tool>.reason says why): fix "
+            "that and run init-scan again, or tell the user the counts are missing"
+        )
     if tree.unread:
         step += f"; {len(tree.unread)} files could not be read, 'unread' lists them"
     return step
@@ -259,11 +266,13 @@ def _redacted(value: object) -> object:
     return [_redacted(item) for item in listed] if listed else value
 
 
-def scan(root: Path) -> Scan:
+def scan(root: Path, probe_seconds: float = scan_probe.TIMEOUT) -> Scan:
     """The facts of the checkout at `root` as one JSON object, and what to do with them.
-    Whatever the facts repeat from a file has its credentials hidden."""
+    `probe_seconds` is the time each lint probe gets. Whatever the facts repeat from a file, from
+    git or from a tool has its credentials hidden."""
     tree = scan_files.checkout(root)
     found = _manifests(tree)
+    probes = scan_probe.probe(tree, probe_seconds)
     facts: dict[str, object] = {
         "head": _head(root),
         "languages": _languages(tree),
@@ -275,11 +284,12 @@ def scan(root: Path) -> Scan:
         "git": {**scan_git.facts(tree), "hooksPath": scan_hooks.hooks_path(tree)},
         "hooks": scan_hooks.hooks(tree),
         "linters": _linters(tree, found),
+        "probes": probes,
     }
     facts["unread"] = [
         {"path": path, "reason": reason} for path, reason in sorted(tree.unread.items())
     ]
-    return Scan(cast(dict[str, object], _redacted(facts)), _next_step(tree))
+    return Scan(cast(dict[str, object], _redacted(facts)), _next_step(tree, probes))
 
 
 def _shown(value: object) -> str:
@@ -299,8 +309,8 @@ def lines(value: object, label: str = "") -> Iterator[str]:
         yield f"{label}: {'none' if value is None or value == [] else _shown(value)}"
 
 
-def run(root: Path, as_json: bool) -> str:
+def run(root: Path, as_json: bool, probe_seconds: float) -> str:
     """Print the facts and return the next step."""
-    found = scan(root)
+    found = scan(root, probe_seconds)
     print(json.dumps(found.facts) if as_json else "\n".join(lines(found.facts)))
     return found.next_step
