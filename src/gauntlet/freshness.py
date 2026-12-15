@@ -41,7 +41,7 @@ def _scanned_commit(root: Path) -> str | Freshness:
     path = root / SETUP_FILE
     if not path.is_file():
         return Freshness(MISSING, None, f"no {SETUP_FILE}", (), 0)
-    first = path.read_text(encoding="utf-8", errors="replace").partition("\n")[0].strip()
+    first = path.read_text(encoding="utf-8-sig", errors="replace").partition("\n")[0].strip()
     found = _SCANNED.fullmatch(first)
     if found is None:
         reason = f"line 1 of {SETUP_FILE} is not '<!-- scanned: <40-character commit sha> -->'"
@@ -81,7 +81,8 @@ def _recorded_scan(root: Path, setup: str) -> tuple[str, str]:
 
 def _changed_paths(root: Path, since: str) -> list[tuple[str, str]]:
     """(old path, new path) of each file changed from `since` to HEAD, renames followed and
-    the paths under `.gauntlet/` left out."""
+    the paths under `.gauntlet/` left out: a file moved into `.gauntlet/` counts as removed from
+    its old path, one moved out of it as added at its new path."""
     out = git_ops.git(
         "--literal-pathspecs",
         "diff",
@@ -102,23 +103,27 @@ def _changed_paths(root: Path, since: str) -> list[tuple[str, str]]:
             continue
         old = next(fields, "")
         new = next(fields, "") if status[0] in "RC" else old
-        if not new.startswith(LOCAL_FOLDER):
-            entries.append((old, new))
+        kept = [path for path in (old, new) if not path.startswith(LOCAL_FOLDER)]
+        if kept:
+            entries.append((kept[0], kept[-1]))
     return entries
 
 
 def _config_files(root: Path, entries: list[tuple[str, str]]) -> list[str]:
+    """The changed paths that are manifests or files that change how the checks run: of a
+    rename, the old path, the new one or both."""
     rule_dirs = rules.folders(root)
 
     def configures(path: str) -> bool:
         return manifests.is_manifest(path) or check_files.kind(path, rule_dirs) is not None
 
-    return [new for old, new in entries if configures(old) or configures(new)]
+    return [path for pair in entries for path in dict.fromkeys(pair) if configures(path)]
 
 
-def _age_days(root: Path, commit: str, now: float) -> int:
+def _age_seconds(root: Path, commit: str, now: float) -> float:
+    """How long ago the commit was made, by its committer time."""
     stamp = git_ops.git("show", "--no-patch", "--format=%ct", commit, cwd=root).strip()
-    return max(0, int((now - int(stamp)) // _SECONDS_PER_DAY))
+    return now - int(stamp)
 
 
 def _judge(root: Path, settings: Config, commit: str, note: str, now: float) -> Freshness:
@@ -128,9 +133,9 @@ def _judge(root: Path, settings: Config, commit: str, note: str, now: float) -> 
     configs = tuple(_config_files(root, entries))
     if configs:
         return Freshness(STALE, commit, "config changed", changed, limit, configs, note)
-    age = _age_days(root, commit, now)
-    if changed and age > limit:
-        reason = f"setup is {age} days old, limit {limit}"
+    age = _age_seconds(root, commit, now)
+    if changed and age > limit * _SECONDS_PER_DAY:
+        reason = f"setup is {int(age // _SECONDS_PER_DAY)} days old, limit {limit}"
         return Freshness(STALE, commit, reason, changed, limit, (), note)
     return Freshness(FRESH, commit, "", changed, limit, (), note)
 

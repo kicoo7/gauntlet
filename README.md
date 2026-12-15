@@ -73,13 +73,13 @@ A tree holds the files of its commit, so a file that git ignores is missing ther
 
 ## Setup freshness
 
-`gauntlet-next check-freshness` says whether `.gauntlet/setup.md` still describes the code. It reads the commit the setup scan names on line 1 of the file, bare or as `<!-- scanned: <40-character sha> -->`, lists the files changed from that commit to `HEAD` (renames followed, paths under `.gauntlet/` left out), and prints one status line, then each changed file on its own line. It writes no file, and it exits with 0 whatever the status.
+`gauntlet-next check-freshness` says whether `.gauntlet/setup.md` still describes the code. It reads the commit the setup scan names on line 1 of the file, bare or as `<!-- scanned: <40-character sha> -->`, lists the files changed from that commit to `HEAD` (renames followed, paths under `.gauntlet/` left out, so a file moved into `.gauntlet/` counts as removed), and prints one status line, then each changed file on its own line. It writes no file, and it exits with 0 whatever the status.
 
 | Status | When |
 |---|---|
 | `missing` | There is no `.gauntlet/setup.md`, its line 1 names no commit, or the commit is not in this clone |
 | `stale (config changed)` | A manifest (`package.json`, `pyproject.toml`, `requirements*.txt`) or a file that changes how the checks run changed since the scan, however young the scan is |
-| `stale (setup is N days old, limit M)` | Files changed since the scan and the scanned commit is more than `setupMaxAgeDays` old by its committer time |
+| `stale (setup is N days old, limit M)` | Files changed since the scan and the scanned commit is more than `setupMaxAgeDays` × 24 hours old by its committer time. N is its age in whole days |
 | `fresh` | Nothing else: no file changed, or only a few while the scan is young |
 
 When `<git-common-dir>/gauntlet/last_scan` names a commit that descends from the setup commit and is an ancestor of `HEAD`, the changes are counted from it instead. Any other `last_scan` is ignored, and a `note:` line says why. With `--json` the command prints one object with `status`, `setupCommit` (the commit counted from), `reason`, `changed` and `limitDays`.
