@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from gauntlet import scan
 from gauntlet.scan_commands import (
     Candidate,
     loaded,
@@ -11,6 +12,7 @@ from gauntlet.scan_commands import (
     pyproject_commands,
     script_kind,
 )
+from tests.conftest import run_git
 
 
 def _write(root: Path, files: Mapping[str, str]) -> set[str]:
@@ -203,3 +205,24 @@ def test_an_untracked_pyproject_gives_none(tmp_path: Path) -> None:
     _write(tmp_path, {"pyproject.toml": "[tool.ruff]\n"})
 
     assert pyproject_commands(tmp_path, {"uv.lock"}) == ()
+
+
+def test_the_scan_json_holds_the_commands_and_the_pre_commit_hook(tmp_path: Path) -> None:
+    run_git(tmp_path, "init", "--quiet")
+    _write(
+        tmp_path,
+        {
+            "package.json": _package({"lint": "eslint ."}),
+            "pyproject.toml": "[tool.pytest.ini_options]\n",
+            ".husky/pre-commit": "npm run lint\n",
+        },
+    )
+    run_git(tmp_path, "add", "--all")
+
+    found = scan.as_json(scan.scan(tmp_path))
+
+    assert found["commands"] == [
+        {"kind": "lint", "command": "npm run lint", "source": "package.json script lint"},
+        {"kind": "test", "command": "pytest", "source": "pyproject.toml [tool.pytest]"},
+    ]
+    assert found["preCommit"] == [{"run": "npm run lint", "source": ".husky/pre-commit"}]

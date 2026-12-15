@@ -1,6 +1,7 @@
 """The facts of a repository the setup skill writes `.gauntlet/setup.md` from: the languages of
-the files git tracks, the manifests, the workspaces and the agent prompt files. Nothing here
-writes a file, the git index included."""
+the files git tracks, the manifests, the workspaces, the agent prompt files, the candidate
+commands of the checks and what the pre-commit hook runs. Nothing here writes a file, the git
+index included."""
 
 import json
 import tomllib
@@ -12,7 +13,7 @@ from typing import NamedTuple, cast
 
 import yaml
 
-from gauntlet import freshness, git_ops, manifests
+from gauntlet import freshness, git_ops, manifests, scan_commands, scan_hooks
 from gauntlet.anticheat import many
 
 LANGUAGES = {
@@ -159,6 +160,8 @@ class Scan:
     manifests: tuple[str, ...]
     workspaces: tuple[Workspace, ...]
     agent_files: tuple[AgentFile, ...]
+    commands: tuple[scan_commands.Candidate, ...]
+    pre_commit: tuple[scan_hooks.Hook, ...]
 
 
 def scan(root: Path) -> Scan:
@@ -170,6 +173,9 @@ def scan(root: Path) -> Scan:
         manifest_paths(paths),
         workspaces(root, tracked),
         agent_files(root, tracked),
+        scan_commands.package_commands(root, tracked)
+        + scan_commands.pyproject_commands(root, tracked),
+        scan_hooks.pre_commit(root, tracked),
     )
 
 
@@ -177,8 +183,21 @@ def _listed(label: str, items: Iterable[str]) -> str:
     return f"{label}: {', '.join(items) or 'none'}"
 
 
+def _commands(found: Scan) -> list[str]:
+    """A line per candidate command, or one line saying there is none."""
+    commands = [f"command {kind}: {command} ({source})" for kind, command, source in found.commands]
+    return commands or ["commands: none"]
+
+
+def _pre_commit(found: Scan) -> list[str]:
+    """A line per command the pre-commit hook runs, or one line saying there is none."""
+    hooks = [f"pre-commit: {run} ({source})" for run, source in found.pre_commit]
+    return hooks or ["pre-commit: none"]
+
+
 def lines(found: Scan) -> list[str]:
-    """The text report: one line per fact, "none" for a fact with nothing in it."""
+    """The text report: one line per fact, "none" for a fact with nothing in it, and one line
+    per candidate command and per command of the pre-commit hook."""
     return [
         _listed(
             "languages", (f"{name} ({many(files, 'file')})" for name, files in found.languages)
@@ -188,6 +207,8 @@ def lines(found: Scan) -> list[str]:
         _listed(
             "agent files", (f"{path} ({many(count, 'line')})" for path, count in found.agent_files)
         ),
+        *_commands(found),
+        *_pre_commit(found),
     ]
 
 
@@ -198,6 +219,8 @@ def as_json(found: Scan) -> dict[str, object]:
         "manifests": list(found.manifests),
         "workspaces": [workspace._asdict() for workspace in found.workspaces],
         "agentFiles": [agent._asdict() for agent in found.agent_files],
+        "commands": [candidate._asdict() for candidate in found.commands],
+        "preCommit": [hook._asdict() for hook in found.pre_commit],
     }
 
 
