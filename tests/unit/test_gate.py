@@ -477,3 +477,88 @@ def test_stderr_can_be_kept_apart_from_stdout(tmp_path: Path) -> None:
     ran = gate_checks.run_shell_apart("echo out; echo err >&2; cat; exit 3", tmp_path, ())
 
     assert ran == (3, "out\n", "err\n")
+
+
+def test_exclude_local_command_keeps_plan_out_of_git_status(js_repo: Repo, run_cli: RunCli) -> None:
+    result = run_cli("exclude-local", cwd=js_repo.root)
+
+    assert result.code == 0
+    assert result.next_lines == [
+        "next: continue; git now keeps Gauntlet's local .gauntlet/ files out of commits"
+    ]
+    js_repo.write(".gauntlet/plan.md", "# Plan\n")
+    assert js_repo.git("status", "--porcelain", "--untracked-files=all") == ""
+
+
+def test_clean_tree_fails_when_a_local_gauntlet_path_is_tracked_by_git(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.story_branch()
+    js_repo.write(".gauntlet/plan.md", "# Plan\n")
+    js_repo.write(".gauntlet/qa/recording.mp4", "bytes\n")
+    js_repo.commit("Commit local gauntlet files by mistake")
+
+    result = run_cli("gate", "--only", "clean-tree", cwd=js_repo.root)
+
+    assert result.code == 1
+    assert result.out == (
+        "FAIL clean-tree: local Gauntlet path is tracked by git: "
+        ".gauntlet/plan.md, .gauntlet/qa/recording.mp4: "
+        "run git rm --cached .gauntlet/plan.md .gauntlet/qa/recording.mp4 and commit that\n"
+    )
+    assert result.next_lines == [
+        "next: remove the tracked local Gauntlet paths with git rm --cached and commit that, "
+        "then run gauntlet-next gate again"
+    ]
+
+
+def test_untracking_local_paths_passes_plan_drift_and_part_size(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    from tests.stories import plan_text, publish, write_plan
+
+    publish(js_repo, {".gauntlet/review.json": '{"bugs": []}\n'})
+    js_repo.story_branch("feat/cart")
+    write_plan(
+        js_repo,
+        plan_text("  Scenario: S1 ok\n    Then ok\n", ["tests/a.test.ts"], ["src/cart.ts"]),
+    )
+    js_repo.git("rm", "--cached", ".gauntlet/review.json")
+    js_repo.commit("Untrack local review file")
+
+    assert run_cli("gate", "--only", "plan-drift", cwd=js_repo.root).code == 0
+    assert run_cli("gate", "--only", "part-size", cwd=js_repo.root).code == 0
+
+
+def test_tracked_local_paths_match_case_insensitively_and_readonly_exclude_is_usage_error(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.story_branch()
+    js_repo.write(".gauntlet/Plan.md", "# Plan\n")
+    js_repo.commit("Track mixed-case local plan")
+    assert run_cli("gate", "--only", "clean-tree", cwd=js_repo.root).code == 1
+
+    exclude = js_repo.root / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text("", encoding="utf-8")
+    exclude.chmod(0o444)
+    try:
+        res = run_cli("exclude-local", cwd=js_repo.root)
+        assert res.code == 2
+        assert "could not be updated" in res.err
+    finally:
+        exclude.chmod(0o644)
+
+
+def test_clean_tree_allows_committed_setup_and_rules_under_gauntlet(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.story_branch()
+    js_repo.write(".gauntlet/setup.md", "# Setup\n")
+    js_repo.write(".gauntlet/rules/no-foo.yml", "id: no-foo\n")
+    js_repo.commit("Commit shared gauntlet config")
+
+    result = run_cli("gate", "--only", "clean-tree", cwd=js_repo.root)
+
+    assert result.code == 0
+    assert result.out == "PASS clean-tree: nothing uncommitted or untracked\n"

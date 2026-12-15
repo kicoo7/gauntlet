@@ -285,11 +285,22 @@ def tail(output: str, lines: int = TAIL_LINES) -> str:
 
 def clean_tree(context: Context) -> Result:
     names = git_ops.uncommitted(context.root)
-    if not names:
-        return Result("clean-tree", "pass", "nothing uncommitted or untracked")
-    more = f", and {len(names) - NAMED_FILES} more" if len(names) > NAMED_FILES else ""
-    shown = ", ".join(names[:NAMED_FILES])
-    return Result("clean-tree", "fail", f"uncommitted or untracked: {shown}{more}")
+    if names:
+        more = f", and {len(names) - NAMED_FILES} more" if len(names) > NAMED_FILES else ""
+        shown = ", ".join(names[:NAMED_FILES])
+        return Result("clean-tree", "fail", f"uncommitted or untracked: {shown}{more}")
+    tracked = git_ops.tracked_local_paths(context.root)
+    if tracked:
+        more = f", and {len(tracked) - NAMED_FILES} more" if len(tracked) > NAMED_FILES else ""
+        shown = ", ".join(tracked[:NAMED_FILES])
+        cmd_paths = " ".join(shlex.quote(p) for p in tracked[:NAMED_FILES])
+        return Result(
+            "clean-tree",
+            "fail",
+            f"local Gauntlet path is tracked by git: {shown}{more}: "
+            f"run git rm --cached {cmd_paths} and commit that",
+        )
+    return Result("clean-tree", "pass", "nothing uncommitted or untracked")
 
 
 def command(context: Context, name: str, line: str | None) -> Result:

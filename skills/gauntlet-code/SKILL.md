@@ -10,8 +10,9 @@ You implement `.gauntlet/plan.md`. The plan is fixed: you do not change it.
 ## Before you start
 
 1. Read `.gauntlet/plan.md` and, if it exists, `.gauntlet/setup.md`.
-2. Read the files each task lists. Do not explore the rest of the repository.
-3. If the plan cannot be followed as written, stop and report why. Do not improvise a different design.
+2. Run `gauntlet-next exclude-local` before staging files so `.gauntlet/plan.md` and other local `.gauntlet/` files are never committed.
+3. Read the files each task lists. Do not explore the rest of the repository.
+4. If the plan cannot be followed as written, stop and report why. Do not improvise a different design.
 
 ## TASK-01: scenario tests first
 

@@ -85,6 +85,13 @@ def _lock(args: argparse.Namespace) -> Outcome:
     return Outcome(EXIT_OK if verdict.ok else EXIT_CHECK_FAILED, verdict.next_step)
 
 
+def _exclude_local(_args: argparse.Namespace) -> Outcome:
+    git_ops.exclude_local_paths(config.repo_root())
+    return Outcome(
+        EXIT_OK, "continue; git now keeps Gauntlet's local .gauntlet/ files out of commits"
+    )
+
+
 def _hook_api(args: argparse.Namespace) -> Outcome:
     print(HOOK_API)
     return Outcome(EXIT_OK, f"install only hooks written for hook API {HOOK_API}")
@@ -100,6 +107,7 @@ _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "tree": _tree,
     "rule": _rule,
     "lock": _lock,
+    "exclude-local": _exclude_local,
     "hook-api": _hook_api,
     "version": _version,
 }
@@ -173,6 +181,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_rule_actions(commands.add_parser("rule", help="verify or retire a custom ast-grep rule"))
     _add_lock_actions(
         commands.add_parser("lock", help="lock the scenario tests before the product code")
+    )
+    commands.add_parser(
+        "exclude-local", help="add Gauntlet's local .gauntlet/ paths to git's info/exclude"
     )
     commands.add_parser("hook-api", help="print the hook API version")
     commands.add_parser("version", help="print the version")

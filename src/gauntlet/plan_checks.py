@@ -352,7 +352,9 @@ def _unplanned(story: Story, tasks: Sequence[Task]) -> tuple[list[str], int]:
     context = scope.context
     is_test = matches_any(context.settings.test_globs)
     promoted = product_support_files(context.root, context.settings, context.changed)
-    touched = sorted(anticheat.states(scope))
+    _, deleted = scope.changes
+    deleted_local = {path for path in deleted if git_ops.is_local_path(path)}
+    touched = sorted(path for path in anticheat.states(scope) if path not in deleted_local)
     unlisted = [
         path
         for path in touched
@@ -398,11 +400,14 @@ def _part_size(story: Story) -> Result:
         return Result(PART_SIZE, "skip", story.plan.reason)
     is_test = matches_any(context.settings.test_globs)
     promoted = product_support_files(context.root, context.settings, context.changed)
+    _, deleted = story.scope.changes
+    deleted_local = {path for path in deleted if git_ops.is_local_path(path)}
     counts = git_ops.line_counts(context.root, context.base)
     sizes = [
         count
         for path, count in counts.items()
-        if not is_test(path)
+        if path not in deleted_local
+        and not is_test(path)
         and not (is_test_support(path) and path not in promoted)
         and not secret_scan.lock_file(path)
     ]
