@@ -443,8 +443,9 @@ def _tests_digest(
     root: Path, settings: Config, given: str, commit: str, promoted: frozenset[str]
 ) -> str:
     """The SHA-256 of every test and test-support file that differs between the approval
-    commit `given` and `commit`: the same for a reworded or rebased correction, and different
-    once any test or helper around it changed."""
+    commit `given` and `commit`: the same for a correction reworded or moved past product
+    commits while `given` stays in the history, and different once any test or helper around
+    it changed. A rebase that rewrites `given` needs a new approval anyway."""
     changed, deleted = _support_delta(root, settings, given, commit, promoted)
     summary = json.dumps([sorted(changed.items()), sorted(deleted)])
     return hashlib.sha256(summary.encode()).hexdigest()
