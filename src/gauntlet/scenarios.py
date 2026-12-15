@@ -39,7 +39,8 @@ _ON_BASE = {
 _NOW = {"failed": "fails", "skipped": "is skipped"}
 _MESSAGE_LIMIT = 200
 _ERROR_LINE = re.compile(
-    r"^(?:E\s+)?([A-Za-z_]*Error|Cannot find|Failed to (?:load|resolve)|ENOENT)\b"
+    r"^(?:E\s+)?([A-Za-z_]*Error|Cannot find|Could not locate module|"
+    r"Failed to (?:load|resolve)|ENOENT)\b"
 )
 _JS_TO_TS = {".js": ".ts", ".jsx": ".tsx", ".mjs": ".mts", ".cjs": ".cts"}
 _ALIAS_PREFIXES = ("@/", "~/", "#/", "#")
@@ -63,6 +64,10 @@ _LOAD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"Failed to resolve import ['\"](?P<spec>[^'\"]+)['\"] "
             r"from ['\"](?P<importer>[^'\"]+)['\"]"
         ),
+    ),
+    (
+        "js-missing",
+        re.compile(r"Could not locate module ['\"]?(?P<spec>[^'\"\s]+)['\"]?(?:\s+mapped as:|\b)"),
     ),
     (
         "js-missing",
@@ -135,7 +140,8 @@ def _main_error_line(error: LoadError, tree_root: Path | None = None) -> str:
 
 
 def _clean_importer(raw: str, tree_root: Path | None) -> str:
-    cleaned = _strip_tree(raw.strip().strip("'\"`(),:;"), tree_root)
+    cleaned = raw.strip().strip("'\"`(),:;").rstrip(".").strip("'\"`(),:;")
+    cleaned = _strip_tree(cleaned, tree_root)
     cleaned = cleaned.removeprefix("file://")
     cleaned = _strip_tree(cleaned, tree_root)
     return cleaned.removeprefix("./")
@@ -160,11 +166,11 @@ def _js_spec_variants(spec: str) -> set[str]:
     return variants
 
 
-def _strip_alias(spec: str) -> str:
+def _strip_alias(spec: str) -> tuple[str, bool]:
     for prefix in _ALIAS_PREFIXES:
         if spec.startswith(prefix):
-            return spec[len(prefix) :].removeprefix("./")
-    return spec.removeprefix("./")
+            return spec[len(prefix) :].removeprefix("./"), True
+    return spec.removeprefix("./"), False
 
 
 def _matches_js(spec: str, importer: str, candidates: Sequence[str]) -> bool:
@@ -175,26 +181,29 @@ def _matches_js(spec: str, importer: str, candidates: Sequence[str]) -> bool:
             posixpath.normpath(posixpath.join(base_dir, v)).removeprefix("./") in stems
             for v in _js_spec_variants(spec)
         )
+    stripped, aliased = _strip_alias(spec)
+    allow_suffix = aliased or "/" in stripped
     return any(
-        v in stems or any(stem.endswith(f"/{v}") for stem in stems)
-        for v in _js_spec_variants(_strip_alias(spec))
+        v in stems or (allow_suffix and any(stem.endswith(f"/{v}") for stem in stems))
+        for v in _js_spec_variants(stripped)
     )
 
 
-def _py_modules(path: str) -> set[str]:
+def _py_modules(path: str, root: Path) -> set[str]:
     if not path.endswith(".py"):
         return set()
     mod = path[:-3].removesuffix("/__init__")
     parts = [part for part in mod.split("/") if part]
     modules: set[str] = set()
     for index in range(len(parts)):
-        dotted = ".".join(parts[index:])
-        modules.add(dotted)
+        parent = root.joinpath(*parts[:index]) if index else root
+        if not (parent / "__init__.py").is_file():
+            modules.add(".".join(parts[index:]))
     return modules
 
 
-def _matches_py(spec: str, candidates: Sequence[str]) -> bool:
-    modules = {mod for path in candidates for mod in _py_modules(path)}
+def _matches_py(spec: str, candidates: Sequence[str], root: Path) -> bool:
+    modules = {mod for path in candidates for mod in _py_modules(path, root)}
     return spec in modules or any(mod.startswith(f"{spec}.") for mod in modules)
 
 
@@ -227,8 +236,8 @@ def _is_expected_load_error(
         if kind == "js-missing":
             return _matches_js(spec, importer, product_added)
         if kind == "py-missing":
-            return _matches_py(spec, product_added)
-        return _matches_py(spec, product_changed)
+            return _matches_py(spec, product_added, context.root)
+        return _matches_py(spec, product_changed, context.root)
     return False
 
 
