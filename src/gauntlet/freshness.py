@@ -59,6 +59,10 @@ def _is_ancestor(root: Path, older: str, newer: str) -> bool:
     return git_ops.try_git("merge-base", "--is-ancestor", older, newer, cwd=root) is not None
 
 
+def _between_setup_and_head(root: Path, setup: str, commit: str) -> bool:
+    return _is_ancestor(root, setup, commit) and _is_ancestor(root, commit, "HEAD")
+
+
 def _recorded_scan(root: Path, setup: str) -> tuple[str, str]:
     """(the commit to count from, why a recorded scan was ignored or ''): the commit that
     `<git-common-dir>/gauntlet/last_scan` names when it lies between the setup commit and HEAD."""
@@ -70,7 +74,7 @@ def _recorded_scan(root: Path, setup: str) -> tuple[str, str]:
     found = _commit(root, written) if written else None
     if found is None:
         return setup, f"{shown}: it names no commit in this repository"
-    if _is_ancestor(root, setup, found) and _is_ancestor(root, found, "HEAD"):
+    if _between_setup_and_head(root, setup, found):
         return found, ""
     return setup, f"{shown}: it is not between the setup commit and HEAD"
 
