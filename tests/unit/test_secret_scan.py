@@ -331,6 +331,7 @@ def test_redact_secrets_keeps_a_command_that_holds_no_secret(command: str) -> No
         ("SENTRY=a8f3k2j9d0s8f7g6h5j4 jest", "SENTRY=[redacted] jest"),
         ('SENTRY="a8f3k2j9d0s8f7g6h5j4" jest', "SENTRY=[redacted] jest"),
         ("-----BEGIN RSA PRIVATE KEY-----", "[redacted]"),
+        ("aws s3 ls --key AKIAIOSFODNN7EXAMPLE", "aws s3 ls --key [redacted]"),
     ],
 )
 def test_redact_secrets_hides_a_secret_and_keeps_the_rest(text: str, shown: str) -> None:

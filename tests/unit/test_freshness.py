@@ -328,6 +328,42 @@ def test_a_later_edit_of_the_setup_notes_that_keeps_line_1_does_not_make_setup_y
     assert paths(found) == ["src/orders.ts"]
 
 
+def test_the_setup_commit_is_found_when_line_1_writes_the_sha_in_capitals(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    scanned = commit_days_ago(js_repo, "Tidy up", days=9)
+    js_repo.write(SETUP, f"<!-- scanned: {scanned.upper()} -->\n# Setup\n")
+    recorded = commit_at(js_repo, "Add the setup notes", f"{int(time.time() - 9 * DAY)} +0000")
+    js_repo.write(SETUP, f"<!-- scanned: {scanned.upper()} -->\n# Setup\n\n- memory/x.md\n")
+    js_repo.commit("Correct the setup notes")
+
+    found = report(run_cli, js_repo)
+
+    assert (found["scannedCommit"], found["setupCommit"]) == (scanned, recorded)
+    assert found["ageDays"] == 9.0
+
+
+def test_the_age_of_setup_is_counted_from_the_commit_time_of_the_setup_commit(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.write(SETUP, f"<!-- scanned: {js_repo.head()} -->\n# Setup\n")
+    js_repo.git("add", "--all")
+    dated = {
+        **os.environ,
+        "GIT_AUTHOR_DATE": f"{int(time.time() - 9 * DAY)} +0000",
+        "GIT_COMMITTER_DATE": f"{int(time.time() - 2 * DAY)} +0000",
+    }
+    subprocess.run(
+        ["git", *GIT_OPTIONS, "commit", "--message", "Add the setup notes"],
+        cwd=js_repo.root,
+        check=True,
+        capture_output=True,
+        env=dated,
+    )
+
+    assert report(run_cli, js_repo)["ageDays"] == 2.0
+
+
 def test_setup_notes_that_are_not_committed_yet_count_from_the_time_they_were_written(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
@@ -540,6 +576,37 @@ def test_the_time_of_a_last_scan_is_the_iso_time_after_its_sha(
     assert (without_a_zone["ageDays"], without_a_zone["state"]) == (2.0, "fresh")
 
 
+def test_a_time_of_a_last_scan_that_names_no_zone_is_read_as_utc(
+    js_repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    time.tzset()
+    try:
+        commit_at(js_repo, "Tidy up", "2026-02-01T12:00:00 +0000")
+        record_setup(js_repo)
+        record_last_scan(js_repo, f"{js_repo.head().upper()} 2026-03-01T00:30:00\n")
+        first_of_march_utc = 1772323200
+
+        found = freshness.check(js_repo.root, config.load(js_repo.root), first_of_march_utc + DAY)
+    finally:
+        monkeypatch.delenv("TZ")
+        time.tzset()
+
+    assert (found.source, found.commit_date, found.age_days) == ("last_scan", "2026-03-01", 1.0)
+
+
+def test_what_stands_after_the_sha_of_a_last_scan_is_shown_short_and_without_a_credential(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    record_setup(js_repo)
+    token = "ghp_" + "a1B2" * 9
+    record_last_scan(js_repo, f"{js_repo.head()} {token}-{'y' * 100}\n")
+
+    found = report(run_cli, js_repo)
+
+    assert found["lastScan"]["reason"] == "the time after its SHA, [redacted], is no ISO 8601 time"
+
+
 def test_a_last_scan_with_an_older_time_than_the_setup_commit_does_not_make_setup_older(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
@@ -617,6 +684,7 @@ def test_a_last_scan_on_another_line_of_history_is_not_used(js_repo: Repo, run_c
         ("yesterday\n", None, "it does not hold a full commit SHA"),
         (UNKNOWN[:12], None, "it does not hold a full commit SHA"),
         (UNKNOWN, UNKNOWN, "it names a commit that is not in this repository"),
+        (f"{UNKNOWN} yesterday", UNKNOWN, "it names a commit that is not in this repository"),
     ],
 )
 def test_a_last_scan_that_names_no_commit_of_the_repository_is_not_used(
@@ -685,6 +753,7 @@ def test_a_setup_commit_that_is_not_in_the_repository_makes_setup_stale(
     assert result.code == 0
     assert found["state"] == "stale"
     assert (found["scannedCommit"], found["setupCommit"]) == (UNKNOWN, None)
+    assert found["setupSource"] == SETUP
     assert [entry["rule"] for entry in found["stale"]] == ["setup-commit-unknown"]
     assert (
         f"the commit {UNKNOWN} that .gauntlet/setup.md names is not in this repository"

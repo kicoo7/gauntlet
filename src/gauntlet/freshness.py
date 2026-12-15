@@ -185,7 +185,7 @@ def _leads_to(root: Path, old: str, new: str) -> bool:
 def _committed(root: Path, head: str) -> bool:
     """Whether the setup file of the checkout is the one HEAD holds."""
     held = git_ops.try_git("rev-parse", "--verify", "--quiet", f"{head}:{SETUP_FILE}", cwd=root)
-    return held is not None and held == git_ops.try_git("hash-object", "--", SETUP_FILE, cwd=root)
+    return held == git_ops.git("hash-object", "--", SETUP_FILE, cwd=root)
 
 
 def _recorded(root: Path, scanned: str, head: str) -> _Start:
@@ -282,16 +282,16 @@ def _kind(paths: Sequence[str], source_exts: Sequence[str]) -> str:
     return "source" if is_source else "other"
 
 
-def _only_setup_parts(root: Path, commit: str, head: str, paths: Sequence[str]) -> bool:
+def _only_setup_parts(root: Path, commit: str, head: str, path: str) -> bool:
     """Whether the file is a `package.json` or a `pyproject.toml` that both commits hold under
-    one path and that differs between them only in the parts that setup writes."""
-    if len(paths) != 1 or not check_files.in_part(paths[0]):
+    this path and that differs between them only in the parts that setup writes."""
+    if not check_files.in_part(path):
         return False
-    then = git_ops.try_git("cat-file", "blob", f"{commit}:{paths[0]}", cwd=root)
-    now = git_ops.try_git("cat-file", "blob", f"{head}:{paths[0]}", cwd=root)
+    then = git_ops.try_git("cat-file", "blob", f"{commit}:{path}", cwd=root)
+    now = git_ops.try_git("cat-file", "blob", f"{head}:{path}", cwd=root)
     if then is None or now is None:
         return False
-    return check_files.only_setup_parts_changed(paths[0], then, now)
+    return check_files.only_setup_parts_changed(path, then, now)
 
 
 def changes(root: Path, settings: Config, commit: str, head: str) -> list[Change]:
@@ -306,7 +306,7 @@ def changes(root: Path, settings: Config, commit: str, head: str) -> list[Change
     for status, old, new in _entries(root, commit, head):
         paths = tuple(dict.fromkeys((old, new)))
         by_setup = all(check_files.written_by_setup(path, rule_dirs) for path in paths)
-        if not by_setup and not _only_setup_parts(root, commit, head, paths):
+        if not by_setup and not _only_setup_parts(root, commit, head, new):
             kind = _kind(paths, settings.source_exts)
             was = old if old != new else None
             found.append(Change(new, _STATUS.get(status, "modified"), kind, was))

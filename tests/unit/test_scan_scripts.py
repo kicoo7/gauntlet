@@ -559,7 +559,7 @@ def test_a_script_that_watches_for_changes_can_still_start_the_app(
     assert [script["name"] for script in found["test"]] == ["test"]
 
 
-@pytest.mark.parametrize("line", ["vitest", "vitest --coverage", "tsc --noEmit && npx vitest"])
+@pytest.mark.parametrize("line", ["vitest", "vitest --coverage", "npm run build && npx vitest"])
 def test_vitest_without_run_stays_a_test_candidate_with_a_note_about_watching(
     js_repo: Repo, run_cli: RunCli, line: str
 ) -> None:

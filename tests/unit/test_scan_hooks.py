@@ -521,3 +521,13 @@ def test_a_lefthook_file_whose_aliases_repeat_one_command_many_times_shows_it_on
     assert found[0]["evidence"] == [
         {"runs": "tests", "line": "a0: &a0 [{run: npx vitest run}]", "lineNumber": 1}
     ]
+
+
+def test_a_lefthook_run_that_is_no_text_is_not_read_as_a_command(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    config = "pre-commit:\n  commands:\n    tests:\n      run: [npx, vitest, run]\n"
+
+    found = hooks(run_cli, js_repo, {"lefthook.yml": config})
+
+    assert (found[0]["runsTests"], found[0]["evidence"]) == (False, [])

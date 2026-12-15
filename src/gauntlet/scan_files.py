@@ -39,11 +39,10 @@ def tables(
     seen = set() if seen is None else seen
     if id(value) in seen:
         return
+    seen.add(id(value))
     found = table(value)
     below = [(f"{trail}[{index}]", item) for index, item in enumerate(items(value))]
     below += [(f"{trail}.{key}" if trail else str(key), inner) for key, inner in found.items()]
-    if below:
-        seen.add(id(value))
     if found:
         yield trail, found
     for where, inner in below:

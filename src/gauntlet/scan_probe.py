@@ -117,9 +117,13 @@ def _oxlint_command(scratch: Path) -> list[str]:
 def _read_ruff(stdout: str, stderr: str, root: Path) -> list[Hit]:
     """What ruff found. A file it could not read, such as one that is not UTF-8, is named in a
     warning only: it counts as a file that was not parsed."""
-    skipped = _RUFF_SKIPPED.findall(stderr)
-    unread = [Hit(os.path.normpath(name), "invalid-syntax", 0, "") for name in skipped]
+    unread = [Hit(name, "invalid-syntax", 0, "") for name in _RUFF_SKIPPED.findall(stderr)]
     return [*linters.parse("ruff", stdout, root), *unread]
+
+
+def _unopened(message: str) -> str:
+    named = _OXLINT_UNOPENED.search(message)
+    return named[1] if named else message
 
 
 def _read_oxlint(stdout: str, _stderr: str, root: Path) -> list[Hit]:
@@ -128,11 +132,9 @@ def _read_oxlint(stdout: str, _stderr: str, root: Path) -> list[Hit]:
     was not parsed."""
     data = linters.json_in(stdout)
     for found in items(table(data).get("diagnostics")):
-        entry = cast(dict[str, object], found) if isinstance(found, dict) else {"filename": ""}
-        if "filename" not in entry:
-            message = str(entry.get("message"))
-            named = _OXLINT_UNOPENED.search(message)
-            entry["filename"] = named[1] if named else message
+        if isinstance(found, dict):
+            entry = cast(dict[str, object], found)
+            entry.setdefault("filename", _unopened(str(entry.get("message"))))
     return linters.parse("oxlint", json.dumps(data), root)
 
 

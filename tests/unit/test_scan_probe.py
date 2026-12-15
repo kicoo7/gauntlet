@@ -286,6 +286,18 @@ def test_a_diagnostic_of_oxlint_that_names_no_file_at_all_is_counted_under_its_m
     )
 
 
+def test_oxlint_diagnostics_that_are_no_tables_make_the_probe_unavailable(
+    js_repo: Repo, bin_dir: Path
+) -> None:
+    report = {"diagnostics": ["out of memory"], "number_of_rules": len(OXLINT_RULES)}
+    add_script(bin_dir, "oxlint", f"echo '{json.dumps(report)}'")
+
+    found = scan_probe.probe(scan_files.checkout(js_repo.root))["oxlint"]
+
+    assert found["status"] == "unavailable"
+    assert found["reason"] == "oxlint printed no JSON diagnostics (exit code 0)"
+
+
 def test_at_most_ten_files_that_do_not_parse_are_named(
     python_repo: Repo, run_cli: RunCli, bin_dir: Path
 ) -> None:

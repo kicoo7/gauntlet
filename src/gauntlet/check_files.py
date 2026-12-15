@@ -295,7 +295,7 @@ def _pkg_rest(text: str) -> dict[str, object] | None:
 
 
 def _py_rest(text: str) -> dict[str, object] | None:
-    return _without(tomllib.loads(text), "tool", lambda name: name.startswith(SETUP_PY_TABLES))
+    return _without(tomllib.loads(text), "tool", SETUP_PY_TABLES.__contains__)
 
 
 _RESTS = {"package.json": _pkg_rest, "pyproject.toml": _py_rest}
@@ -313,7 +313,7 @@ def _rest(path: str, text: str) -> dict[str, object] | None:
 def only_setup_parts_changed(path: str, then: str, now: str) -> bool:
     """Whether a `package.json` or a `pyproject.toml` differs between two contents only in what
     Gauntlet's setup and learn skills write there: the `eslintConfig`, `lint-staged` and
-    `husky` keys and the `prepare` script, or the `[tool.ruff*]` tables. A content that does
+    `husky` keys and the `prepare` script, or the `[tool.ruff]` tables. A content that does
     not parse counts as changed in full."""
     before = _rest(path, then)
     return before is not None and before == _rest(path, now)
