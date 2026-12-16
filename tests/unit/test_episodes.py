@@ -1,0 +1,219 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from gauntlet.config import Memory
+from gauntlet.errors import UsageError
+from gauntlet.memory import episodes, story
+from gauntlet.memory.episodes import Episode, Handoff, StopAsk
+from gauntlet.plan import parse
+from tests.conftest import Repo
+from tests.stories import BRANCH, approve, plan_text, write_plan
+
+SCENARIO = "  Scenario: S1 — adds discount\n    Given a cart\n    When total runs\n    Then 2\n"
+
+
+def _episode(
+    tried: str = "retry the parse with a regex",
+    outcome: str = "fail",
+    task: str | None = "TASK-03",
+    at: float = 100.0,
+    branch: str = BRANCH,
+    part: int = 1,
+) -> Episode:
+    return Episode(
+        at=at,
+        branch=branch,
+        part=part,
+        role="coder",
+        task=task,
+        tried=tried,
+        outcome=outcome,
+        reason="timed out on nested group",
+        head="a" * 40,
+    )
+
+
+def _handoff(
+    role: str = "plan-reviewer",
+    verdict: str = "changes",
+    session: str = "rev-1",
+    summary: str = "split task 2",
+    approved_hash: str | None = None,
+    plan_hash: str | None = "b" * 64,
+    at: float = 200.0,
+    branch: str = BRANCH,
+    part: int = 1,
+) -> Handoff:
+    return Handoff(
+        at=at,
+        branch=branch,
+        part=part,
+        role=role,
+        verdict=verdict,
+        session=session,
+        summary=summary,
+        head="a" * 40,
+        plan_hash=plan_hash,
+        approved_hash=approved_hash,
+    )
+
+
+def test_s1_s2_repeated_failed_approach_stops_without_appending_but_other_tried_passes(
+    js_repo: Repo,
+) -> None:
+    js_repo.story_branch(BRANCH)
+    episodes.add_handoff(js_repo.root, _handoff(role="planner", verdict="done"), Memory())
+    episodes.add_episode(js_repo.root, _episode(at=1.0), max_repeats=2)
+    episodes.add_episode(js_repo.root, _episode(at=2.0), max_repeats=2)
+
+    with pytest.raises(StopAsk) as stopped:
+        episodes.add_episode(
+            js_repo.root, _episode(tried="Retry the  parse with a regex", at=3.0), max_repeats=2
+        )
+
+    assert "stop and ask the user" in stopped.value.next_step
+    assert len(episodes.read_all(js_repo.root)) == 3
+
+    episodes.add_episode(
+        js_repo.root, _episode(tried="switch to tree-sitter tokens", at=4.0), max_repeats=2
+    )
+    assert len(episodes.read_all(js_repo.root)) == 4
+
+
+def test_s3_plan_round_cap_stops_on_initial_and_amended_plans_and_appends_verdict(
+    js_repo: Repo,
+) -> None:
+    js_repo.story_branch(BRANCH)
+    settings = Memory(max_plan_rounds=2)
+
+    assert episodes.add_handoff(js_repo.root, _handoff(approved_hash=None), settings) == 1
+    with pytest.raises(StopAsk) as initial_stop:
+        episodes.add_handoff(js_repo.root, _handoff(approved_hash=None, session="rev-2"), settings)
+    assert "stop and ask the user" in initial_stop.value.next_step
+    assert len(episodes.handoffs(js_repo.root, BRANCH)) == 2
+
+    h1, h2 = "1" * 64, "2" * 64
+    assert episodes.add_handoff(js_repo.root, _handoff(approved_hash=h1), settings) == 1
+    with pytest.raises(StopAsk):
+        episodes.add_handoff(js_repo.root, _handoff(approved_hash=h1, session="rev-3"), settings)
+    assert episodes.add_handoff(js_repo.root, _handoff(approved_hash=h2), settings) == 1
+
+
+def test_s4_s5_handoff_validates_summary_length_verdict_and_session(js_repo: Repo) -> None:
+    js_repo.story_branch(BRANCH)
+    settings = Memory(handoff_chars=3200)
+
+    with pytest.raises(UsageError, match="3200"):
+        episodes.add_handoff(js_repo.root, _handoff(summary="x" * 3201), settings)
+    assert episodes.read_all(js_repo.root) == []
+
+    with pytest.raises(UsageError, match="approved, changes, plan-blocker"):
+        episodes.add_handoff(js_repo.root, _handoff(role="code-reviewer", verdict="done"), settings)
+    assert episodes.read_all(js_repo.root) == []
+
+    with pytest.raises(UsageError, match="session"):
+        episodes.add_handoff(js_repo.root, _handoff(session="bad session!"), settings)
+
+
+def test_s6_digest_returns_newest_first_within_character_limit() -> None:
+    items = [_episode(tried=f"attempt-{i:02d}-" + ("a" * 140), at=float(i)) for i in range(1, 51)]
+
+    lines = episodes.digest(items, 3200)
+
+    assert lines
+    assert "attempt-50-" in lines[0]
+    assert "attempt-49-" in lines[1]
+    assert len("\n".join(lines)) <= 3200
+    assert len(lines) < 50
+
+
+def test_s9_malformed_episodes_file_raises_usage_error_asking_user(js_repo: Repo) -> None:
+    path = episodes.store_file(js_repo.root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json\n", encoding="utf-8")
+
+    with pytest.raises(UsageError) as err:
+        episodes.read_all(js_repo.root)
+
+    assert "stop and ask the user" in err.value.next_step
+
+
+def test_from_dict_roundtrip_and_field_validation(tmp_path: Path) -> None:
+    ep = _episode()
+    assert Episode.from_dict(ep.to_dict(), "episodes.jsonl:1") == ep
+    ho = _handoff(role="coder", verdict="plan-blocker")
+    assert Handoff.from_dict(ho.to_dict(), "episodes.jsonl:2") == ho
+
+    bad = dict(ep.to_dict())
+    bad["outcome"] = "unknown"
+    with pytest.raises(UsageError, match="episodes.jsonl:1.*outcome"):
+        Episode.from_dict(bad, "episodes.jsonl:1")
+
+    bad_ho = dict(ho.to_dict())
+    bad_ho["verdict"] = "nope"
+    with pytest.raises(UsageError, match="episodes.jsonl:2.*verdict"):
+        Handoff.from_dict(bad_ho, "episodes.jsonl:2")
+
+    bad_sess = dict(ho.to_dict())
+    bad_sess["session"] = "bad session!"
+    with pytest.raises(UsageError, match="session"):
+        Handoff.from_dict(bad_sess, "episodes.jsonl:3")
+
+    with pytest.raises(UsageError, match="JSON object"):
+        Episode.from_dict(["not", "a", "dict"], "episodes.jsonl:4")
+    bad_str = dict(ep.to_dict())
+    bad_str["branch"] = ""
+    with pytest.raises(UsageError, match="branch"):
+        Episode.from_dict(bad_str, "episodes.jsonl:5")
+    bad_opt = dict(ep.to_dict())
+    bad_opt["task"] = 123
+    with pytest.raises(UsageError, match="task"):
+        Episode.from_dict(bad_opt, "episodes.jsonl:6")
+    bad_num = dict(ep.to_dict())
+    bad_num["at"] = True
+    with pytest.raises(UsageError, match="at"):
+        Episode.from_dict(bad_num, "episodes.jsonl:7")
+    bad_part = dict(ep.to_dict())
+    bad_part["part"] = 0
+    with pytest.raises(UsageError, match="part"):
+        Episode.from_dict(bad_part, "episodes.jsonl:8")
+
+    with pytest.raises(UsageError, match="exceeds"):
+        episodes.add_episode(tmp_path, _episode(tried=" "), max_repeats=2)
+
+    lines = episodes.digest([ep, ho], 3200)
+    assert any("[handoff" in ln for ln in lines)
+
+
+def test_parse_rejects_unknown_kind_and_unreadable_file(js_repo: Repo) -> None:
+    path = episodes.store_file(js_repo.root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"v": 1, "kind": "mystery"}) + "\n", encoding="utf-8")
+    with pytest.raises(UsageError, match="kind"):
+        episodes.read_all(js_repo.root)
+
+    path.unlink()
+    path.mkdir()
+    with pytest.raises(UsageError, match="cannot read"):
+        episodes.read_all(js_repo.root)
+    path.rmdir()
+
+
+def test_s10_story_key_follows_honest_branch_rename_and_refuses_detached_head(
+    js_repo: Repo,
+) -> None:
+    js_repo.story_branch(BRANCH)
+    text = plan_text(SCENARIO, ["src/cart.test.ts"], ["src/cart.ts"], branch=BRANCH)
+    write_plan(js_repo, text)
+    js_repo.write("src/cart.ts", "export const x = 1;\n")
+    commit = js_repo.commit("Start story")
+    approve(js_repo, branch=BRANCH, planHash=parse(text).content_hash, commit=commit)
+    js_repo.git("branch", "-m", "feat/cart-renamed")
+
+    assert story.key(js_repo.root, None) == (BRANCH, 1)
+
+    js_repo.git("checkout", "--detach", "HEAD")
+    with pytest.raises(UsageError, match="no branch"):
+        story.key(js_repo.root, None)
