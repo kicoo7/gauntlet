@@ -17,6 +17,7 @@ from gauntlet import (
     gate,
     git_ops,
     locks,
+    models,
     plan_checks,
     rules,
     sabotage,
@@ -36,7 +37,6 @@ NOT_BUILT = (
     "checks",
     "guard",
     "stats",
-    "models",
 )
 
 
@@ -254,6 +254,12 @@ def _sabotage(args: argparse.Namespace) -> Outcome:
     return Outcome(EXIT_OK if verdict.ok else EXIT_CHECK_FAILED, verdict.next_step)
 
 
+def _models(args: argparse.Namespace) -> Outcome:
+    options = models.Options(args.family, args.model, args.host, args.json, args.check)
+    verdict = models.run(options)
+    return Outcome(EXIT_OK if verdict.ok else EXIT_CHECK_FAILED, verdict.next_step)
+
+
 def _hook_api(args: argparse.Namespace) -> Outcome:
     print(HOOK_API)
     return Outcome(EXIT_OK, f"install only hooks written for hook API {HOOK_API}")
@@ -274,6 +280,7 @@ _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "clock": _clock,
     "sabotage": _sabotage,
     "exclude-local": _exclude_local,
+    "models": _models,
     "hook-api": _hook_api,
     "version": _version,
 }
@@ -417,6 +424,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands.add_parser(
         "exclude-local", help="add Gauntlet's local .gauntlet/ paths to git's info/exclude"
+    )
+    models.add_arguments(
+        commands.add_parser("models", help="print the model and the effort of each role")
     )
     commands.add_parser("hook-api", help="print the hook API version")
     commands.add_parser("version", help="print the version")

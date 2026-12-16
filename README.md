@@ -24,10 +24,12 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next exclude-local` | Adds Gauntlet's local `.gauntlet/` paths to the clone's `.git/info/exclude` so git keeps them untracked. |
 | `gauntlet-next rule verify <id>` | Checks a custom lint rule: its reason, its replacement and its test cases. See [Custom rules](#custom-rules). |
 | `gauntlet-next rule retire <id>` | Deletes a custom lint rule and its test file. |
+| `gauntlet-next models (--model <id> \| --family <name>) [--host <host>] [--json]` | Prints the model and the effort each role (`plan`, `code`, `review`) runs on, for the model family of the session. See [Models for each role](#models-for-each-role). |
+| `gauntlet-next models --check [--host <host>]` | Looks every role's model up in the model list a host prints, and exits with 1 when one is missing. |
 | `gauntlet-next hook-api` | Prints the hook API version. |
 | `gauntlet-next version` | Prints the version. |
 
-The other commands (`init-scan`, `check-freshness`, `checks`, `guard`, `stats`, `models`) are routed and answer "not built yet".
+The other commands (`init-scan`, `check-freshness`, `checks`, `guard`, `stats`) are routed and answer "not built yet".
 
 Every command ends with one line on stderr that starts with `next: ` and tells the agent what to do next. Exit codes: `0` success, `1` a check failed, `2` wrong usage or environment, `3` stop and ask the user, `129`/`130`/`143` interrupted by `SIGHUP`/`SIGINT`/`SIGTERM` (after cleaning up throwaway trees and child process groups).
 
@@ -947,6 +949,169 @@ PASS no-raw-fetch: rules/no-raw-fetch.yml gives a reason and a replacement, its 
 `gauntlet-next rule retire <id>` deletes the rule file, its test file and the snapshot of its test, and exits with 2 when the rule does not exist. Commit the change afterwards.
 
 `rule verify` needs the `ast-grep` program to run the test cases and to count the hits. An `sg` program is used instead only when `sg --version` says it is ast-grep. Without the program, `rule verify` still names the problems it finds in the two files, then exits with 2 and the install command: `npm install --global @ast-grep/cli`, or `brew install ast-grep`.
+
+## Models for each role
+
+No skill names a model. A skill names a role, and `gauntlet-next models` says which model and which effort that role runs on. The answer depends on the model family of the session, so a session on one vendor's model gets that vendor's models for its subagents.
+
+| Role | Runs |
+|---|---|
+| `plan` | The Planner |
+| `code` | The Coder and QA |
+| `review` | The Reviewer and the Verifier |
+
+The Verifier has no role of its own: it uses `review`. QA uses `code`.
+
+```
+gauntlet-next models (--model <id> | --family <name>) [--host <host>] [--json]
+gauntlet-next models --check [--host <host>]
+```
+
+| Option | Meaning |
+|---|---|
+| `--model <id>` | The model ID of the session. The family is the one whose prefix starts the ID (`claude-`, `gpt-`, `gemini-`), the longest prefix when several do |
+| `--family <name>` | The family by its name, for a session whose model ID does not start with the prefix. Together with `--model` it is taken as long as the ID does not start with the prefix of another family: then the two disagree and the command exits with 2 |
+| `--host <host>` | Add each role in the form that host takes it. See [Hosts](#hosts) |
+| `--json` | Print one JSON object instead of one line per role |
+| `--check` | Compare the models with the list each host prints. See [Checking the models against a host](#checking-the-models-against-a-host) |
+
+Without `--model` and `--family` the command exits with 2 and asks for the model ID of the session.
+
+The case of a family's name and of a prefix does not count, on the command line and in both files: `--family Acme`, `--model ACME-small-2` and a table `[families.Acme]` all mean the family `acme`, and the output names it in lower case.
+
+The examples below show an invented family `acme` in place of a real one, because this page names no model.
+
+```
+$ gauntlet-next models --model acme-small-2
+plan: model=acme-large effort=high source=default
+code: model=acme-small effort=medium source=default
+review: model=acme-large effort=high source=default
+next: give each subagent the model and the effort of its role; where the host cannot set them, keep the session model and say so
+```
+
+With `--json`:
+
+```json
+{"family": "acme", "roles": {"plan": {"model": "acme-large", "effort": "high", "source": "default"}, "code": {"model": "acme-small", "effort": "medium", "source": "default"}, "review": {"model": "acme-large", "effort": "high", "source": "default"}}, "notes": []}
+```
+
+`source` says where the role's values came from: `default` for the built-in file, `user` when the developer's file set the model or the effort, and `inherit` when the role has no model. `notes` holds what the agent has to know about the host, and is empty without `--host`.
+
+### Defaults and the developer's own values
+
+The defaults live in `src/gauntlet/models.toml`, which ships inside the package and is the only file of this repository that names a model. For each family it holds the prefix of its model IDs and one model and effort per role: the strongest model at high effort for `plan` and `review`, and the balanced model at medium effort for `code`, so that a family reviews on another model than it codes on. Adding a family is a change to that file and to no code.
+
+A developer replaces any value in `~/.gauntlet/models.toml`, which has the same shape. Each value is replaced on its own: the file below changes the model `review` runs on and keeps its default effort, lowers the effort of `code` and keeps its model, and leaves `plan` alone.
+
+```toml
+[families.acme.review]
+model = "acme-next"
+
+[families.acme.code]
+effort = "low"
+```
+
+| Key | Value |
+|---|---|
+| `families.<family>.prefix` | What the model IDs of the family start with |
+| `families.<family>.<role>.model` | The model ID of the role |
+| `families.<family>.<role>.effort` | `low`, `medium` or `high` |
+| `inherit.<role>` | The effort of a role that has no model: `low`, `medium` or `high` |
+| `hosts.<host>.*` | The form of a host. See [Hosts](#hosts) |
+
+`<role>` is `plan`, `code` or `review`. As a key of this file `qa` is another name of `code`, and `verifier` of `review`. A repository cannot set any of this: `.gauntlet.json` refuses a key named `model` or `models`.
+
+The developer's file is never ignored in part. The command exits with 2 and names the file, the key and the correction when the file is not TOML or cannot be read, when a key is none of the above or names no role, when an effort is none of the three, when a model or prefix is not a name of at most 200 letters, digits and `. _ : / @ + - [ ]`, when a value looks like a credential, and when a value is set twice: under both names of a role, or for one family in two cases. A text of more than 500 characters is never shown in a message, `[<number> characters, not shown]` stands in its place.
+
+```
+gauntlet-next: ~/.gauntlet/models.toml: "families.acme.review.effort" must be one of low, medium, high, not "max"
+next: correct "families.acme.review.effort" in ~/.gauntlet/models.toml, then run the same command again
+```
+
+### A session without defaults
+
+When the prefix of `--model` names no family, or the family has no model for a role, the role's model is `inherit`: its subagent keeps the model of the session. The effort is the one under `[inherit]`, high for `plan` and `review` and medium for `code`. The command exits with 0, because a story never stops for a model name, and the `next:` line says to keep the session model.
+
+```
+$ gauntlet-next models --model other-9
+plan: model=inherit effort=high source=inherit
+code: model=inherit effort=medium source=inherit
+review: model=inherit effort=high source=inherit
+next: keep the session model for every subagent and say so: the prefix of the model "other-9" names no family with defaults (the families with defaults are claude, gpt, gemini)
+```
+
+With `--json`, `family` is `null` when no prefix matched.
+
+### Hosts
+
+Each host takes the model and the effort of a subagent in its own way. `--host <host>` adds that form to every role: as `host` in the JSON object, and after a `|` in the line of the role.
+
+| Host | `host` holds |
+|---|---|
+| `claude-code` | `model` and `effort` |
+| `codex` | `model` and `model_reasoning_effort` |
+| `gemini-cli` | `model` only. The host has no effort setting, and `notes` says so |
+| `antigravity` | `model`: the model ID with the effort as its suffix, `<model>-<effort>` |
+
+```
+$ gauntlet-next models --family acme --host codex
+plan: model=acme-large effort=high source=default | codex: model=acme-large model_reasoning_effort=high
+code: model=acme-small effort=medium source=default | codex: model=acme-small model_reasoning_effort=medium
+review: model=acme-large effort=high source=default | codex: model=acme-large model_reasoning_effort=high
+```
+
+With `--json` the same form is the `host` of each role, such as `"host": {"model": "acme-small", "model_reasoning_effort": "medium"}` for `code`. Without `--host` a role has no `host`.
+
+A role that keeps the session model sets no model on the host: its `host` holds the effort alone, or is the empty object `{}`. A host the files do not name exits with 2 and lists the ones they do.
+
+A host can name the families it runs, and of the built-in hosts `antigravity` does. For a family that is not among them the roles get no form of the host: with `--json` the `host` of each role is `null`, `notes` says so (a `note:` line without `--json`), and the `next:` line says to keep the session model:
+
+```
+$ gauntlet-next models --family acme --host antigravity
+plan: model=acme-large effort=high source=default
+code: model=acme-small effort=medium source=default
+review: model=acme-large effort=high source=default
+note: antigravity does not run the models of the family acme (it runs claude, gemini): its subagents keep the session model
+next: keep the session model for every subagent and say so: antigravity does not run the models of the family acme
+```
+
+Hosts are data in the same two files:
+
+| Key | Value |
+|---|---|
+| `hosts.<host>.model` | The name of the setting a subagent's model goes into |
+| `hosts.<host>.effort` | The name of the setting its effort goes into. A host without it and without `effort_suffix` has no effort setting |
+| `hosts.<host>.effort_suffix` | One of `. _ : / @ -`: the effort is joined to the model ID with it |
+| `hosts.<host>.models_command` | The command that prints the models the host offers, as a list of words of at most 200 characters. Its output holds one model per line, the ID first |
+| `hosts.<host>.families` | The families the host runs. `--host` gives a form for these only, and `--check` compares only these. A host without it runs every family |
+
+### Checking the models against a host
+
+A default goes stale when a host stops offering the model. `gauntlet-next models --check` runs the `models_command` of every host, or of the one named with `--host`, and looks up the model of every role, in the form the host lists it, the developer's own values included. It prints one line per host, or one per missing model:
+
+```
+SKIP claude-code: it has no command that prints its models, so nothing was compared
+SKIP codex: it has no command that prints its models, so nothing was compared
+SKIP gemini-cli: it has no command that prints its models, so nothing was compared
+FAIL antigravity: acme code: 'acme-small-medium' (acme-small at medium, source default) is not in the list 'agy models' printed; set another model for the role in ~/.gauntlet/models.toml
+next: tell the user which models antigravity no longer offers, and put a model it does offer into ~/.gauntlet/models.toml for each role named above; then run gauntlet-next models --check again (hosts checked: 1 of 4, skipped: 3)
+```
+
+| Line | When |
+|---|---|
+| `PASS` | The list of the host holds the model of every role of the families it runs |
+| `FAIL` | A model is missing from the list. Or the list could not be read: the command exited with another code than 0, printed no model, printed more than 1 MiB, could not start, or did not answer within 60 seconds. A command that is too slow or prints too much is stopped with everything it started |
+| `SKIP` | The host has no `models_command`, its program is not installed, or no role has a model in the families it runs. A skipped host is not confirmed |
+
+Of the built-in hosts only `antigravity` has such a command, `agy models`. What a host prints is shown with credentials replaced by `[redacted]`. A list is complete once its command has exited: a process the command left behind is not waited for, even when it still holds the output open. `--check` takes no other option than `--host`.
+
+Not every built-in value is confirmed against its host yet. `agy models` confirms the model IDs of the two families Antigravity runs. These are still open and are checked before the first release:
+
+- the model IDs of the GPT family;
+- the form Codex and Gemini CLI take the model of a subagent in;
+- how a subagent of Antigravity takes its effort. The `agy` command has an `--effort` flag of its own, so the model ID with the effort as its suffix is confirmed as an ID of the list and not yet as what a subagent reads.
+
+Exit codes of `gauntlet-next models`: `0` when the roles were printed, also when every role keeps the session model, and for `--check` when no checked host lacks a model, also when every host was skipped; `1` for `--check` when a model is missing or a list could not be read; `2` for a wrong command line, an unknown host and a wrong `~/.gauntlet/models.toml`. The `next:` line of `--check` counts the hosts that were checked and the ones that were skipped.
 
 ## Development
 
