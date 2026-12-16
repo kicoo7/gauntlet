@@ -1,6 +1,6 @@
-"""The git conventions of a repository the setup skill reads: the prefixes of the branch names
-it has used and the styles of the commit subjects of its default branch. Nothing here writes a
-file."""
+"""The conventions of a repository the setup skill reads: the prefixes of the branch names it
+has used, the styles of the commit subjects of its default branch and its pull request
+templates. Nothing here writes a file."""
 
 from collections import Counter
 from dataclasses import dataclass
@@ -10,6 +10,7 @@ from typing import NamedTuple
 from gauntlet import conventions, git_ops
 
 STYLES = ("conventional", "ticket", "sentence")
+_TEMPLATE_FOLDER = "pull_request_template"
 
 
 class Prefix(NamedTuple):
@@ -73,3 +74,27 @@ def read(root: Path) -> Conventions:
         conventions.branch_names(root, base, (default,) if default else ())
     )
     return Conventions(prefixes, without, base, _styles(root, base))
+
+
+def _folder_templates(root: Path) -> list[str]:
+    """The Markdown files of .github/PULL_REQUEST_TEMPLATE/, the folder named in any letter
+    case."""
+    github = root / ".github"
+    folders = [
+        entry
+        for entry in (github.iterdir() if github.is_dir() else ())
+        if entry.name.lower() == _TEMPLATE_FOLDER and entry.is_dir()
+    ]
+    return sorted(
+        path.relative_to(root).as_posix()
+        for folder in folders
+        for path in folder.iterdir()
+        if path.suffix.lower() == ".md" and path.is_file()
+    )
+
+
+def pr_templates(root: Path) -> tuple[str, ...]:
+    """The default pull request template, then the templates of .github/PULL_REQUEST_TEMPLATE/,
+    sorted."""
+    default = conventions.pr_template(root)[0]
+    return (*([default] if default else []), *_folder_templates(root))

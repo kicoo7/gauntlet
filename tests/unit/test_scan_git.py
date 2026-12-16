@@ -109,3 +109,36 @@ def test_read_finds_no_convention_when_the_base_names_no_commit(tmp_path: Path) 
         (), 0, "origin/gone", (Style("conventional", 0), Style("ticket", 0), Style("sentence", 0))
     )
     assert found.commits == 0
+
+
+def _write(root: Path, name: str) -> None:
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("## Summary\n", encoding="utf-8")
+
+
+def test_pr_templates_list_the_default_then_the_folder_in_any_letter_case(
+    tmp_path: Path,
+) -> None:
+    root = _checkout(tmp_path)
+    for name in ("docs/pull_request_template.md", ".github/pull_request_template/b.md"):
+        _write(root, name)
+    for name in (".github/Pull_Request_Template/a.MD", ".github/pull_request_template/notes.txt"):
+        _write(root, name)
+    (root / ".github/pull_request_template/folder.md").mkdir()
+
+    assert scan_git.pr_templates(root) == (
+        "docs/pull_request_template.md",
+        ".github/Pull_Request_Template/a.MD",
+        ".github/pull_request_template/b.md",
+    )
+
+
+def test_pr_templates_without_a_default_or_a_folder(tmp_path: Path) -> None:
+    root = _checkout(tmp_path)
+    assert scan_git.pr_templates(root) == ()
+
+    _write(root, ".github/PULL_REQUEST_TEMPLATE/bug.md")
+    _write(root, ".github/pull_request_template")
+
+    assert scan_git.pr_templates(root) == (".github/PULL_REQUEST_TEMPLATE/bug.md",)
