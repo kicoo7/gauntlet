@@ -36,19 +36,26 @@ def _text(path: Path) -> str:
         return ""
 
 
+def _uncommented(script: str) -> str:
+    """A shell script with each comment line blank and each line ended by a newline. A backslash
+    at the end of a comment is part of the comment, and a comment ends the command it follows,
+    as a blank line does."""
+    lines = ("" if line.strip().startswith("#") else line for line in script.splitlines())
+    return "".join(f"{line}\n" for line in lines)
+
+
 def _lines(script: str) -> Iterator[str]:
-    """The lines of a shell script that are not blank, without surrounding spaces, a line
-    continued with a trailing backslash joined with the next by one space."""
-    lines = (line.strip() for line in _CONTINUED.sub(" ", script).splitlines())
+    """The commands of a shell script, one per line, without surrounding spaces, blank lines and
+    comment lines dropped, a line continued with a trailing backslash joined with the next by one
+    space."""
+    lines = (line.strip() for line in _CONTINUED.sub(" ", _uncommented(script)).splitlines())
     yield from (line for line in lines if line)
 
 
 def _husky(path: Path) -> Iterator[str]:
-    """The commands of a Husky hook: every line but blanks, comments and the line that sources
-    husky.sh, which Husky before version 9 wrote."""
-    for command in _lines(_text(path)):
-        if not command.startswith("#") and "husky.sh" not in command:
-            yield command
+    """The commands of a Husky hook: every command but the line that sources husky.sh, which
+    Husky before version 9 wrote."""
+    yield from (command for command in _lines(_text(path)) if "husky.sh" not in command)
 
 
 def _hook_run(hook: Table, local: bool) -> object:
@@ -85,10 +92,17 @@ def _pre_commit(path: Path) -> Iterator[str]:
         yield from _repo_runs(repo, default)
 
 
+def _lefthook_runs(hook: Table) -> Iterator[object]:
+    """The `run` of each command of a Lefthook hook, but of a command whose `skip` is `true`,
+    which Lefthook never runs. A `skip` that lists conditions, such as `[merge, rebase]`, still
+    runs on a plain commit."""
+    commands = (table(command) for command in table(hook.get("commands")).values())
+    yield from (command.get("run") for command in commands if command.get("skip") is not True)
+
+
 def _lefthook(path: Path) -> Iterator[str]:
-    """Each line of the `run` of each command of the `pre-commit` hook."""
-    hook = table(loaded(path, yaml.safe_load).get("pre-commit"))
-    runs = (table(command).get("run") for command in table(hook.get("commands")).values())
+    """Each command of the `run` of each command of the `pre-commit` hook that Lefthook runs."""
+    runs = _lefthook_runs(table(loaded(path, yaml.safe_load).get("pre-commit")))
     yield from (line for run in runs if isinstance(run, str) for line in _lines(run))
 
 

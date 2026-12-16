@@ -2,6 +2,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+import yaml
 
 from gauntlet.scan_hooks import Hook, pre_commit
 
@@ -206,3 +207,57 @@ def test_a_multi_line_lefthook_run_gives_a_hook_per_line(tmp_path: Path) -> None
         Hook("npx eslint {staged_files}", "lefthook.yaml"),
         Hook("npx prettier --check {staged_files}", "lefthook.yaml"),
     )
+
+
+def test_a_lefthook_run_drops_its_comment_lines(tmp_path: Path) -> None:
+    text = (
+        "pre-commit:\n  commands:\n    multi:\n      run: |\n"
+        "        npm run lint\n        # a comment\n        npm test\n"
+    )
+    tracked = _write(tmp_path, {"lefthook.yml": text})
+
+    assert pre_commit(tmp_path, tracked) == (
+        Hook("npm run lint", "lefthook.yml"),
+        Hook("npm test", "lefthook.yml"),
+    )
+
+
+@pytest.mark.parametrize("name", [".husky/pre-commit", "lefthook.yml"])
+def test_a_comment_ending_in_a_backslash_does_not_swallow_the_next_command(
+    tmp_path: Path, name: str
+) -> None:
+    script = "# note: slow \\\nnpm run typecheck\n"
+    text = script if name.startswith(".husky") else yaml.safe_dump(_lefthook(script))
+    tracked = _write(tmp_path, {name: text})
+
+    assert pre_commit(tmp_path, tracked) == (Hook("npm run typecheck", name),)
+
+
+def test_a_comment_or_blank_line_after_a_continued_line_ends_the_command(tmp_path: Path) -> None:
+    text = "npm test \\\n  # a comment \\\nnpm run lint \\\n\nnpm run build \\"
+    tracked = _write(tmp_path, {".husky/pre-commit": text})
+
+    assert pre_commit(tmp_path, tracked) == (
+        Hook("npm test", ".husky/pre-commit"),
+        Hook("npm run lint", ".husky/pre-commit"),
+        Hook("npm run build", ".husky/pre-commit"),
+    )
+
+
+def test_a_lefthook_command_skipped_with_true_is_left_out(tmp_path: Path) -> None:
+    commands = {
+        "skipped": {"skip": True, "run": "npm run never"},
+        "conditional": {"skip": ["merge", "rebase"], "run": "npm test"},
+        "not-skipped": {"skip": False, "run": "npm run lint"},
+    }
+    text = yaml.safe_dump({"pre-commit": {"commands": commands}}, sort_keys=False)
+    tracked = _write(tmp_path, {"lefthook.yml": text})
+
+    assert pre_commit(tmp_path, tracked) == (
+        Hook("npm test", "lefthook.yml"),
+        Hook("npm run lint", "lefthook.yml"),
+    )
+
+
+def _lefthook(run: str) -> dict[str, object]:
+    return {"pre-commit": {"commands": {"only": {"run": run}}}}
