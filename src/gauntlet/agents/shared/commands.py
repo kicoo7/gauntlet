@@ -1,18 +1,23 @@
 import os
 import re
 import shlex
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from gauntlet import git_ops
 
-_OPS = frozenset(";&|<>")
+_OPS = frozenset(";&|<>\n")
 _WRAP = {"env", "command", "exec", "nice", "nohup", "time", "xargs", "sudo"}
 _SH = {"sh", "bash", "zsh", "dash"}
 _GIT_VAL = {"-c", "-C", "--git-dir", "--work-tree", "--exec-path", "--namespace", "--config-env"}
 _GADGETS = {"--output", "--exec", "-x", "--ext-diff", "--textconv"}
-_UNSAFE = re.compile(r"'[^']*'|\\.|(`|\$\(|\n)")
+_ENV_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_ENV_FLAG = {"-i", "-0", "--ignore-environment", "--null"}
+_ENV_VAL = {"-u", "-C", "--unset", "--chdir"}
+_WRAP_FLAG = {"-p"}
+_WRAP_VAL = {"-n", "-u"}
+_HOME_RE = re.compile(r"(?<![A-Za-z0-9_])~(?=/|\s|$)|\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")
 
 
 @dataclass(frozen=True)
@@ -23,10 +28,36 @@ class Command:
     unknown: bool
 
 
+def _has_subst(line: str, i: int) -> bool:
+    return line[i] == "`" or line[i : i + 2] == "$("
+
+
+def _step_unquoted(line: str, i: int, mode: str) -> tuple[int, str, bool]:
+    ch = line[i]
+    if ch == "\\":
+        return i + 2, mode, False
+    if not mode and ch in ("'", '"'):
+        return i + 1, ch, False
+    return i + 1, ("" if ch == mode else mode), _has_subst(line, i)
+
+
+def _has_unsafe(line: str) -> bool:
+    mode, i, n = "", 0, len(line)
+    while i < n:
+        if mode == "'":
+            i, mode, bad = i + 1, ("" if line[i] == "'" else "'"), False
+        else:
+            i, mode, bad = _step_unquoted(line, i, mode)
+        if bad:
+            return True
+    return False
+
+
 def _lex(line: str) -> list[str] | None:
-    if any(m.group(1) for m in _UNSAFE.finditer(line)):
+    if _has_unsafe(line):
         return None
-    lex = shlex.shlex(line, posix=True, punctuation_chars=";&|<>")
+    lex = shlex.shlex(line, posix=True, punctuation_chars=";&|<>\n")
+    lex.whitespace = " \t\r"
     lex.whitespace_split = True
     try:
         return list(lex)
@@ -39,6 +70,8 @@ def _is_op(tok: str) -> bool:
 
 
 def _step_git(tok: str) -> tuple[bool, int]:
+    if tok.startswith(("-c", "-C")) and len(tok) > 2:
+        return True, 1
     is_val = tok.split("=", 1)[0] in _GIT_VAL
     return is_val, (2 if is_val and "=" not in tok else 1)
 
@@ -51,24 +84,66 @@ def _parse_git(args: Sequence[str]) -> tuple[str | None, bool]:
     return (args[i] if i < len(args) else None), unk
 
 
-def _unwrap_env(rest: list[str], depth: int) -> list[Command]:
+def _skip_opts(rest: Sequence[str], step_fn: Callable[[str], int]) -> int:
     i = 0
-    while i < len(rest) and "=" in rest[i] and not rest[i].startswith("-"):
-        i += 1
+    while i < len(rest):
+        if rest[i] == "--":
+            return i + 1
+        if not (step := step_fn(rest[i])):
+            return i
+        i += step
+    return i
+
+
+def _env_step(tok: str) -> int:
+    if tok in _ENV_VAL:
+        return 2
+    if tok in _ENV_FLAG or tok.startswith(("--unset=", "--chdir=")) or _ENV_ASSIGN.match(tok):
+        return 1
+    return 0
+
+
+def _unwrap_env(rest: list[str], depth: int) -> list[Command]:
+    i = _skip_opts(rest, _env_step)
     if i < len(rest) and not rest[i].startswith("-"):
-        return _build(rest[i:], depth + 1)
+        return _build(rest[i:], depth + 1, True)
     return [Command("env", tuple(rest), None, True)]
 
 
+def _is_sh_c(tok: str) -> bool:
+    return tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]
+
+
+def _after_c(rest: list[str], i: int) -> int | None:
+    j = i + 1
+    if j < len(rest) and rest[j] == "--":
+        j += 1
+    return j if j < len(rest) else None
+
+
+def _sh_cmd_index(rest: list[str]) -> int | None:
+    for i, tok in enumerate(rest):
+        if not tok.startswith("-") or tok == "--":
+            return None
+        if _is_sh_c(tok):
+            return _after_c(rest, i)
+    return None
+
+
 def _unwrap_sh(prog: str, rest: list[str], depth: int) -> list[Command]:
-    if len(rest) >= 2 and rest[0] == "-c":
-        return split(rest[1], depth + 1)
+    if (idx := _sh_cmd_index(rest)) is not None:
+        return [replace(c, unknown=True) for c in split(rest[idx], depth + 1)]
     return [Command(prog, tuple(rest), None, True)]
 
 
+def _wrap_step(tok: str) -> int:
+    return 2 if tok in _WRAP_VAL else (1 if tok in _WRAP_FLAG else 0)
+
+
 def _unwrap_wrap(prog: str, rest: list[str], depth: int) -> list[Command]:
-    if rest and not rest[0].startswith("-"):
-        return _build(rest, depth + 1)
+    i = _skip_opts(rest, _wrap_step)
+    if i < len(rest) and not rest[i].startswith("-"):
+        return _build(rest[i:], depth + 1, True)
     return [Command(prog, tuple(rest), None, True)]
 
 
@@ -82,14 +157,22 @@ def _unwrap(prog: str, rest: list[str], depth: int) -> list[Command] | None:
     return None
 
 
-def _build(tokens: Sequence[str], depth: int) -> list[Command]:
+def _strip_env(tokens: Sequence[str], wrapped: bool) -> tuple[Sequence[str], bool]:
+    i = 0
+    while i < len(tokens) and _ENV_ASSIGN.match(tokens[i]):
+        i += 1
+    return tokens[i:], wrapped or i > 0
+
+
+def _build(tokens: Sequence[str], depth: int, wrapped: bool = False) -> list[Command]:
+    tokens, is_wrapped = _strip_env(tokens, wrapped)
     if not tokens or depth > 4:
         return [Command("", (), None, True)]
     p, r = Path(tokens[0]).name, list(tokens[1:])
     if (inner := _unwrap(p, r, depth)) is not None:
         return inner
     sub, g = _parse_git(r) if p == "git" else (None, False)
-    return [Command(p, tuple(r), sub, g)]
+    return [Command(p, tuple(r), sub, g or is_wrapped)]
 
 
 def _groups(tokens: Sequence[str]) -> list[list[str]]:
@@ -127,19 +210,42 @@ def flag(args: Sequence[str], name: str) -> str | None:
     return None
 
 
+def _c_value(args: Sequence[str], i: int) -> str | None:
+    tok = args[i]
+    if tok == "-c" and i + 1 < len(args):
+        return args[i + 1]
+    return tok[3:] if tok.startswith("-c=") else (tok[2:] if tok.startswith("-c") else None)
+
+
+def _inline_alias(args: Sequence[str], sub: str) -> str | None:
+    i, target, found = 0, f"alias.{sub.lower()}", None
+    while i < len(args) and args[i].startswith("-"):
+        if (pair := _c_value(args, i)) and "=" in pair:
+            k, v = pair.split("=", 1)
+            found = v if k.lower() == target else found
+        i += _step_git(args[i])[1]
+    return found
+
+
+def _is_push_alias(val: str | None) -> bool:
+    return bool(val and (val.strip().startswith("!") or "push" in val.split()))
+
+
 def is_push(command: Command, root: Path) -> bool:
     if command.program != "git" or not command.git_sub:
         return False
     if command.git_sub == "push":
         return True
+    if _is_push_alias(_inline_alias(command.args, command.git_sub)):
+        return True
     alias = git_ops.try_git("config", "--get", f"alias.{command.git_sub}", cwd=root)
-    return bool(alias and (alias.strip().startswith("!") or "push" in alias.split()))
+    return _is_push_alias(alias)
 
 
 def _is_gadget(tok: str, git_sub: str | None) -> bool:
-    if tok in _GADGETS or tok.startswith(("--output=", "--exec=")):
+    if tok in _GADGETS or tok.startswith(("--output=", "--exec=", "-x")):
         return True
-    return tok == "-o" and git_sub in ("log", "show")
+    return tok.startswith("-o") and git_sub in ("log", "show")
 
 
 def gadget(command: Command) -> str | None:
@@ -149,8 +255,10 @@ def gadget(command: Command) -> str | None:
 
 
 def names_path(line: str, paths: Sequence[str]) -> str | None:
-    exp = os.path.expanduser(line)
+    home = str(Path.home())
+    exp = _HOME_RE.sub(lambda _: home, line)
     for p in paths:
-        if p in line or (e := os.path.expanduser(p)) in line or e in exp:
+        e = os.path.expanduser(p)
+        if p in line or e in line or e in exp:
             return p
     return None

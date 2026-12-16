@@ -22,6 +22,16 @@ def test_gate_run_store_roundtrip_and_validation(js_repo: Repo) -> None:
     assert gate_runs.last_pass(js_repo.root, BRANCH, 3) is None
     assert gate_runs.passes(js_repo.root, BRANCH) == [first, second, tenth]
 
+    # A later --fast pass on the same HEAD must not downgrade a full pass.
+    gate_runs.record_pass(
+        js_repo.root, GateRun(branch=BRANCH, part=1, head="a" * 40, at=99.0, fast=True)
+    )
+    assert gate_runs.last_pass(js_repo.root, BRANCH, 1) == first
+
+    newer_fast = GateRun(branch=BRANCH, part=1, head="d" * 40, at=100.0, fast=True)
+    gate_runs.record_pass(js_repo.root, newer_fast)
+    assert gate_runs.last_pass(js_repo.root, BRANCH, 1) == newer_fast
+
     assert GateRun.from_dict(first.to_dict(), "gate-runs.json") == first
     bad = dict(first.to_dict())
     bad["fast"] = "yes"

@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 from gauntlet.agents.shared import commands
 from tests.conftest import Repo
@@ -10,9 +11,26 @@ def test_s11_push_detection_wrappers_aliases_and_global_git_options(js_repo: Rep
         "git -C . push",
         "git -c x=y push",
         "git --git-dir=/tmp/repo push",
+        "git -c alias.q=push q",
+        "git -c ALIAS.q='!git push' q",
+        "git -c=alias.q=push q",
+        "git -calias.q=push q",
+        "GIT_TERMINAL_PROMPT=0 git push",
         "sh -c 'git push'",
+        "bash -lc 'git push'",
+        "bash -ec 'git push'",
+        "sh -e -c 'git push'",
+        "sh -c -- 'git push'",
         "env FOO=1 git push",
+        "env -i git push",
+        "env -u FOO -- git push",
+        "env -C . git push",
+        "command -p git push",
+        "command -- git push",
+        "nice -n 10 git push",
+        "sudo -u root git push",
         "sudo git push",
+        "echo ok\ngit push",
     ):
         parsed = commands.split(line)
         assert parsed, line
@@ -22,6 +40,20 @@ def test_s11_push_detection_wrappers_aliases_and_global_git_options(js_repo: Rep
     assert global_opt is not None
     assert global_opt.unknown is True
     assert global_opt.git_sub == "push"
+
+    env_diff = commands.one_command("env GIT_EXTERNAL_DIFF=sh git diff")
+    assert env_diff is not None
+    assert env_diff.unknown is True
+    assert env_diff.program == "git"
+
+    inline_env = commands.one_command("GIT_TERMINAL_PROMPT=0 git diff")
+    assert inline_env is not None
+    assert inline_env.unknown is True
+    assert inline_env.git_sub == "diff"
+
+    inline_safe = commands.one_command("git -c alias.st=status st")
+    assert inline_safe is not None
+    assert commands.is_push(inline_safe, js_repo.root) is False
 
     no_sub = commands.one_command("git --version")
     assert no_sub is not None
@@ -60,10 +92,12 @@ def test_s11_gadgets_splitting_flags_wrappers_and_names_path() -> None:
         "git diff --output=/tmp/x",
         "git diff --output /tmp/x",
         "git log -o x",
+        "git log -ox",
         "git show -o x",
         "git rebase --exec ls",
         "git rebase --exec=ls",
         "git rebase -x ls",
+        "git rebase -xls",
         "git diff --ext-diff",
         "git diff --textconv",
     ):
@@ -80,28 +114,59 @@ def test_s11_gadgets_splitting_flags_wrappers_and_names_path() -> None:
     assert safe.unknown is False
     assert commands.gadget(safe) is None
 
+    quoted_subst = commands.one_command("git diff '$(literal)'")
+    assert quoted_subst is not None
+    assert quoted_subst.unknown is False
+
+    escaped_subst = commands.one_command(r'git diff "\$(ok)"')
+    assert escaped_subst is not None
+    assert escaped_subst.unknown is False
+
+    quoted_nl = commands.one_command("echo 'a\nb'")
+    assert quoted_nl is not None
+    assert quoted_nl.program == "echo"
+
     two = commands.split("git diff; rm -rf src")
     assert [c.program for c in two] == ["git", "rm"]
-    assert commands.one_command("") is None
-    assert commands.one_command("git diff; rm -rf src") is None
-    assert commands.one_command("cat src/a.ts > /tmp/x") is None
-    assert commands.one_command('git diff "$(rm -rf /)"') is None
-    assert commands.one_command("git diff 'unclosed") is None
+    lines = commands.split("echo ok\ngit status")
+    assert [c.program for c in lines] == ["echo", "git"]
+
+    for multi_or_unsafe in (
+        "",
+        "git diff; rm -rf src",
+        "echo ok\ngit push",
+        "cat src/a.ts > /tmp/x",
+        'git diff "$(rm -rf /)"',
+        "git diff \"'$(touch /tmp/pwn)'\"",
+        "git diff \"'`id`'\"",
+        "git diff 'unclosed",
+    ):
+        assert commands.one_command(multi_or_unsafe) is None, multi_or_unsafe
+
     assert commands.split("git diff 'unclosed")[0].unknown is True
 
-    for unknown_wrapper in ("env -u FOO git push", "sh script.sh", "sudo -u root git push"):
+    for unknown_wrapper in (
+        "FOO=1",
+        "env -S 'git push'",
+        "env -i",
+        "sh script.sh",
+        "sh -e",
+        "sh -- -c 'git push'",
+        "sudo -k",
+    ):
         wrapped = commands.one_command(unknown_wrapper)
-        assert wrapped is not None
-        assert wrapped.unknown is True
+        assert wrapped is not None, unknown_wrapper
+        assert wrapped.unknown is True, unknown_wrapper
 
     depth_four = commands.one_command("sudo sudo sudo sudo git status")
     assert depth_four is not None
-    assert depth_four.unknown is False
+    assert depth_four.unknown is True
     assert depth_four.program == "git"
 
     deep = commands.one_command("sudo sudo sudo sudo sudo git status")
     assert deep is not None
     assert deep.unknown is True
+    assert deep.program == ""
 
     receipt = commands.one_command(
         "/opt/bin/gauntlet-next receipt record --verdict=approved --role plan-reviewer"
@@ -113,12 +178,20 @@ def test_s11_gadgets_splitting_flags_wrappers_and_names_path() -> None:
     assert commands.flag(receipt.args, "missing") is None
     assert commands.flag(("--role",), "role") is None
 
+    home_records = str(Path.home() / ".gauntlet/records")
     assert (
         commands.names_path(
             "echo x >> ~/.gauntlet/records/abc/events.jsonl", ["~/.gauntlet/records"]
         )
         == "~/.gauntlet/records"
     )
+    assert commands.names_path("echo x >> ~/.gauntlet/records/a", [home_records]) == home_records
+    assert (
+        commands.names_path("cat $HOME/.gauntlet/records/a", ["~/.gauntlet/records"])
+        == "~/.gauntlet/records"
+    )
+    assert commands.names_path("cat ${HOME}/.gauntlet/records/a", [home_records]) == home_records
+    assert commands.names_path("cat $HOMEDIR/.gauntlet/records/a", [home_records]) is None
     expanded = os.path.expanduser("~/.gauntlet/records")
     assert (
         commands.names_path(f"cat {expanded}/x", ["~/.gauntlet/records"]) == "~/.gauntlet/records"

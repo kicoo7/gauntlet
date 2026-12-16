@@ -44,10 +44,16 @@ def _read(path: Path) -> dict[str, dict[str, GateRun]]:
     }
 
 
+def _keeps_full(prev: GateRun | None, run: GateRun) -> bool:
+    return bool(prev and prev.head == run.head and not prev.fast and run.fast)
+
+
 def record_pass(root: Path, run: GateRun) -> None:
     path = git_ops.state_dir(root) / RUNS_FILE
     with atomic.exclusive(path.with_name(LOCK_FILE)):
         data = _read(path)
+        if _keeps_full(data.get(run.branch, {}).get(str(run.part)), run):
+            return
         data.setdefault(run.branch, {})[str(run.part)] = run
         out = {b: {p: r.to_dict() for p, r in sorted(ps.items())} for b, ps in data.items()}
         atomic.write(path, json.dumps(out, indent=2) + "\n")
@@ -66,4 +72,4 @@ def last_pass(root: Path, branch: str, part: int) -> GateRun | None:
 
 def passes(root: Path, branch: str) -> list[GateRun]:
     ps = _read(git_ops.state_dir(root) / RUNS_FILE).get(branch, {})
-    return [r for _, r in sorted(ps.items(), key=lambda kv: int(kv[0]))]
+    return sorted(ps.values(), key=lambda r: r.part)
