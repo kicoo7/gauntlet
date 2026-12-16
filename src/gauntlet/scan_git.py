@@ -76,20 +76,25 @@ def read(root: Path) -> Conventions:
     return Conventions(prefixes, without, base, _styles(root, base))
 
 
+def _template_folders(github: Path) -> list[Path]:
+    """The folders of .github named PULL_REQUEST_TEMPLATE in any letter case."""
+    if not github.is_dir():
+        return []
+    return [path for path in github.iterdir() if path.name.lower() == _TEMPLATE_FOLDER]
+
+
+def _markdown_files(folder: Path) -> list[Path]:
+    if not folder.is_dir():
+        return []
+    return [path for path in folder.iterdir() if path.suffix.lower() == ".md" and path.is_file()]
+
+
 def _folder_templates(root: Path) -> list[str]:
-    """The Markdown files of .github/PULL_REQUEST_TEMPLATE/, the folder named in any letter
-    case."""
-    github = root / ".github"
-    folders = [
-        entry
-        for entry in (github.iterdir() if github.is_dir() else ())
-        if entry.name.lower() == _TEMPLATE_FOLDER and entry.is_dir()
-    ]
+    """The Markdown files of .github/PULL_REQUEST_TEMPLATE/, sorted."""
     return sorted(
         path.relative_to(root).as_posix()
-        for folder in folders
-        for path in folder.iterdir()
-        if path.suffix.lower() == ".md" and path.is_file()
+        for folder in _template_folders(root / ".github")
+        for path in _markdown_files(folder)
     )
 
 

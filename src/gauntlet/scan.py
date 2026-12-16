@@ -270,6 +270,14 @@ def lines(found: Scan) -> list[str]:
     ]
 
 
+def _conventions_json(git: scan_git.Conventions) -> dict[str, object]:
+    return {
+        "branchPrefixes": [prefix._asdict() for prefix in git.prefixes],
+        "withoutPrefix": git.without_prefix,
+        "commitStyles": {"base": git.base, "commits": git.commits, "counts": dict(git.styles)},
+    }
+
+
 def as_json(found: Scan) -> dict[str, object]:
     """The facts as the object `--json` prints."""
     return {
@@ -279,13 +287,7 @@ def as_json(found: Scan) -> dict[str, object]:
         "agentFiles": [agent._asdict() for agent in found.agent_files],
         "commands": [candidate._asdict() for candidate in found.commands],
         "preCommit": [hook._asdict() for hook in found.pre_commit],
-        "branchPrefixes": [prefix._asdict() for prefix in found.conventions.prefixes],
-        "withoutPrefix": found.conventions.without_prefix,
-        "commitStyles": {
-            "base": found.conventions.base,
-            "commits": found.conventions.commits,
-            "counts": dict(found.conventions.styles),
-        },
+        **_conventions_json(found.conventions),
         "prTemplates": list(found.pr_templates),
     }
 
