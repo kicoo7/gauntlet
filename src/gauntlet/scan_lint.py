@@ -3,11 +3,17 @@ ast-grep, and the manifests that declare one of them. And how often some rules o
 oxlint fire in the checkout, when the tool is installed there or on PATH: a probe never runs
 npx, uvx or anything else that downloads a tool, and writes no file."""
 
+import os
+import re
 import shlex
 import shutil
+import signal
+import tempfile
+import time
 import tomllib
 from collections import Counter
 from collections.abc import Sequence
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -15,8 +21,13 @@ from gauntlet import gate_checks, linters, manifests, scan_commands, secret_scan
 from gauntlet.anticheat import many
 
 PROBE_TIMEOUT = 60
-# The characters a probe's reason keeps of the last line a tool printed without JSON.
+# The characters a probe's reason keeps of the last line a tool printed without JSON, and the
+# characters of its end that are redacted before that cut.
 _LAST_LINE = 200
+_WINDOW = 1000
+# The bytes of output a probe reads at most, and how often it looks at the output and the clock.
+_MAX_OUTPUT = 8 * 1024 * 1024
+_POLL = 0.02
 RUFF_RULES = (
     "F401",
     "F841",
@@ -144,19 +155,38 @@ def _is_rule(code: str, rule: str) -> bool:
 
 
 def _counts(prober: _Prober, output: str, root: Path) -> tuple[tuple[str, int], ...]:
-    """The hits of each rule in the JSON the tool printed. Raises ValueError without JSON."""
+    """The hits of each rule in the JSON the tool printed. Raises ValueError without JSON, and
+    RecursionError for JSON nested too deep."""
     hits = linters.parse(prober.tool, output, root)
     counted = Counter(rule for hit in hits for rule in prober.rules if _is_rule(hit.rule, rule))
     return tuple((rule, counted[rule]) for rule in prober.rules)
 
 
+def _after_word(text: str) -> str:
+    """`text` without the word it starts in and the whitespace after it."""
+    return re.sub(r"^\S*\s?", "", text)
+
+
+def _tail(line: str) -> str:
+    """The end of `line` redacted, at most `_LAST_LINE` characters from a word boundary, after
+    a `\u2026` when cut. Only the last `_WINDOW` characters are redacted, as the patterns are slow
+    on a long line, and the word that cut splits is dropped: the patterns miss a secret whose
+    start is gone."""
+    cut = len(line) > _WINDOW
+    text = secret_scan.redact(line[-_WINDOW:])
+    if cut:
+        text = _after_word(text)
+    if len(text) > _LAST_LINE:
+        text, cut = _after_word(text[-_LAST_LINE - 1 :]), True
+    return "\u2026" * cut + text
+
+
 def _no_json(tool: str, code: int, output: str) -> str:
-    """Why a probe that printed no JSON is unavailable, with the end of the last line it
-    printed: a long line would be slow to redact and too long to read."""
+    """Why a probe that printed no JSON is unavailable, with the redacted end of the last line
+    it printed."""
     last = next((line.strip() for line in reversed(output.splitlines()) if line.strip()), "")
-    if len(last) > _LAST_LINE:
-        last = "\u2026" + last[-_LAST_LINE:]
-    return f"{tool} printed no JSON (exit code {code})" + (f": {last}" if last else "")
+    shown = _tail(last)
+    return f"{tool} printed no JSON (exit code {code})" + (f": {shown}" if shown else "")
 
 
 def _unavailable(tool: str, reason: str) -> Probe:
@@ -170,19 +200,44 @@ def _on_path(tool: str) -> str | None:
     return None if found is None else str(Path(found).absolute())
 
 
+def _run(line: str, root: Path, timeout: int) -> tuple[int | None, bytes]:
+    """Run `line` in `root` with its output in a temporary file, and kill its process group
+    when it ends, after `timeout` seconds or once it printed more than `_MAX_OUTPUT` bytes: its
+    exit code, None when it was stopped, and at most `_MAX_OUTPUT` + 1 bytes it printed."""
+    ends = time.monotonic() + timeout
+    with tempfile.TemporaryFile() as out:
+        process = gate_checks.Groups().start(line, root, gate_checks.child_env(()), out)
+        try:
+            while (
+                (code := process.poll()) is None
+                and time.monotonic() < ends
+                and os.fstat(out.fileno()).st_size <= _MAX_OUTPUT
+            ):
+                time.sleep(_POLL)
+        finally:
+            with suppress(OSError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+        out.seek(0)
+        return code, out.read(_MAX_OUTPUT + 1)
+
+
 def _probe(root: Path, prober: _Prober, timeout: int) -> Probe:
     tool = prober.tool
     binary = linters.local_binary(tool, root) or _on_path(tool)
     if binary is None:
         return _unavailable(tool, f"{tool} is not installed in {prober.folder} or on PATH")
     line = f"{shlex.quote(binary)} {prober.arguments}"
-    ran = gate_checks.run_shell_timed(line, root, (), timeout, {})
-    if ran.code is None:
+    code, printed = _run(line, root, timeout)
+    if len(printed) > _MAX_OUTPUT:
+        return _unavailable(tool, f"{tool} printed more than {_MAX_OUTPUT // 2**20} MB")
+    if code is None:
         return _unavailable(tool, f"{tool} timed out after {many(timeout, 'second')}")
+    output = printed.decode("utf-8", errors="replace")
     try:
-        return Probe(tool, _counts(prober, ran.output, root), "")
-    except ValueError:
-        return _unavailable(tool, _no_json(tool, ran.code, ran.output))
+        return Probe(tool, _counts(prober, output, root), "")
+    except (ValueError, RecursionError):
+        return _unavailable(tool, _no_json(tool, code, output))
 
 
 def probes(root: Path, timeout: int = PROBE_TIMEOUT) -> tuple[Probe, ...]:

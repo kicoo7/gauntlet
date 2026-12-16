@@ -1,12 +1,13 @@
 import json
 import shlex
 import sys
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
-from gauntlet import linters, scan, scan_lint
+from gauntlet import linters, scan, scan_lint, secret_scan
 from gauntlet.scan import Scan
 from gauntlet.scan_git import Conventions
 from gauntlet.scan_lint import OXLINT_RULES, RUFF_RULES, LintTool, Probe
@@ -259,22 +260,83 @@ def test_a_probe_without_json_of_its_tool_is_unavailable_with_the_last_line(
     )
 
 
+def _prints(bin_dir: Path, program: str, code: int = 1) -> None:
+    """Install a stand-in ruff on PATH that runs the Python `program` and exits with `code`."""
+    run = f"{shlex.quote(sys.executable)} -c {shlex.quote(program)}"
+    add_script(bin_dir, "ruff", f"{run}\nexit {code}")
+
+
 @pytest.mark.parametrize(
     ("line", "kept"),
     [
-        ("'b' * 5000 + 'a' * 200", "\u2026" + "a" * 200),
+        ("'b' * 5000 + ' ' + 'a' * 200", "\u2026" + "a" * 200),
         ("'a' * 200", "a" * 200),
+        ("'a' * 201", "\u2026"),
+        ("' '.join(['ww'] * 100)", "\u2026" + " ".join(["ww"] * 67)),
+        ("'x' * 10000 + ' ghp_' + 'a1' * 18 + ' ' + 'y' * 157", "\u2026[redacted] " + "y" * 157),
+        (
+            "'x' * 10000 + ' TOKEN=supersecretvalue12345 ' + 'y' * 175",
+            "\u2026TOKEN=[redacted] " + "y" * 175,
+        ),
+        ("'x' * 999 + ' ghp_' + 'a1' * 18", "\u2026[redacted]"),
     ],
 )
-def test_a_probe_without_json_keeps_only_the_end_of_a_long_last_line(
+def test_a_probe_without_json_keeps_the_redacted_end_of_a_long_last_line_from_a_word(
     tmp_path: Path, bin_dir: Path, line: str, kept: str
 ) -> None:
-    program = shlex.quote(f"print({line})")
-    add_script(bin_dir, "ruff", f"{shlex.quote(sys.executable)} -c {program}\nexit 1")
+    _prints(bin_dir, f"print({line})")
 
     ruff, _ = scan_lint.probes(tmp_path, 5)
 
     assert ruff == Probe("ruff", None, f"ruff printed no JSON (exit code 1): {kept}")
+
+
+def test_a_probe_redacts_only_the_end_of_a_long_last_line(
+    tmp_path: Path, bin_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    redacted: list[int] = []
+    redact = secret_scan.redact
+
+    def spy(text: str) -> str:
+        redacted.append(len(text))
+        return redact(text)
+
+    monkeypatch.setattr(secret_scan, "redact", spy)
+    _prints(bin_dir, "print('x' * 100000)")
+
+    ruff, _ = scan_lint.probes(tmp_path, 5)
+
+    assert ruff == Probe("ruff", None, "ruff printed no JSON (exit code 1): \u2026")
+    assert max(redacted) == 1000
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "import time\nfor _ in range(1024): print('a' * 65536)\ntime.sleep(60)",
+        "print('a' * 9 * 2**20)",
+    ],
+)
+def test_a_probe_that_prints_more_than_8_mb_is_stopped_and_unavailable(
+    tmp_path: Path, bin_dir: Path, program: str
+) -> None:
+    _prints(bin_dir, program, 0)
+    started = time.monotonic()
+
+    ruff, _ = scan_lint.probes(tmp_path, 10)
+
+    assert ruff == Probe("ruff", None, "ruff printed more than 8 MB")
+    assert time.monotonic() - started < 5
+
+
+def test_a_probe_that_prints_json_nested_too_deep_is_unavailable(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    _prints(bin_dir, "print('[1,\\n' * 10000, end='')")
+
+    ruff, _ = scan_lint.probes(tmp_path, 5)
+
+    assert ruff == Probe("ruff", None, "ruff printed no JSON (exit code 1): [1,")
 
 
 def _found(tools: tuple[LintTool, ...], probes: tuple[Probe, ...]) -> Scan:
@@ -331,7 +393,10 @@ def test_as_json_holds_the_lint_tools_and_the_probes() -> None:
     )
 
 
-@pytest.mark.parametrize(("options", "seconds"), [((), 60), (("--probe-timeout", "7"), 7)])
+@pytest.mark.parametrize(
+    ("options", "seconds"),
+    [((), 60), (("--probe-timeout", "7"), 7), (("--probe-timeout", "86400"), 86400)],
+)
 def test_init_scan_stops_each_probe_after_60_seconds_or_the_given_ones(
     python_repo: Repo,
     run_cli: RunCli,
