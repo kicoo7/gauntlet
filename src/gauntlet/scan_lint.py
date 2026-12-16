@@ -222,7 +222,7 @@ def _run(line: str, root: Path, timeout: int) -> tuple[int | None, bytes]:
     with tempfile.TemporaryFile() as out:
         process = gate_checks.Groups().start(line, root, gate_checks.child_env(()), out)
         done = threading.Event()
-        watcher = threading.Thread(target=_cap, args=(process.pid, out, done), daemon=True)
+        watcher = threading.Thread(target=_cap, args=(process.pid, out, done))
         watcher.start()
         try:
             code: int | None = process.wait(timeout)
