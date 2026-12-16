@@ -69,15 +69,20 @@ def _at_commit(hook: Table, default: list[object] | None) -> bool:
     return stages is None or any(stage in _COMMIT_STAGES for stage in stages)
 
 
+def _repo_runs(repo: Table, default: list[object] | None) -> Iterator[str]:
+    """What the hooks of one repo of the pre-commit stage run."""
+    local = repo.get("repo") == "local"
+    hooks = (hook for hook in _tables(repo.get("hooks")) if _at_commit(hook, default))
+    runs = (_hook_run(hook, local) for hook in hooks)
+    yield from (run for run in runs if isinstance(run, str))
+
+
 def _pre_commit(path: Path) -> Iterator[str]:
     """The hooks of the pre-commit stage."""
     config = loaded(path, yaml.safe_load)
     default = _stages(config.get("default_stages"))
     for repo in _tables(config.get("repos")):
-        local = repo.get("repo") == "local"
-        hooks = (hook for hook in _tables(repo.get("hooks")) if _at_commit(hook, default))
-        runs = (_hook_run(hook, local) for hook in hooks)
-        yield from (run for run in runs if isinstance(run, str))
+        yield from _repo_runs(repo, default)
 
 
 def _lefthook(path: Path) -> Iterator[str]:

@@ -83,14 +83,17 @@ def _lifecycle(name: str, names: Collection[str]) -> bool:
     return any(name.startswith(word) and name[len(word) :] in names for word in ("pre", "post"))
 
 
+def _script_names(scripts: Table) -> list[str]:
+    """The names of the scripts, without one that is not a string or that npm runs by itself
+    around another script."""
+    names = [name for name, script in scripts.items() if isinstance(script, str)]
+    return [name for name in names if not _lifecycle(name, names)]
+
+
 def _scripts(root: Path, path: str, runner: str) -> Iterator[Candidate]:
-    """The scripts that run a check, without one that is not a string or that npm runs by
-    itself around another script."""
     folder = PurePosixPath(path).parent.as_posix()
     at = "" if folder == "." else f"cd {shlex.quote(folder)} && "
-    scripts = table(loaded(root / path, json.loads).get("scripts"))
-    names = [name for name, script in scripts.items() if isinstance(script, str)]
-    for name in (name for name in names if not _lifecycle(name, names)):
+    for name in _script_names(table(loaded(root / path, json.loads).get("scripts"))):
         kind = script_kind(name)
         if kind:
             yield Candidate(kind, f"{at}{runner} run {shlex.quote(name)}", f"{path} script {name}")
