@@ -7,7 +7,7 @@ It has two parts:
 - **Skills** that run inside your coding agent (Claude Code, Codex, Gemini CLI, Antigravity). They plan the story with you, write the code, review it and check it in a running app.
 - **One command-line gate**, `gauntlet gate`, that uses no model. It checks what the agent produced: tests, lint, types, coverage of the changed lines, and a set of rules an agent cannot talk its way around.
 
-This repository is under construction. Until the first release the command is installed as `gauntlet-next`.
+This repository is under construction. Until the first release the command is installed as `gauntlet-next`. See [CHANGELOG.md](CHANGELOG.md) for what is implemented on `main` and what changed during runtime verification (and why).
 
 ## What works today
 
@@ -1365,7 +1365,7 @@ uv run pyright
 
 ### Syntax engine
 
-`gauntlet.ast_engine` reads source files for the checks of the gate. It parses them in-process with [tree-sitter](https://tree-sitter.github.io/tree-sitter/) and never starts `node` or any other program. [The baseline](#the-baseline) reads the tests and the imports of the base commit with it, the `no-skip-only`, `test-count` and `assertions-kept` checks read the changed test files with it, the `scenario-tests-locked` check finds and hashes the scenario tests with it, the `deps` check reads the imports of the checkout with it, the `crap` check the functions of the changed files and the `mutation` check makes its mutants with it.
+`gauntlet.ast_engine` reads source files for the checks of the gate. It parses them in-process with [tree-sitter](https://tree-sitter.github.io/tree-sitter/) and never starts `node` or any other program. [The baseline](#the-baseline) reads the tests and the imports of the base commit with it, the `no-skip-only`, `test-count` and `assertions-kept` checks read the changed test files with it, the `scenario-tests-locked` check finds the scenario tests with it (and locks them at their commit SHA), the `deps` check reads the imports of the checkout with it, the `crap` check the functions of the changed files and the `mutation` check makes its mutants with it.
 
 | Extension | Grammar |
 |---|---|

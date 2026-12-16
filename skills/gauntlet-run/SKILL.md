@@ -12,10 +12,10 @@ You are the main agent. You plan with the user, start subagents for the work, an
 1. Plan the story with the `gauntlet-plan` skill. Continue only after the user confirms `.gauntlet/plan.md`.
 2. Fetch the default branch and create the story branch from it.
 3. Start a fresh Coder subagent. Tell it to follow the `gauntlet-code` skill. Give it no other context.
-4. When the Coder reports, run `gauntlet-next gate` yourself. Never trust a reported result. If a test fails that the change cannot affect, run that test file alone before you blame the Coder.
+4. When the Coder reports, run `gauntlet-next gate` yourself. Never trust a reported result. The gate re-runs failed test files alone to flag flakiness when it can; if a failure still looks unrelated, run that test file alone before you blame the Coder.
 5. If the gate fails, send its output to the Coder and go back to step 4.
 6. When the gate passes, start a fresh Reviewer subagent that has not seen the Coder's work. Give it the diff against the base and `.gauntlet/plan.md`.
-7. The Reviewer reports only two things: scenarios the code does not deliver, and logic bugs, each with file, line and the quoted line. No style remarks.
+7. The Reviewer writes `.gauntlet/review.json` with only two things: scenarios the code does not deliver, and logic bugs, each with file, line and the quoted line. No style remarks. Run `gauntlet-next gate --only review-quotes` to confirm every quoted line exists in the branch diff.
 8. For each reported bug, start a second fresh subagent that tries to disprove it. Drop every bug it disproves. It rates each bug it confirms as common, rare or contrived, and leaves no file in the checkout.
 9. If a missing scenario or a confirmed bug remains, send it to the Coder and go back to step 4.
 10. Push the branch and open a draft pull request. Describe the problem, the scenarios and how each was verified.
