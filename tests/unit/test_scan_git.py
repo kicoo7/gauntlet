@@ -2,7 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import conventions, scan_git
+from gauntlet import conventions, scan, scan_git
+from gauntlet.scan import Scan
 from gauntlet.scan_git import Conventions, Prefix, Style
 from tests.conftest import run_git
 
@@ -142,3 +143,68 @@ def test_pr_templates_without_a_default_or_a_folder(tmp_path: Path) -> None:
     _write(root, ".github/pull_request_template")
 
     assert scan_git.pr_templates(root) == (".github/PULL_REQUEST_TEMPLATE/bug.md",)
+
+
+def _found(git: Conventions, templates: tuple[str, ...] = ()) -> Scan:
+    return Scan((), (), (), (), (), (), git, templates)
+
+
+def _styles(conventional: int, ticket: int, sentence: int) -> tuple[Style, ...]:
+    return (
+        Style("conventional", conventional),
+        Style("ticket", ticket),
+        Style("sentence", sentence),
+    )
+
+
+def test_lines_print_the_conventions_after_the_pre_commit_hook() -> None:
+    found = _found(
+        Conventions((Prefix("feat/", 3), Prefix("fix/", 1)), 0, "origin/trunk", _styles(1, 0, 0)),
+        (".github/pull_request_template.md", "docs/pull_request_template.md"),
+    )
+
+    assert scan.lines(found)[6:] == [
+        "branch prefixes: feat/ (3), fix/ (1)",
+        "commit styles: conventional 1, ticket 0, sentence 0 (last 1 commit of origin/trunk)",
+        "pr templates: .github/pull_request_template.md, docs/pull_request_template.md",
+    ]
+
+
+def test_lines_say_none_for_conventions_with_nothing_in_them() -> None:
+    assert scan.lines(_found(Conventions((), 2, "HEAD", _styles(0, 0, 0))))[6:] == [
+        "branch prefixes: none; 2 without a prefix",
+        "commit styles: none",
+        "pr templates: none",
+    ]
+
+
+def test_lines_escape_a_character_that_would_break_a_convention_line() -> None:
+    found = _found(
+        Conventions((Prefix("a\nb/", 1),), 0, "origin/a\x1bb", _styles(0, 0, 2)),
+        (".github/PULL_REQUEST_TEMPLATE/a\nb.md",),
+    )
+
+    assert scan.lines(found)[6:] == [
+        "branch prefixes: a\\nb/ (1)",
+        "commit styles: conventional 0, ticket 0, sentence 2 (last 2 commits of origin/a\\x1bb)",
+        "pr templates: .github/PULL_REQUEST_TEMPLATE/a\\nb.md",
+    ]
+
+
+def test_as_json_holds_the_conventions() -> None:
+    found = _found(
+        Conventions((Prefix("feat/", 3),), 1, "origin/main", _styles(2, 1, 0)), ("a.md",)
+    )
+
+    shown = scan.as_json(found)
+
+    assert {key: shown[key] for key in list(shown)[6:]} == {
+        "branchPrefixes": [{"prefix": "feat/", "branches": 3}],
+        "withoutPrefix": 1,
+        "commitStyles": {
+            "base": "origin/main",
+            "commits": 3,
+            "counts": {"conventional": 2, "ticket": 1, "sentence": 0},
+        },
+        "prTemplates": ["a.md"],
+    }

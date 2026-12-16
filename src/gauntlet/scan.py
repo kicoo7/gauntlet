@@ -1,7 +1,7 @@
 """The facts of a repository the setup skill writes `.gauntlet/setup.md` from: the languages of
 the files git tracks, the manifests, the workspaces, the agent prompt files, the candidate
-commands of the checks and what the pre-commit hook runs. Nothing here writes a file, the git
-index included."""
+commands of the checks, what the pre-commit hook runs, the branch prefixes, the commit subject
+styles and the pull request templates. Nothing here writes a file, the git index included."""
 
 import json
 import tomllib
@@ -14,7 +14,7 @@ from typing import NamedTuple, cast
 
 import yaml
 
-from gauntlet import freshness, git_ops, manifests, scan_commands, scan_hooks
+from gauntlet import freshness, git_ops, manifests, scan_commands, scan_git, scan_hooks
 from gauntlet.anticheat import many
 
 LANGUAGES = {
@@ -180,6 +180,8 @@ class Scan:
     agent_files: tuple[AgentFile, ...]
     commands: tuple[scan_commands.Candidate, ...]
     pre_commit: tuple[scan_hooks.Hook, ...]
+    conventions: scan_git.Conventions
+    pr_templates: tuple[str, ...]
 
 
 def scan(root: Path) -> Scan:
@@ -194,6 +196,8 @@ def scan(root: Path) -> Scan:
         scan_commands.package_commands(root, tracked)
         + scan_commands.pyproject_commands(root, tracked),
         scan_hooks.pre_commit(root, tracked),
+        scan_git.read(root),
+        scan_git.pr_templates(root),
     )
 
 
@@ -231,6 +235,20 @@ def _pre_commit(found: Scan) -> list[str]:
     return hooks or ["pre-commit: none"]
 
 
+def _branch_prefixes(git: scan_git.Conventions) -> str:
+    """The branch prefixes, the most used first, and how many branch names have none."""
+    shown = ", ".join(f"{prefix} ({branches})" for prefix, branches in git.prefixes) or "none"
+    without = f"; {git.without_prefix} without a prefix" if git.without_prefix else ""
+    return _printable(f"branch prefixes: {shown}{without}")
+
+
+def _commit_styles(git: scan_git.Conventions) -> str:
+    if not git.commits:
+        return "commit styles: none"
+    shown = ", ".join(f"{name} {commits}" for name, commits in git.styles)
+    return _printable(f"commit styles: {shown} (last {many(git.commits, 'commit')} of {git.base})")
+
+
 def lines(found: Scan) -> list[str]:
     """The text report: one line per fact, "none" for a fact with nothing in it, and one line
     per candidate command and per command of the pre-commit hook. A path, pattern or command
@@ -246,6 +264,9 @@ def lines(found: Scan) -> list[str]:
         ),
         *_commands(found),
         *_pre_commit(found),
+        _branch_prefixes(found.conventions),
+        _commit_styles(found.conventions),
+        _listed("pr templates", found.pr_templates),
     ]
 
 
@@ -258,6 +279,14 @@ def as_json(found: Scan) -> dict[str, object]:
         "agentFiles": [agent._asdict() for agent in found.agent_files],
         "commands": [candidate._asdict() for candidate in found.commands],
         "preCommit": [hook._asdict() for hook in found.pre_commit],
+        "branchPrefixes": [prefix._asdict() for prefix in found.conventions.prefixes],
+        "withoutPrefix": found.conventions.without_prefix,
+        "commitStyles": {
+            "base": found.conventions.base,
+            "commits": found.conventions.commits,
+            "counts": dict(found.conventions.styles),
+        },
+        "prTemplates": list(found.pr_templates),
     }
 
 
