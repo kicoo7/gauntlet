@@ -1,7 +1,8 @@
 """The facts of a repository the setup skill writes `.gauntlet/setup.md` from: the languages of
 the files git tracks, the manifests, the workspaces, the agent prompt files, the candidate
 commands of the checks, what the pre-commit hook runs, the branch prefixes, the commit subject
-styles and the pull request templates. Nothing here writes a file, the git index included."""
+styles, the pull request templates, the lint tools and the hits of the probed lint rules.
+Nothing here writes a file, the git index included."""
 
 import json
 import tomllib
@@ -14,7 +15,7 @@ from typing import NamedTuple, cast
 
 import yaml
 
-from gauntlet import freshness, git_ops, manifests, scan_commands, scan_git, scan_hooks
+from gauntlet import freshness, git_ops, manifests, scan_commands, scan_git, scan_hooks, scan_lint
 from gauntlet.anticheat import many
 
 LANGUAGES = {
@@ -182,10 +183,13 @@ class Scan:
     pre_commit: tuple[scan_hooks.Hook, ...]
     conventions: scan_git.Conventions
     pr_templates: tuple[str, ...]
+    lint_tools: tuple[scan_lint.LintTool, ...]
+    probes: tuple[scan_lint.Probe, ...]
 
 
-def scan(root: Path) -> Scan:
-    """Read the facts of the checkout at `root`."""
+def scan(root: Path, probe_timeout: int = scan_lint.PROBE_TIMEOUT) -> Scan:
+    """Read the facts of the checkout at `root`, with each lint probe stopped after
+    `probe_timeout` seconds."""
     paths = tracked_paths(root)
     tracked = set(paths)
     return Scan(
@@ -198,6 +202,8 @@ def scan(root: Path) -> Scan:
         scan_hooks.pre_commit(root, tracked),
         scan_git.read(root),
         scan_git.pr_templates(root),
+        scan_lint.lint_tools(root, paths),
+        scan_lint.probes(root, probe_timeout),
     )
 
 
@@ -249,10 +255,19 @@ def _commit_styles(git: scan_git.Conventions) -> str:
     return _printable(f"commit styles: {shown} (last {many(git.commits, 'commit')} of {git.base})")
 
 
+def _probe(probe: scan_lint.Probe) -> str:
+    """The hits of each probed rule, or why the probe is unavailable."""
+    if probe.hits is None:
+        return _printable(f"probe {probe.tool}: unavailable ({probe.reason})")
+    shown = ", ".join(f"{rule} {hits}" for rule, hits in probe.hits)
+    return _printable(f"probe {probe.tool}: {shown}")
+
+
 def lines(found: Scan) -> list[str]:
     """The text report: one line per fact, "none" for a fact with nothing in it, and one line
-    per candidate command and per command of the pre-commit hook. A path, pattern or command
-    that holds a control character has it escaped, so each line stays one line."""
+    per candidate command, per command of the pre-commit hook and per lint probe. A path,
+    pattern, command or reason that holds a control character has it escaped, so each line
+    stays one line."""
     return [
         _listed(
             "languages", (f"{name} ({many(files, 'file')})" for name, files in found.languages)
@@ -267,6 +282,8 @@ def lines(found: Scan) -> list[str]:
         _branch_prefixes(found.conventions),
         _commit_styles(found.conventions),
         _listed("pr templates", found.pr_templates),
+        _listed("lint tools", (f"{name} ({', '.join(paths)})" for name, paths in found.lint_tools)),
+        *(_probe(probe) for probe in found.probes),
     ]
 
 
@@ -276,6 +293,12 @@ def _conventions_json(git: scan_git.Conventions) -> dict[str, object]:
         "withoutPrefix": git.without_prefix,
         "commitStyles": {"base": git.base, "commits": git.commits, "counts": dict(git.styles)},
     }
+
+
+def _probe_json(probe: scan_lint.Probe) -> dict[str, object]:
+    if probe.hits is None:
+        return {"tool": probe.tool, "status": "unavailable", "reason": probe.reason}
+    return {"tool": probe.tool, "status": "ok", "hits": dict(probe.hits)}
 
 
 def as_json(found: Scan) -> dict[str, object]:
@@ -289,6 +312,8 @@ def as_json(found: Scan) -> dict[str, object]:
         "preCommit": [hook._asdict() for hook in found.pre_commit],
         **_conventions_json(found.conventions),
         "prTemplates": list(found.pr_templates),
+        "lintTools": [{"name": name, "evidence": list(paths)} for name, paths in found.lint_tools],
+        "probes": [_probe_json(probe) for probe in found.probes],
     }
 
 
