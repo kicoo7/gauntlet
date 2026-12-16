@@ -1,4 +1,6 @@
 import json
+import shlex
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -208,6 +210,18 @@ def test_probes_take_the_tool_of_the_checkout_before_the_one_on_path(
     ruff, _ = scan_lint.probes(tmp_path, 5)
 
     assert ruff == Probe("ruff", _counts(RUFF_RULES), "")
+
+
+def test_a_probe_that_runs_too_long_is_stopped_and_unavailable(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    add_script(
+        bin_dir, "ruff", f"exec {shlex.quote(sys.executable)} -c 'import time; time.sleep(30)'"
+    )
+
+    ruff, _ = scan_lint.probes(tmp_path, 1)
+
+    assert ruff == Probe("ruff", None, "ruff timed out after 1 second")
 
 
 @pytest.mark.parametrize(

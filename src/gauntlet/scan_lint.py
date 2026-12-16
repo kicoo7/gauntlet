@@ -67,10 +67,9 @@ def _configures(root: Path, tool: str, path: str) -> bool:
     name = PurePosixPath(path).name
     if tool == "ast-grep":
         return name == "sgconfig.yml"
-    if not linters.is_own_config(tool, path):
-        return False
-    if name != "pyproject.toml":
-        return True
+    own = linters.is_own_config(tool, path)
+    if not own or name != "pyproject.toml":
+        return own
     data = scan_commands.loaded(root / path, tomllib.loads)
     return "ruff" in scan_commands.table(data.get("tool"))
 
