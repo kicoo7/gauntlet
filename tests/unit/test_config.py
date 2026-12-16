@@ -27,6 +27,7 @@ def test_a_missing_file_gives_every_default(repo: Repo) -> None:
         coverage_report=None,
         env_keep=(),
         layers=(),
+        setup_max_age_days=3,
         extra={},
     )
 
@@ -129,6 +130,12 @@ def test_a_command_the_gate_does_not_run_is_refused(repo: Repo) -> None:
     assert "lint, types, test, scenarioTest" in str(raised.value)
 
 
+def test_the_file_sets_the_age_after_which_setup_is_stale(repo: Repo) -> None:
+    repo.write(".gauntlet.json", '{"setupMaxAgeDays": 14}')
+
+    assert config.load(repo.root).setup_max_age_days == 14
+
+
 def test_unknown_keys_are_kept(repo: Repo) -> None:
     repo.write(".gauntlet.json", '{"crapMax": 6, "owners": ["src/auth/**"], "notes": null}')
 
@@ -143,6 +150,10 @@ def test_unknown_keys_are_kept(repo: Repo) -> None:
         ("crapMax", "true"),
         ("crapMax", "0"),
         ("maxTasksPerPart", "null"),
+        ("setupMaxAgeDays", "0"),
+        ("setupMaxAgeDays", "2.5"),
+        ("setupMaxAgeDays", '"3"'),
+        ("setupMaxAgeDays", "true"),
         ("maxDiffLines", "[400]"),
         ("defaultBranch", "7"),
         ("defaultBranch", '""'),

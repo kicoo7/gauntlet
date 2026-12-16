@@ -26,10 +26,12 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next rule retire <id>` | Deletes a custom lint rule and its test file. |
 | `gauntlet-next models (--model <id> \| --family <name>) [--host <host>] [--json]` | Prints the model and the effort each role (`plan`, `code`, `review`) runs on, for the model family of the session. See [Models for each role](#models-for-each-role). |
 | `gauntlet-next models --check [--host <host>]` | Looks every role's model up in the model list a host prints, and exits with 1 when one is missing. |
+| `gauntlet-next init-scan [--json] [--probe-timeout <seconds>]` | Lists the facts of the repository that setup starts from. It changes no file of the checkout. See [The repository scan](#the-repository-scan). |
+| `gauntlet-next check-freshness [--json]` | Says whether the setup of the repository still describes its code, and lists the files that changed since setup. It writes no file. See [The freshness check](#the-freshness-check). |
 | `gauntlet-next hook-api` | Prints the hook API version. |
 | `gauntlet-next version` | Prints the version. |
 
-The other commands (`init-scan`, `check-freshness`, `checks`, `guard`, `stats`) are routed and answer "not built yet".
+The other commands (`checks`, `guard`, `stats`) are routed and answer "not built yet".
 
 Every command ends with one line on stderr that starts with `next: ` and tells the agent what to do next. Exit codes: `0` success, `1` a check failed, `2` wrong usage or environment, `3` stop and ask the user, `129`/`130`/`143` interrupted by `SIGHUP`/`SIGINT`/`SIGTERM` (after cleaning up throwaway trees and child process groups).
 
@@ -62,6 +64,7 @@ Gauntlet reads `.gauntlet.json` from the root of the repository it runs in. Ever
 | `maxTotalReturns` | `6` | Returns to the Coder in one part at which the story stops |
 | `coderTimeboxMin` | `60` | Working minutes of the Coder in one part beyond which the story stops |
 | `coderTokenCap` | `1000000` | Tokens of the Coder in one part beyond which the story stops |
+| `setupMaxAgeDays` | `3` | Days since setup ran after which changed source files make setup stale. See [The freshness check](#the-freshness-check) |
 
 Keys Gauntlet does not know are kept. A value of the wrong type stops the command with a message that names the key. A key named `model` or `models` is refused: a repository never pins a model.
 
@@ -1112,6 +1115,241 @@ Not every built-in value is confirmed against its host yet. `agy models` confirm
 - how a subagent of Antigravity takes its effort. The `agy` command has an `--effort` flag of its own, so the model ID with the effort as its suffix is confirmed as an ID of the list and not yet as what a subagent reads.
 
 Exit codes of `gauntlet-next models`: `0` when the roles were printed, also when every role keeps the session model, and for `--check` when no checked host lacks a model, also when every host was skipped; `1` for `--check` when a model is missing or a list could not be read; `2` for a wrong command line, an unknown host and a wrong `~/.gauntlet/models.toml`. The `next:` line of `--check` counts the hosts that were checked and the ones that were skipped.
+
+## The repository scan
+
+`gauntlet-next init-scan` lists what a repository holds, so that the setup skill starts from facts and not from guesses. It reads the files git tracks, without the ones inside a `node_modules` or `.venv` folder, runs two lint tools over them to count what a recommended rule set would find, and changes no file of the checkout.
+
+```sh
+gauntlet-next init-scan --json
+```
+
+| Option | Meaning |
+|---|---|
+| `--json` | Print one JSON object instead of a line per fact |
+| `--probe-timeout <seconds>` | The time each [lint probe](#lint-probes) gets, a whole number of seconds (default: 60) |
+
+With `--json` the command prints one object with these keys. Without it, it prints one line for each value and for each entry of a list, with the keys that lead to it joined by dots in front, as in `git.defaultBranch: main`.
+
+| Key | What it holds |
+|---|---|
+| `head` | The commit `HEAD` is on, `null` in a repository without a commit |
+| `languages` | One entry for each language with tracked files, the one with the most files first: `language`, `files`, and the count for each of its `extensions` |
+| `packageManagers` | One entry for each package manager the repository shows signs of, with the `evidence`: its lock file, or the `packageManager` field of a `package.json`. Two managers are both listed |
+| `manifests` | Every `package.json`, `pyproject.toml` and `requirements*.txt` with its `path`, the `name` it gives the package and the names of the `dependencies` it declares (`null` when the file does not parse) |
+| `workspaces` | For each file that declares workspaces (`workspaces` in a `package.json`, a `pnpm-workspace.yaml`, `[tool.uv.workspace]` in a `pyproject.toml`): its `path`, the `globs` as written, and the manifests of the `members` they match |
+| `scripts` | For each of `test`, `lint`, `types`, `coverage` and `bench`, the commands of the repository that may be that check, and under `start` the ones that may start its app. See [Script candidates](#script-candidates) |
+| `promptFiles` | Every tracked `CLAUDE.md`, `AGENTS.md` and `GEMINI.md`, in any folder, with its number of `lines`. A file that is a link has `linkTo` |
+| `git` | How the repository uses git and pull requests. See [Git facts](#git-facts) |
+| `hooks` | One entry for each pre-commit hook the repository has, and whether it runs tests or type checks. See [Pre-commit hooks](#pre-commit-hooks) |
+| `linters` | The lint tools the repository already has (ESLint, oxlint, ruff, ast-grep, Biome, flake8, pylint): the `configs` found for each, and the manifests it is `declaredIn` |
+| `probes` | What a short, recommended rule set of oxlint and of ruff finds in the code today. See [Lint probes](#lint-probes) |
+| `unread` | The files a fact needed and that could not be read or parsed, each with the `reason` |
+
+Every text the scan repeats from a file or from git has its secrets replaced by `[redacted]` and is otherwise shown as it is written, so `NODE_ENV=test jest` stays that command. These count as a secret:
+
+- a credential of a known format, such as a GitHub token or a private key;
+- the password in a URL, of any length and also after an empty user name, as in `redis://:pw@cache`;
+- the value after a name that says secret, set with `=` or with a colon and a space: a name that holds `password`, `passwd`, `pwd`, `secret`, `token`, `credential`, `api_key`, `private_key` or `access_key`, and one that ends in the word `pass` and is set with `=`, such as `DB_PASS=`;
+- the word after an option whose name ends that way, as in `--password hunter2`;
+- what follows `Bearer`, and `Basic` in an `Authorization` header;
+- the password that `curl` gets with `-u user:password`;
+- the value of an environment variable that looks random: 20 or more letters and digits.
+
+A placeholder and a reference such as `TOKEN=$TOKEN` are no secrets, and neither is a URL without a password, such as `https://user@host/x` or `git@github.com:org/repo.git`. What a lint tool printed when it failed is a log: there the value of every environment variable is hidden as well. A password that a command takes in a form of its own, such as `mysql -phunter2`, is not found.
+
+The exit code is `0` when the scan ran, also when a file could not be read, a lint probe could not run or no test command was found: the `next:` line then says so, and a repository without a test suite is something to tell the user, never a failure. It is `2` for a wrong option and outside a git checkout.
+
+### Script candidates
+
+The scan looks for the commands a repository already has in four kinds of place, and reports each one with its `name`, its `command` line, the `path` of the file and the `source`:
+
+| Source | What is read |
+|---|---|
+| `package.json scripts` | Each script of every `package.json` |
+| `pyproject.toml [tool.<table>]` | The tasks of `[tool.poe.tasks]`, `[tool.pdm.scripts]`, `[tool.taskipy.tasks]` and `[tool.hatch.envs.<env>.scripts]`. A `[tool.pytest]`, `[tool.ruff]`, `[tool.mypy]`, `[tool.pyright]` or `[tool.coverage]` table also gives the plain command of its tool, such as `pytest`, or `uv run pytest` when a `uv.lock` lies beside the `pyproject.toml` or in a folder above it |
+| `Makefile target`, `justfile recipe` | Each target with the lines of its recipe |
+| `CI step` | Each command line of a `run`, `script` or `command` step in the files of GitHub Actions, GitLab CI, CircleCI, Azure Pipelines, Bitbucket Pipelines and Buildkite. The `name` says where the step is, as in `jobs.test.steps[2]: Unit tests`. A step that YAML aliases repeat is read once, where it stands first |
+
+A command is a candidate for a kind when its name or its command line holds a word of that kind: a script named `test:unit`, a line that runs `vitest`, `tsc` or `ruff check`. A command that fits two kinds, such as `vitest run --coverage`, is listed under both. A script that only prints, a command that installs packages and a formatter are no candidates.
+
+The kind `start` holds the commands that may start the app, which a check of the user interface needs: a script named `start`, `dev`, `serve` or `preview`, or a line that runs one of those or `nodemon`, `uvicorn`, `gunicorn` or `runserver`.
+
+A script that watches for changes never ends, so it is no candidate for a check. It can still be a `start` candidate. Whether a script watches is read from its command line, never from a path among its arguments:
+
+- `--watch` or `--watchAll`, unless set to `false`;
+- `-w` after `tsc`, `vue-tsc`, `vitest`, `mocha`, `ava`, `webpack` or `rollup`. For jest `-w` is the number of workers, and for npm and pnpm it names a workspace, so `jest -w 4` and `npm test -w web` do not watch;
+- the subcommands `vitest watch`, `vitest dev`, `tsx watch`, `turbo watch` and `nx watch`;
+- a program that only watches: `nodemon`, `chokidar`, `onchange`, `watchexec`, `tsc-watch` or `npm-watch`.
+
+The name of a script decides in one case only: a name with the part `watch` between colons, such as `test:watch`, is a watch script whatever its command is. `test:watch-service` is not.
+
+`vitest` is a special case: it runs once when no terminal is attached and watches when one is. So a script that runs it without `run`, `--run`, `--no-watch` or a `CI` variable set in the command stays a test candidate and carries a `note` that says to add `--run`.
+
+The scan never chooses. When a repository has two test scripts, both are listed, the ones of the files nearest the root first and the CI steps last. A kind lists its first 20 candidates, and `scripts.leftOut` counts the others by kind, as in `{"test": 4}`. The setup skill runs each candidate once before it writes one into `.gauntlet.json`.
+
+### Git facts
+
+| Key of `git` | What it holds |
+|---|---|
+| `hooksPath` | What git's `core.hooksPath` setting holds, `null` when it is not set |
+| `defaultBranch` | The branch `origin/HEAD` names, `null` when the clone does not have it set (`git remote set-head origin --auto` sets it) |
+| `currentBranch` | The branch `HEAD` is on, `null` when it is on none |
+| `branches` | The `prefixes` in use, each with the number of `branches` that start with it, as in `feat/cart`. The names come from the local branches, the branches of `origin` and the branches that merge commits name, without the default branch. `read` is how many names there were and `unprefixed` how many have no `/` |
+| `commitSubjects` | How the last 100 commits that are no merges write their subject. `read` is how many there were, and each of `styles` has the `style`, the number of `commits`, the `share` of them from 0 to 1 and one `example`. The styles are `conventional` (`fix(cart): round the total`), `ticket` (`SHOP-12 Add refunds`) and `sentence` (anything else) |
+| `prTemplates` | Each pull-request template (`pull_request_template.md` in the root, in `docs/` or in `.github/`, and the files of a `PULL_REQUEST_TEMPLATE/` folder) with its `path` and its Markdown `headings` as written |
+
+### Pre-commit hooks
+
+The scan reads the repository's own pre-commit hook in each form it knows, and lists one entry for each that is there:
+
+| `kind` | What is read |
+|---|---|
+| `husky` | The lines of `.husky/pre-commit`, and the `husky.hooks.pre-commit` command of the root `package.json` that husky 4 reads |
+| `pre-commit` | The hooks of `.pre-commit-config.yaml` that run at commit: their `id`, `entry` and `args` |
+| `lefthook` | The `run` lines of the `pre-commit` part of `lefthook.yml`, `lefthook.yaml` or `lefthook.toml`, each once however often YAML aliases repeat it |
+| `core.hooksPath` | The `pre-commit` file in the folder that git's `core.hooksPath` setting names, when that folder lies inside the checkout. `git.hooksPath` holds the setting |
+
+```json
+{
+  "kind": "husky",
+  "path": ".husky/pre-commit",
+  "runsTests": true,
+  "runsTypes": false,
+  "evidence": [
+    {"runs": "tests", "line": "pnpm run verify", "lineNumber": 3, "via": "package.json script verify: vitest run"}
+  ]
+}
+```
+
+`runsTests` and `runsTypes` are `true` with the lines that show it in `evidence`, or `false`. A hook line that starts a script of the root `package.json`, or lint-staged, is judged by what that runs, and `via` names it. When a hook cannot be judged, the entry has `unknown` with the reason and the answers it could not give are `null`: the hook file or the lint-staged configuration could not be read, the lint-staged configuration is a script, or `core.hooksPath` leads out of the checkout. A repository without a pre-commit hook has an empty `hooks` list.
+
+### Lint probes
+
+Setup proposes a dozen oxlint rules and a dozen ruff rules that catch real defects, not style: a duplicate key, a comparison with `NaN`, a mutable default argument, an undefined name. The probe counts how many hits each of them has today, so that the user sees the cost of a rule before confirming it. The two sets are the constants `OXLINT_RULES` and `RUFF_RULES` in `src/gauntlet/scan_probe.py`.
+
+Each tool runs once over the tracked files of its languages with exactly those rules switched on. The repository's own lint configuration cannot change the result: ruff runs with `--isolated`, and oxlint with an empty configuration file from a temporary folder, without nested configurations and ignore files. No file is fixed and no cache is written. oxlint is taken from `node_modules/.bin` and then from `PATH`, ruff from `PATH` and then from `.venv/bin`. Neither is downloaded.
+
+```json
+"probes": {
+  "oxlint": {
+    "status": "ok",
+    "program": "/repo/node_modules/.bin/oxlint",
+    "files": 212,
+    "rules": [
+      {"rule": "eslint/no-debugger", "hits": 3, "files": 2},
+      {"rule": "eslint/use-isnan", "hits": 0, "files": 0}
+    ],
+    "notParsed": {"files": 1, "first": ["src/broken.ts"]},
+    "recommended": ["eslint/no-debugger", "eslint/use-isnan"]
+  },
+  "ruff": {
+    "status": "unavailable",
+    "reason": "ruff is not installed (install it with uv tool install ruff, or pip install ruff)",
+    "recommended": ["B006", "B012"]
+  }
+}
+```
+
+| `status` | Meaning |
+|---|---|
+| `ok` | The tool ran. `rules` has one entry for each recommended rule, also the ones without a hit: `hits`, and the number of `files` that have one. `files` is how many files the tool was given, and `notParsed` counts the files it could not parse or could not read, such as a file that is not UTF-8, and names the first ten |
+| `skipped` | The repository tracks no file for the tool, and `reason` says so |
+| `unavailable` | There are no counts, and `reason` says why: the tool is not installed, it printed no diagnostics, it does not know one of the rules, or it did not finish within the time limit. `output` holds the start and the end of what it printed |
+
+A tool that could not answer is never shown as a tool without hits: an `unavailable` entry has no `rules`. Every entry names the `recommended` rules, so they can be proposed without counts.
+
+## The freshness check
+
+Setup describes a repository at one commit: its commands, its rules and the notes in `.gauntlet/setup.md`. `gauntlet-next check-freshness` tells the agent that plans a story whether that description is still good, and which files changed since. It only reads: it writes no file in the checkout or in the git folder, so `git status` is the same before and after.
+
+```sh
+gauntlet-next check-freshness --json
+```
+
+**The scanned commit and the setup commit.** Setup scans the code at one commit and names it on line 1 of `.gauntlet/setup.md`, with its full SHA (40 characters, or 64 in a SHA-256 repository), either inside a comment or as the first word of the line:
+
+```markdown
+<!-- scanned: 3f2c9a1b6d4e8f70a1b2c3d4e5f60718293a4b5c -->
+```
+
+Setup then commits that file together with whatever else it wrote. The commit that brought the SHA into `.gauntlet/setup.md` is the setup commit, and the check counts from it: the changed files are the ones that differ between the setup commit and `HEAD`, and the age of setup is the time since the setup commit was made. So what setup itself committed is no change, and setup that ran today on old code is not old. A later edit of the notes that keeps line 1 does not move the setup commit. While `.gauntlet/setup.md` is new or changed and not committed yet, setup has no commit: the check then counts the files from the scanned commit and the age from the time the file was written.
+
+Setup should therefore commit `.gauntlet/setup.md` last, or in one commit with everything else it writes. A lint configuration that setup commits after the setup commit reads as a change a developer made.
+
+A setup run that changed no tracked file records itself in `<git-common-dir>/gauntlet/last_scan` instead: the SHA of the commit it scanned as the first word and, after it, the time it ran as an ISO 8601 time such as `2026-12-15T09:30:00Z` (UTC when it names no zone). Without a time, the time the file was written counts. That commit is used in place of the setup commit when it is the setup commit or comes after it in history and leads to `HEAD`, and the age is then the time since that scan. A record that names anything else is left unused, and `lastScan.reason` says why. So is a record whose time lies in the future, because it would make setup look younger than it can be.
+
+When the time setup itself ran lies in the future, as after a commit made with a wrong clock, its age cannot be known: `ageDays` is `null`, and changed source files make setup stale as they do for an old setup (rule `setup-age-unknown`).
+
+**The state** is one of three:
+
+| State | When |
+|---|---|
+| `missing` | The checkout has no `.gauntlet/setup.md` |
+| `stale` | A manifest or a tool configuration changed since the setup commit (rule `config-changed`). Or source files changed and setup ran more than `setupMaxAgeDays` days ago (rule `sources-changed-past-max-age`), or at a time that lies in the future (rule `setup-age-unknown`). Or the scanned commit does not lead to `HEAD` (rule `history-rewritten`) or is not in the repository (rule `setup-commit-unknown`), as after a rebase or in a shallow clone |
+| `fresh` | Anything else |
+
+A manifest or tool configuration is a `package.json`, a `pyproject.toml`, a `requirements*.txt`, the lock file of a package manager, a git hook file (`.husky/`, `lefthook.*`, `.pre-commit-config.yaml`, `.lintstagedrc*`), or one of the lint, format, type, test, coverage and CI files that [`checks-unchanged`](#anti-cheat-checks) protects, such as `eslint.config.*`, `ruff.toml`, `tsconfig*.json`, `vitest.config.*`, `pytest.ini` and `.github/workflows/`. A source file is a file with an extension in `sourceExts`. Any other file, such as a document, never makes setup stale.
+
+**The changed files** are every file that differs between the setup commit and `HEAD`, a renamed file once under its new name.
+
+What only the setup and learn skills write is always left out and never makes setup stale, also when it changes after the setup commit: `.gauntlet.json`, everything in `.gauntlet/`, `sgconfig.yml` and the rule folders it names.
+
+What setup writes among the files a developer keeps on changing is setup's own only in the commits setup made. Those commits lie before the setup commit, so they are not compared at all. After the setup commit, a new or edited `eslint.config.*`, `.oxlintrc*`, `ruff.toml` or hook file is a changed tool configuration, and so is a `package.json` or `pyproject.toml` with another `eslintConfig`, `lint-staged`, `husky` key, `prepare` script or `[tool.ruff]` table.
+
+While `.gauntlet/setup.md` is not committed yet, the commits after the scanned commit may be the ones setup made. Only then these are left out as well:
+
+- the configuration files of oxlint, ruff and ESLint, and the git hook files;
+- a `package.json` that both commits hold and that differs only in its `eslintConfig`, `lint-staged` or `husky` key or in its `prepare` script;
+- a `pyproject.toml` that both commits hold and that differs only in its `[tool.ruff]` tables.
+
+Any other change to a manifest counts there too, such as a new dependency or another test script, and so does a manifest that is new, removed, renamed or does not parse.
+
+With `--json` the command prints one object:
+
+```json
+{
+  "state": "stale",
+  "head": "9d0c…",
+  "scannedCommit": "3f2c…",
+  "setupCommit": "71ab…",
+  "setupSource": ".gauntlet/setup.md",
+  "setupCommitDate": "2026-12-10",
+  "ageDays": 5.0,
+  "setupMaxAgeDays": 3,
+  "stale": [
+    {
+      "rule": "sources-changed-past-max-age",
+      "detail": "2 source files changed and setup is 5.0 days old, more than setupMaxAgeDays (3)",
+      "files": ["src/basket.ts", "src/orders.ts"]
+    }
+  ],
+  "changed": [
+    {"path": "docs/orders.md", "status": "added", "kind": "other"},
+    {"path": "src/basket.ts", "status": "renamed", "kind": "source", "from": "src/cart.ts"},
+    {"path": "src/orders.ts", "status": "modified", "kind": "source"}
+  ],
+  "lastScan": null
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `state` | `fresh`, `stale` or `missing` |
+| `head` | The commit `HEAD` is on |
+| `scannedCommit` | The commit that setup scanned last: the one on line 1 of `.gauntlet/setup.md`, or the one of `last_scan` when that record is used |
+| `setupCommit` | The commit the changed files are counted from: the setup commit, the scanned commit while `.gauntlet/setup.md` is not committed, or the commit of `last_scan`. `null` when setup is stale because the scanned commit cannot be compared with `HEAD` |
+| `setupSource` | The file that decided it: `.gauntlet/setup.md` or `last_scan` |
+| `setupCommitDate` | The day setup ran, in UTC: the day the setup commit was made, the file was written or the recorded scan ran |
+| `ageDays` | Days since then, to one decimal. `null` when that day lies in the future |
+| `setupMaxAgeDays` | The age limit in use, from `.gauntlet.json` or the default |
+| `stale` | One entry for each rule that makes setup stale, with the files behind it. Empty when setup is fresh |
+| `changed` | The changed files, sorted by path. `status` is `added`, `modified`, `deleted` or `renamed` (then `from` holds the old path), and `kind` is `config`, `source` or `other`. `null` when the setup commit could not be compared with `HEAD`. A secret in a file name is shown as `[redacted]`, as in [the scan](#the-repository-scan) |
+| `lastScan` | `null` without a `last_scan` file, else its `sha`, whether it was `used`, and the `reason` when it was not |
+
+When setup is `missing`, every key but `state` and `setupMaxAgeDays` is `null` or empty. Without `--json` the command prints the state on the first line, then one line for each rule and for each changed file.
+
+The exit code is `0` for all three states: a story goes on with stale setup after the user was told, and the `next:` line says what to do for each state. The exit code is `2` when line 1 of `.gauntlet/setup.md` names no full commit SHA or the file cannot be read, when `.gauntlet.json` is wrong, in a repository without a commit, or outside a git checkout.
 
 ## Development
 

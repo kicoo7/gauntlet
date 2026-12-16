@@ -7,7 +7,7 @@ import os
 import posixpath
 import re
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path, PurePosixPath
 from typing import cast
 
@@ -27,12 +27,17 @@ CI = (
     "nx.json",
     "Makefile",
 )
-LINT = (
+RULE_CONFIGS = (
     "**/.eslintrc*",
     "**/eslint.config.*",
-    "**/.eslintignore",
     "**/.oxlintrc*",
     "**/oxlint.config.*",
+    "**/ruff.toml",
+    "**/.ruff.toml",
+)
+LINT = (
+    *RULE_CONFIGS,
+    "**/.eslintignore",
     "**/.prettierrc*",
     "**/.prettierignore",
     "**/prettier.config.*",
@@ -43,8 +48,6 @@ LINT = (
     "**/.babelrc*",
     "**/.npmrc",
     "**/.flake8",
-    "**/ruff.toml",
-    "**/.ruff.toml",
     "**/mypy.ini",
     "**/.mypy.ini",
     "**/.pylintrc",
@@ -105,6 +108,15 @@ PKG_KEYS = (
 # [tool.<name>*], and [tool.black] exactly
 PY_TABLES = ("pytest", "coverage", "ruff", "mypy", "pylint", "pyright", "flake8", "tox")
 RULES_CONFIG = "sgconfig.yml"
+# What only Gauntlet's setup and learn skills write, beside the folders of the custom lint
+# rules, and what setup writes once among the files a developer keeps on changing.
+GAUNTLET_WRITES = (".gauntlet.json", ".gauntlet/**", RULES_CONFIG)
+SETUP_WRITES = (*RULE_CONFIGS, *HOOKS)
+# What setup writes inside a manifest: some of `PKG_KEYS`, the script that installs the git
+# hooks, and some of `PY_TABLES`.
+SETUP_PKG_KEYS = ("eslintConfig", "lint-staged", "husky")
+SETUP_PKG_SCRIPTS = ("prepare",)
+SETUP_PY_TABLES = ("ruff",)
 
 _KINDS = (
     ("Gauntlet configuration", GAUNTLET),
@@ -115,6 +127,8 @@ _KINDS = (
 )
 _PATTERNS = tuple((kind, tuple(glob_pattern(glob) for glob in globs)) for kind, globs in _KINDS)
 _SNAPSHOTS = tuple(glob_pattern(glob) for glob in SNAPSHOTS)
+_GAUNTLET_WRITES = tuple(glob_pattern(glob) for glob in GAUNTLET_WRITES)
+_SETUP_WRITES = tuple(glob_pattern(glob) for glob in SETUP_WRITES)
 _SNAP_ENTRY = re.compile(r"exports\[`((?:[^`\\]|\\.)*)`\]\s*=\s*`((?:[^`\\]|\\.)*)`;", re.S)
 _NAMED_ENTRIES = 2
 _SETUP_CONFIGS = (
@@ -190,6 +204,22 @@ def kind(path: str, rule_dirs: Sequence[str]) -> str | None:
     )
 
 
+def written_by_gauntlet(path: str, rule_dirs: Sequence[str]) -> bool:
+    """Whether the path is one that only Gauntlet's setup and learn skills write:
+    `.gauntlet.json`, anything in `.gauntlet/`, `sgconfig.yml` and the folders of the custom
+    lint rules."""
+    in_rules = any(_inside(path, folder) for folder in rule_dirs)
+    return in_rules or any(glob.fullmatch(path) for glob in _GAUNTLET_WRITES)
+
+
+def written_by_setup(path: str, rule_dirs: Sequence[str]) -> bool:
+    """Whether the path is one that Gauntlet's setup writes when it sets a repository up: what
+    `written_by_gauntlet` names, the configuration of oxlint, ruff and ESLint, and the git hook
+    files."""
+    by_gauntlet = written_by_gauntlet(path, rule_dirs)
+    return by_gauntlet or any(glob.fullmatch(path) for glob in _SETUP_WRITES)
+
+
 def snapshot(path: str) -> bool:
     """Whether the path is a snapshot a test compares its output with."""
     return any(glob.fullmatch(path) for glob in _SNAPSHOTS)
@@ -253,6 +283,52 @@ def parts_changed(path: str, then: str | None, now: str | None) -> str | None:
         return "does not parse " + ("on the base commit" if before is None else "now")
     moved = sorted(key for key in {*before, *after} if before.get(key) != after.get(key))
     return f"{', '.join(moved)} changed" if moved else None
+
+
+def _without(data: dict[str, object], key: str, owned: Callable[[str], bool]) -> dict[str, object]:
+    """`data` without the entries of the table `data[key]` whose name is `owned`, and without
+    that table when nothing is left of it."""
+    inner = data.get(key)
+    if not isinstance(inner, dict):
+        return data
+    entries = cast(dict[str, object], inner).items()
+    kept = {name: value for name, value in entries if not owned(name)}
+    rest = {name: value for name, value in data.items() if name != key}
+    return {**rest, key: kept} if kept else rest
+
+
+def _pkg_rest(text: str) -> dict[str, object] | None:
+    loaded = cast(object, json.loads(text))
+    if not isinstance(loaded, dict):
+        return None
+    data = cast(dict[str, object], loaded)
+    rest = {key: value for key, value in data.items() if key not in SETUP_PKG_KEYS}
+    return _without(rest, "scripts", SETUP_PKG_SCRIPTS.__contains__)
+
+
+def _py_rest(text: str) -> dict[str, object] | None:
+    return _without(tomllib.loads(text), "tool", SETUP_PY_TABLES.__contains__)
+
+
+_RESTS = {"package.json": _pkg_rest, "pyproject.toml": _py_rest}
+
+
+def _rest(path: str, text: str) -> dict[str, object] | None:
+    """What a manifest holds beside the parts that setup writes, or None when it does not
+    parse."""
+    try:
+        return _RESTS[path.rsplit("/", 1)[-1]](text)
+    except ValueError:
+        return None
+
+
+def only_setup_parts_changed(path: str, then: str, now: str) -> bool:
+    """Whether a `package.json` or a `pyproject.toml` differs between two contents only in what
+    Gauntlet's setup writes there: the `eslintConfig`, `lint-staged` and `husky` keys and the
+    `prepare` script, or the `[tool.ruff]` tables. A content that does not parse counts as
+    changed in full."""
+    before = _rest(path, then)
+    return before is not None and before == _rest(path, now)
 
 
 def _comment_only(text: str) -> bool:
