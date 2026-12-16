@@ -8,6 +8,7 @@ import pytest
 from gauntlet import scan
 from gauntlet.scan import AgentFile, Language, Scan, Workspace
 from gauntlet.scan_commands import Candidate
+from gauntlet.scan_git import Conventions, Style
 from gauntlet.scan_hooks import Hook
 from tests.conftest import GIT_OPTIONS, run_git
 
@@ -201,12 +202,18 @@ def test_agent_files_leave_out_untracked_and_missing_files(tmp_path: Path) -> No
     assert found == (AgentFile("AGENTS.md", 1),)
 
 
+_NO_CONVENTIONS = Conventions(
+    (), 0, "HEAD", (Style("conventional", 0), Style("ticket", 0), Style("sentence", 0))
+)
+
 _FOUND = Scan(
     (Language("Python", 2), Language("Go", 1)),
     ("package.json", "pyproject.toml"),
     (Workspace("apps/*", "package.json workspaces"),),
     (AgentFile("CLAUDE.md", 1), AgentFile("AGENTS.md", 4)),
     (),
+    (),
+    _NO_CONVENTIONS,
     (),
 )
 
@@ -227,6 +234,8 @@ def test_scan_reads_every_fact_of_the_checkout(tmp_path: Path) -> None:
         (AgentFile("AGENTS.md", 1),),
         (),
         (),
+        _NO_CONVENTIONS,
+        (),
     )
 
 
@@ -238,17 +247,23 @@ def test_lines_print_one_line_per_fact() -> None:
         "agent files: CLAUDE.md (1 line), AGENTS.md (4 lines)",
         "commands: none",
         "pre-commit: none",
+        "branch prefixes: none",
+        "commit styles: none",
+        "pr templates: none",
     ]
 
 
 def test_lines_say_none_for_an_empty_fact() -> None:
-    assert scan.lines(Scan((), (), (), (), (), ())) == [
+    assert scan.lines(Scan((), (), (), (), (), (), _NO_CONVENTIONS, ())) == [
         "languages: none",
         "manifests: none",
         "workspaces: none",
         "agent files: none",
         "commands: none",
         "pre-commit: none",
+        "branch prefixes: none",
+        "commit styles: none",
+        "pr templates: none",
     ]
 
 
@@ -267,7 +282,14 @@ _UNPRINTABLE = [
 @pytest.mark.parametrize(("text", "shown"), _UNPRINTABLE)
 def test_lines_escape_a_character_that_would_break_the_line(text: str, shown: str) -> None:
     found = Scan(
-        (), (f"{text}/package.json",), (Workspace(text, "package.json workspaces"),), (), (), ()
+        (),
+        (f"{text}/package.json",),
+        (Workspace(text, "package.json workspaces"),),
+        (),
+        (),
+        (),
+        _NO_CONVENTIONS,
+        (),
     )
 
     assert scan.lines(found)[1:3] == [
@@ -287,9 +309,11 @@ def test_lines_escape_a_character_that_would_break_a_command_or_hook_line(
         (),
         (Candidate("test", f"cd {text} && npm run test", f"{text}/package.json script test"),),
         (Hook(f"echo {text}", f"{text}/.husky/pre-commit"),),
+        _NO_CONVENTIONS,
+        (),
     )
 
-    assert scan.lines(found)[4:] == [
+    assert scan.lines(found)[4:6] == [
         f"command test: cd {shown} && npm run test ({shown}/package.json script test)",
         f"pre-commit: echo {shown} ({shown}/.husky/pre-commit)",
     ]
@@ -303,6 +327,14 @@ def test_as_json_holds_the_facts_as_objects_and_lists() -> None:
         "agentFiles": [{"path": "CLAUDE.md", "lines": 1}, {"path": "AGENTS.md", "lines": 4}],
         "commands": [],
         "preCommit": [],
+        "branchPrefixes": [],
+        "withoutPrefix": 0,
+        "commitStyles": {
+            "base": "HEAD",
+            "commits": 0,
+            "counts": {"conventional": 0, "ticket": 0, "sentence": 0},
+        },
+        "prTemplates": [],
     }
 
 
