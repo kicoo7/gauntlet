@@ -2,6 +2,8 @@ import json
 import os
 from pathlib import Path
 
+import pytest
+
 from tests.conftest import Repo, RunCli
 
 
@@ -59,3 +61,14 @@ def test_init_scan_prints_a_path_with_a_newline_on_one_line(
     assert "manifests: a\\nb/package.json, pyproject.toml" in text.out.splitlines()
     assert len(text.out.splitlines()) == 12
     assert json.loads(as_json.out)["manifests"] == ["a\nb/package.json", "pyproject.toml"]
+
+
+@pytest.mark.parametrize("value", ["9" * 400, "86401", "\u0663", "\uff11", "-5", " 5"])
+def test_init_scan_refuses_a_probe_timeout_beyond_a_day_or_not_in_ascii_digits(
+    python_repo: Repo, run_cli: RunCli, value: str
+) -> None:
+    result = run_cli("init-scan", "--probe-timeout", value, cwd=python_repo.root)
+
+    assert result.code == 2
+    assert result.out == ""
+    assert f"'{value}' is not a whole number of seconds from 1 to 86400" in result.err

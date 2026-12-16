@@ -374,8 +374,11 @@ def _part(value: str) -> int:
 
 
 def _seconds(value: str) -> int:
-    if not value.isdecimal() or int(value) < 1:
-        raise argparse.ArgumentTypeError(f"'{value}' is not a whole number of seconds, such as 60")
+    """A whole number of seconds from 1 to a day, in ASCII digits."""
+    if not (value.isascii() and value.isdigit() and 1 <= int(value) <= 86400):
+        raise argparse.ArgumentTypeError(
+            f"'{value}' is not a whole number of seconds from 1 to 86400, such as 60"
+        )
     return int(value)
 
 
