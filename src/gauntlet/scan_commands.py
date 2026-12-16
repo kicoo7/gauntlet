@@ -78,10 +78,19 @@ def _package_paths(tracked: Collection[str]) -> list[str]:
     return sorted(found, key=lambda path: (path != _PACKAGE, path))
 
 
+def _lifecycle(name: str, names: Collection[str]) -> bool:
+    """Whether npm runs this script by itself before or after another script: pretest, posttest."""
+    return any(name.startswith(word) and name[len(word) :] in names for word in ("pre", "post"))
+
+
 def _scripts(root: Path, path: str, runner: str) -> Iterator[Candidate]:
+    """The scripts that run a check, without one that is not a string or that npm runs by
+    itself around another script."""
     folder = PurePosixPath(path).parent.as_posix()
     at = "" if folder == "." else f"cd {shlex.quote(folder)} && "
-    for name in table(loaded(root / path, json.loads).get("scripts")):
+    scripts = table(loaded(root / path, json.loads).get("scripts"))
+    names = [name for name, script in scripts.items() if isinstance(script, str)]
+    for name in (name for name in names if not _lifecycle(name, names)):
         kind = script_kind(name)
         if kind:
             yield Candidate(kind, f"{at}{runner} run {shlex.quote(name)}", f"{path} script {name}")

@@ -112,6 +112,39 @@ def test_a_script_name_with_a_space_is_quoted(tmp_path: Path) -> None:
     assert package_commands(tmp_path, tracked)[0].command == "npm run 'test all'"
 
 
+def test_npm_lifecycle_scripts_around_another_script_are_left_out(tmp_path: Path) -> None:
+    scripts = {
+        "pretest": "tsc",
+        "test": "jest",
+        "posttest": "rm -rf tmp",
+        "prelint": "echo",
+        "lint": "eslint .",
+        "postlint:css": "echo",
+        "pretypecheck": "echo",
+        "posttest:bench": "vitest bench",
+    }
+    tracked = _write(tmp_path, {"package.json": _package(scripts)})
+
+    assert package_commands(tmp_path, tracked) == (
+        Candidate("test", "npm run test", "package.json script test"),
+        Candidate("lint", "npm run lint", "package.json script lint"),
+        Candidate("lint", "npm run postlint:css", "package.json script postlint:css"),
+        Candidate("types", "npm run pretypecheck", "package.json script pretypecheck"),
+        Candidate("bench", "npm run posttest:bench", "package.json script posttest:bench"),
+    )
+
+
+def test_a_script_that_is_not_a_string_is_left_out(tmp_path: Path) -> None:
+    text = json.dumps(
+        {"scripts": {"lint": 7, "test": ["a"], "pretypecheck": "tsc", "typecheck": None}}
+    )
+    tracked = _write(tmp_path, {"package.json": text})
+
+    assert package_commands(tmp_path, tracked) == (
+        Candidate("types", "npm run pretypecheck", "package.json script pretypecheck"),
+    )
+
+
 @pytest.mark.parametrize(
     "text",
     [
