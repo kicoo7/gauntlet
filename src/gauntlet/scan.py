@@ -5,6 +5,7 @@ index included."""
 
 import json
 import tomllib
+import unicodedata
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -67,11 +68,28 @@ class AgentFile(NamedTuple):
     lines: int
 
 
+_SPARSE_FOLDER = "040000"
+
+
+def _entry_paths(root: Path, entry: str) -> list[str]:
+    """The paths of one entry `ls-files --stage` prints: the entry's own path, or for a folder a
+    sparse index keeps outside the sparse cone, the paths of the tree the entry names."""
+    info, path = entry.split("\t", 1)
+    mode, object_id, _stage = info.split(" ")
+    if mode != _SPARSE_FOLDER:
+        return [path]
+    out = git_ops.git("ls-tree", "-r", "-z", "--name-only", object_id, cwd=root)
+    return [path + inner for inner in out.split("\0") if inner]
+
+
 def tracked_paths(root: Path) -> list[str]:
     """The paths git tracks, read from the index without writing it, each once: during a merge
-    that stopped on a conflict the index holds a conflicted path once per stage."""
-    out = git_ops.git("--literal-pathspecs", "ls-files", "-z", cwd=root)
-    return list(dict.fromkeys(path for path in out.split("\0") if path))
+    that stopped on a conflict the index holds a conflicted path once per stage. A sparse index
+    is read as it is, with `--sparse`, because expanding it makes git freshen the modification
+    time of tree objects in .git; its folder entries are listed from their trees instead."""
+    out = git_ops.git("--literal-pathspecs", "ls-files", "--sparse", "--stage", "-z", cwd=root)
+    paths = (path for entry in out.split("\0") if entry for path in _entry_paths(root, entry))
+    return list(dict.fromkeys(paths))
 
 
 def languages(paths: Sequence[str]) -> tuple[Language, ...]:
@@ -179,8 +197,23 @@ def scan(root: Path) -> Scan:
     )
 
 
+# Control characters, line and paragraph separators, and the surrogates a path git gives that
+# is not UTF-8 holds.
+_UNPRINTABLE = frozenset(("Cc", "Zl", "Zp", "Cs"))
+
+
+def _printable(text: str) -> str:
+    """`text` with each character that would break or garble a line escaped, as `\\n`."""
+    return "".join(
+        char.encode("unicode_escape").decode("ascii")
+        if unicodedata.category(char) in _UNPRINTABLE
+        else char
+        for char in text
+    )
+
+
 def _listed(label: str, items: Iterable[str]) -> str:
-    return f"{label}: {', '.join(items) or 'none'}"
+    return _printable(f"{label}: {', '.join(items) or 'none'}")
 
 
 def _commands(found: Scan) -> list[str]:
@@ -197,7 +230,8 @@ def _pre_commit(found: Scan) -> list[str]:
 
 def lines(found: Scan) -> list[str]:
     """The text report: one line per fact, "none" for a fact with nothing in it, and one line
-    per candidate command and per command of the pre-commit hook."""
+    per candidate command and per command of the pre-commit hook. A path or pattern that holds
+    a control character has it escaped, so the fact stays on one line."""
     return [
         _listed(
             "languages", (f"{name} ({many(files, 'file')})" for name, files in found.languages)

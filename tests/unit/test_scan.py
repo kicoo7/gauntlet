@@ -1,3 +1,4 @@
+import os
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
@@ -50,6 +51,30 @@ def test_tracked_paths_name_a_conflicted_path_once_during_a_merge(tmp_path: Path
 
     assert merge.returncode == 1
     assert scan.tracked_paths(root) == ["a.py", "b.py", "package.json"]
+
+
+def _mtimes(folder: Path) -> dict[Path, int]:
+    return {path: path.stat().st_mtime_ns for path in folder.rglob("*")}
+
+
+def test_tracked_paths_of_a_sparse_index_list_every_path_and_touch_no_file(
+    tmp_path: Path,
+) -> None:
+    source = _checkout(
+        tmp_path, {"src/app.py": "", "docs/x/a.md": "", "docs/package.json": "{}", "top.txt": ""}
+    )
+    run_git(source, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-m", "a")
+    root = tmp_path / "sparse"
+    run_git(tmp_path, "clone", "--no-local", str(source), str(root))
+    run_git(root, "sparse-checkout", "set", "--cone", "--sparse-index", "src")
+    for path in (root / ".git").rglob("*"):
+        os.utime(path, ns=(1_000_000_000_000_000_000, 1_000_000_000_000_000_000))
+    before = _mtimes(root / ".git")
+
+    paths = scan.tracked_paths(root)
+
+    assert paths == ["docs/package.json", "docs/x/a.md", "src/app.py", "top.txt"]
+    assert _mtimes(root / ".git") == before
 
 
 def test_languages_are_counted_most_used_first_then_by_name() -> None:
@@ -222,6 +247,30 @@ def test_lines_say_none_for_an_empty_fact() -> None:
         "agent files: none",
         "commands: none",
         "pre-commit: none",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("a\nb", "a\\nb"),
+        ("a\rb", "a\\rb"),
+        ("a\x1bb", "a\\x1bb"),
+        ("a\x85b", "a\\x85b"),
+        ("a\u2028b", "a\\u2028b"),
+        ("a\u2029b", "a\\u2029b"),
+        ("a\udcffb", "a\\udcffb"),
+        ("é\\b", "é\\b"),
+    ],
+)
+def test_lines_escape_a_character_that_would_break_the_line(text: str, shown: str) -> None:
+    found = Scan(
+        (), (f"{text}/package.json",), (Workspace(text, "package.json workspaces"),), (), (), ()
+    )
+
+    assert scan.lines(found)[1:3] == [
+        f"manifests: {shown}/package.json",
+        f"workspaces: {shown} (package.json workspaces)",
     ]
 
 
