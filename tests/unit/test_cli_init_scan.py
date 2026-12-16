@@ -57,5 +57,5 @@ def test_init_scan_prints_a_path_with_a_newline_on_one_line(
     as_json = run_cli("init-scan", "--json", cwd=python_repo.root)
 
     assert "manifests: a\\nb/package.json, pyproject.toml" in text.out.splitlines()
-    assert len(text.out.splitlines()) == 9
+    assert len(text.out.splitlines()) == 12
     assert json.loads(as_json.out)["manifests"] == ["a\nb/package.json", "pyproject.toml"]

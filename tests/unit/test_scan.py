@@ -10,6 +10,7 @@ from gauntlet.scan import AgentFile, Language, Scan, Workspace
 from gauntlet.scan_commands import Candidate
 from gauntlet.scan_git import Conventions, Style
 from gauntlet.scan_hooks import Hook
+from gauntlet.scan_lint import Probe
 from tests.conftest import GIT_OPTIONS, run_git
 
 
@@ -215,10 +216,12 @@ _FOUND = Scan(
     (),
     _NO_CONVENTIONS,
     (),
+    (),
+    (),
 )
 
 
-def test_scan_reads_every_fact_of_the_checkout(tmp_path: Path) -> None:
+def test_scan_reads_every_fact_of_the_checkout(tmp_path: Path, bin_dir: Path) -> None:
     files = {
         "app.py": "",
         "package.json": '{"workspaces": ["apps/*"]}',
@@ -236,6 +239,11 @@ def test_scan_reads_every_fact_of_the_checkout(tmp_path: Path) -> None:
         (),
         _NO_CONVENTIONS,
         (),
+        (),
+        (
+            Probe("ruff", None, "ruff is not installed in .venv/bin or on PATH"),
+            Probe("oxlint", None, "oxlint is not installed in node_modules/.bin or on PATH"),
+        ),
     )
 
 
@@ -250,11 +258,12 @@ def test_lines_print_one_line_per_fact() -> None:
         "branch prefixes: none",
         "commit styles: none",
         "pr templates: none",
+        "lint tools: none",
     ]
 
 
 def test_lines_say_none_for_an_empty_fact() -> None:
-    assert scan.lines(Scan((), (), (), (), (), (), _NO_CONVENTIONS, ())) == [
+    assert scan.lines(Scan((), (), (), (), (), (), _NO_CONVENTIONS, (), (), ())) == [
         "languages: none",
         "manifests: none",
         "workspaces: none",
@@ -264,6 +273,7 @@ def test_lines_say_none_for_an_empty_fact() -> None:
         "branch prefixes: none",
         "commit styles: none",
         "pr templates: none",
+        "lint tools: none",
     ]
 
 
@@ -290,6 +300,8 @@ def test_lines_escape_a_character_that_would_break_the_line(text: str, shown: st
         (),
         _NO_CONVENTIONS,
         (),
+        (),
+        (),
     )
 
     assert scan.lines(found)[1:3] == [
@@ -310,6 +322,8 @@ def test_lines_escape_a_character_that_would_break_a_command_or_hook_line(
         (Candidate("test", f"cd {text} && npm run test", f"{text}/package.json script test"),),
         (Hook(f"echo {text}", f"{text}/.husky/pre-commit"),),
         _NO_CONVENTIONS,
+        (),
+        (),
         (),
     )
 
@@ -335,6 +349,8 @@ def test_as_json_holds_the_facts_as_objects_and_lists() -> None:
             "counts": {"conventional": 0, "ticket": 0, "sentence": 0},
         },
         "prTemplates": [],
+        "lintTools": [],
+        "probes": [],
     }
 
 
