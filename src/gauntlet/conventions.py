@@ -32,6 +32,7 @@ CONVENTIONAL = (
     "'<type>(<scope>): <subject>' or '<type>: <subject>', such as 'feat(cart): add codes'"
 )
 _CONVENTIONAL = re.compile(r"[a-z]+(?:\([^()]+\))?!?: \S")
+_TICKET = re.compile(r"\[?[A-Z][A-Z0-9]+-\d+\]?[:\s]")
 _NEUTRAL = re.compile(r'Revert "|fixup! |squash! |amend! |Merge |Initial commit$')
 _BOTS = ("dependabot/", "renovate/", "release-please--", "snyk-", "greenkeeper/", "imgbot/")
 _SQUASHED = re.compile(r".*\(#\d+\)$")
@@ -92,7 +93,8 @@ def branch_names(root: Path, base: str, skip: Sequence[str]) -> list[str]:
     ]
 
 
-def _prefix(name: str) -> str | None:
+def branch_prefix(name: str) -> str | None:
+    """The prefix of a branch name, like 'feat' of 'feat/cart', or None."""
     found = _PREFIX.match(name)
     return found[1] if found else None
 
@@ -110,12 +112,12 @@ def _branch_name(scope: Scope) -> Result:
             "skip",
             f"{many(len(names), 'other branch name')} known, {MIN_SAMPLES} needed",
         )
-    prefixes = [prefix for name in names if (prefix := _prefix(name))]
+    prefixes = [prefix for name in names if (prefix := branch_prefix(name))]
     shown = f"{len(prefixes)} of {len(names)} branch names have one"
     if len(prefixes) < SHARE * len(names):
         return Result(BRANCH_NAME, "skip", f"no branch prefix convention: {shown}")
     known = ", ".join(f"{prefix}/" for prefix in sorted(set(prefixes)))
-    if _prefix(branch) in prefixes:
+    if branch_prefix(branch) in prefixes:
         return Result(BRANCH_NAME, "pass", f"'{branch}' has a prefix the repository uses ({known})")
     said = f"'{branch}' has no prefix the repository uses"
     if BRANCH_NAME in scope.approved:
@@ -160,8 +162,17 @@ class _Convention(NamedTuple):
     reason: str
 
 
-def _counted(subjects: Sequence[str]) -> list[str]:
+def counted(subjects: Sequence[str]) -> list[str]:
+    """The subjects that show a style: not a merge, revert, fixup or initial commit."""
     return [subject for subject in subjects if not _NEUTRAL.match(subject)]
+
+
+def subject_style(subject: str) -> str:
+    """The style of a commit subject: 'conventional' for Conventional Commits, 'ticket' for one
+    that starts with a ticket key, like 'SHOP-12 Add refunds', else 'sentence'."""
+    if _CONVENTIONAL.match(subject):
+        return "conventional"
+    return "ticket" if _TICKET.match(subject) else "sentence"
 
 
 def subject_convention(root: Path, base: str) -> _Convention:
@@ -177,7 +188,7 @@ def subject_convention(root: Path, base: str) -> _Convention:
         return _Convention(None, reason)
     if config:
         return _Convention(f"the commitlint config {config[0]} requires", "")
-    subjects = _counted(_lines(root, "log", "--no-merges", f"-n{SAMPLE}", "--format=%s", base))
+    subjects = counted(_lines(root, "log", "--no-merges", f"-n{SAMPLE}", "--format=%s", base))
     if len(subjects) < MIN_SAMPLES:
         return _Convention(
             None, f"{many(len(subjects), 'commit')} on the base branch, {MIN_SAMPLES} needed"
