@@ -18,6 +18,12 @@ This document tracks what has been implemented in `gauntlet-next`, what changed 
 | **Issue `#10`** | `#39` | Hardened `scenarios` base-commit failure detection so base load errors only count as failing when the missing module or name belongs to a product file the story adds or changes and the test imports it directly. |
 | **Issue `#9`** | `#38` | Added `SIGHUP`/`SIGINT`/`SIGTERM` cleanup for throwaway trees, worktree records, and child process groups (exit codes `129`/`130`/`143`), plus automatic sweep of orphaned `gate-`/`baseline-` trees on startup. |
 | **Issue `#12`** | `#41` | Added shared `git_ops.tree_env()` setting `UV_NO_SYNC=1` and a `sitecustomize.py` isolation shim so throwaway-tree Python runs import the tree's code without re-syncing or corrupting the checkout's `.venv`; refuses setuptools `editable_mode=strict` with steps to switch. |
+| **T-09** | `#42` | Hardening slow checks: `mutation` (changed-line mutants in throwaway trees using `git_ops.tree_env`), `unit-repeat` (flaky detection across repeated runs), optional `bench`, and `--fast` to skip slow checks. |
+| **T-10** | `#49` | Commit-bound approvals (`approve`), attempt caps (`attempt`), Coder working-time and token caps (`clock`), branch-rename tracking, and repository `branch-name`, `commit-format`, and `pr-template` convention checks. |
+| **T-11** | `#48` | Automated sabotage proofs (`sabotage`) in throwaway worktrees with an atomic digest-verified cache under `<git-common-dir>/gauntlet/sabotage.json`, plus fast staged pre-commit checks (`gate --hook`) and the teammate-safe `hook-api` shell line. |
+| **Self-hosting** | `#53` | Configured `.gauntlet.json` for `gauntlet-next` itself (adding `pip-audit` to dev deps and ignoring `coverage.json`) and fixed `sabotage` probe resets/commits to preserve linked `.venv` symlinks when `.gitignore` uses `.venv/`. |
+| **T-16** | `#47` | Added `gauntlet-next models` (`--family`, `--model`, `--host`, `--json`, `--check`) with packaged `models.toml`, per-value `~/.gauntlet/models.toml` overrides, host setting forms, and real `agy models` verification. |
+| **T-15** | `#50` | Added read-only `gauntlet-next check-freshness` (`setupMaxAgeDays`, `last_scan`, setup-only manifest diff filtering) and `gauntlet-next init-scan` (languages, manifests, workspaces, candidate commands, hooks, conventions, and isolated `ruff`/`oxlint` rule probes). |
 
 ---
 
@@ -59,6 +65,14 @@ This document tracks what has been implemented in `gauntlet-next`, what changed 
 - **Added `git_ops.tree_env()` setting `UV_NO_SYNC=1` plus a `sitecustomize.py` isolation shim on `PYTHONPATH`; refused setuptools `editable_mode=strict`.**
   - *Why:* Throwaway trees symlink `.venv` from the main checkout. Running `uv run pytest` inside a throwaway tree triggered `uv` to re-sync `.venv` and repoint editable installs to the temporary tree, breaking the checkout after tree deletion — and without the shim, Python imported the checkout's code instead of the throwaway tree's code. Verified across 99 real-`uv` combinations (setuptools flat/src, hatchling `dev-mode-exact` `_redirections`, namespace packages). Follow-up message clarity for moved packages is tracked in `#44`.
 
-### 8. Known Deferred Limits & Follow-Up Issues
+### 8. Self-Hosting & Dogfooding Findings (`PR #53`, `#47`, `#50`, closed `#54` / `#55`–`#59`)
+- **Sabotage probe reset/commit preserved linked `.venv` symlinks (`PR #53`).**
+  - *Why:* When self-hosting `gauntlet-next sabotage`, `.gitignore` had `.venv/` (directory-only), so git treated the throwaway tree's `.venv` symlink as untracked. `git add -A` committed the symlink during the mutation probe and the next `reset --hard` deleted it. Cleaning via `mutation_trees.clean` and excluding `depDirs`/`linkPaths` from probe commits fixed it.
+- **Dogfood builds (`#54` for T-16 and `#55`–`#59` for T-15, closed in favour of `#47` and `#50`) surfaced three gate lessons:**
+  - *Import-breaking mutants:* a mutant that makes the module fail at import time caused pytest to write no report, which `mutation` reported as "not killed" instead of killed.
+  - *Subprocess CLI tests and mutation targeting:* `mutation` selects test files that import the mutated module directly, so CLI-only subprocess scenario tests do not cover a module on their own without unit tests importing it.
+  - *Real-tool fidelity matters:* testing `init-scan` and `models` against real `ruff 0.17.7`, real `oxlint 1.98.0` (isolated configs + silent dropped-rule checks), and real `agy models` output caught stale model IDs and config leaks that stand-in fakes missed.
+
+### 9. Known Deferred Limits & Follow-Up Issues
 - **Accepted mutation-testing limit (`#45`):** A test that reads product source directly (e.g. hashing the file) makes every mutant appear killed; tracked as a separate rule rather than blocking `T-09`.
 - **Tracked follow-ups:** Syntax engine edge cases (`#19`–`#27`), `rules` edge cases (`#28`–`#33`), baseline cache hardening (`#34`), anti-cheat/plan/quality follow-ups (`#35`–`#37`), and smaller CLI/scenarios items (`#13`–`#18`, `#43`–`#44`).
