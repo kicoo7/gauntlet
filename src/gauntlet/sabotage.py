@@ -35,6 +35,7 @@ from gauntlet import (
     git_ops,
     linters,
     mutation_check,
+    mutation_trees,
     plan_checks,
     suppressions,
     unit_repeat,
@@ -473,24 +474,28 @@ def _in_src(layout: _RepoLayout, filename: str) -> str:
 # --- Throwaway-tree sabotage probes --------------------------------------------------------------
 
 
-def _reset_tree(tree: Path, base: str) -> None:
+def _reset_tree(tree: Path, base: str, settings: Config) -> None:
+    """Put the tree back on `base` and delete what a probe planted, keeping the linked
+    `depDirs` and the copies of `linkPaths`."""
     subprocess.run(
         ["git", *_GIT_PROBE_OPTS, "reset", "--hard", base],
         cwd=tree,
         check=True,
         capture_output=True,
     )
+    mutation_trees.clean(tree, settings)
+
+
+def _commit_tree(tree: Path, message: str, settings: Config) -> None:
+    """Commit what a probe planted. The linked `depDirs` and the copies of `linkPaths` stay
+    out: an ignore pattern like `.venv/` matches directories only, so git counts a linked
+    `.venv` as untracked, and a commit of it would make the next reset delete the link."""
+    kept = [f":(top,exclude,literal){path.strip('/')}" for path in _kept_paths(settings)]
     subprocess.run(
-        ["git", *_GIT_PROBE_OPTS, "clean", "-fd"],
+        ["git", *_GIT_PROBE_OPTS, "add", "-A", "--", ":(top)", *kept],
         cwd=tree,
         check=True,
         capture_output=True,
-    )
-
-
-def _commit_tree(tree: Path, message: str) -> None:
-    subprocess.run(
-        ["git", *_GIT_PROBE_OPTS, "add", "-A"], cwd=tree, check=True, capture_output=True
     )
     subprocess.run(
         ["git", *_GIT_PROBE_OPTS, "commit", "--allow-empty", "-m", message],
@@ -498,6 +503,10 @@ def _commit_tree(tree: Path, message: str) -> None:
         check=True,
         capture_output=True,
     )
+
+
+def _kept_paths(settings: Config) -> tuple[str, ...]:
+    return (*settings.dep_dirs, *settings.link_paths)
 
 
 @contextmanager
@@ -738,7 +747,7 @@ def _probe_one_linter(
     sample = _linter_sabotage_file(root, tool_name, layout)
     if sample is None:
         return "unproved", "no custom rule test case available to plant"
-    _reset_tree(tree, base)
+    _reset_tree(tree, base, settings)
     _write_in(tree, sample[0], sample[1])
     single = replace(settings, linters={tool_name: settings.linters[tool_name]})
     res = linters.check(_probe_context(tree, single, base, scratch))
@@ -801,7 +810,7 @@ def uses_vitest(tree: Path, settings: Config) -> bool:
 def _probe_mutation(
     root: Path, tree: Path, settings: Config, base: str, scratch: Path, layout: _RepoLayout
 ) -> tuple[str, str]:
-    _reset_tree(tree, base)
+    _reset_tree(tree, base, settings)
     if mutation_check.scenario_line(_probe_context(tree, settings, base, scratch)) is None:
         return "unproved", mutation_check.NO_COMMAND
     mut_path = _in_src(
@@ -832,7 +841,7 @@ def _probe_mutation(
             + 'import { isPositive } from "./_gauntlet_sabotage_mut";\n'
             + 'test("weak", () => { expect(typeof isPositive).toBe("function"); });\n',
         )
-    _commit_tree(tree, "Sabotage weak mutation probe")
+    _commit_tree(tree, "Sabotage weak mutation probe", settings)
     ctx = _probe_context(tree, settings, base, scratch)
     with _with_env(git_ops.tree_env(root, tree, settings.dep_dirs)):
         res = mutation_check.check(Scope(ctx, frozenset(), None), {mut_path: [(1, 3)]})
@@ -861,7 +870,7 @@ def _classify_unit_repeat(res: Result, marker: Path) -> tuple[str, str]:
 def _probe_unit_repeat(
     root: Path, tree: Path, settings: Config, base: str, scratch: Path, layout: _RepoLayout
 ) -> tuple[str, str]:
-    _reset_tree(tree, base)
+    _reset_tree(tree, base, settings)
     if mutation_check.scenario_line(_probe_context(tree, settings, base, scratch)) is None:
         return "unproved", mutation_check.NO_COMMAND
     marker = scratch / "flaky_toggle.txt"
@@ -931,7 +940,7 @@ def _run_core_probes(
         if name == "no-skip-only" and layout.test_blinded_reason is not None:
             failed.append(name)
             continue
-        _reset_tree(tree, base)
+        _reset_tree(tree, base, settings)
         res = fn()
         if res.status == "fail":
             proved.append(name)
@@ -977,7 +986,7 @@ def _run_all_probes(
     proved, failed = _run_core_probes(tree, settings, base, scratch, layout)
     unproved: dict[str, str] = {}
     for check_name in ("test-count", "assertions-kept"):
-        _reset_tree(tree, base)
+        _reset_tree(tree, base, settings)
         st, detail = _probe_test_drop(tree, settings, base, scratch, check_name, layout)
         _record_probe(check_name, st, detail, proved, unproved, failed)
     l_proved, l_unproved, l_failed = _probe_linters(root, tree, settings, base, scratch, layout)

@@ -7,3 +7,4 @@ __pycache__/
 htmlcov/
 dist/*.tar.gz
 *.egg-info/
+coverage.json
