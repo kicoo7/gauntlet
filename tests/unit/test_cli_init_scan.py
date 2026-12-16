@@ -43,3 +43,19 @@ def test_init_scan_prints_a_path_that_is_not_utf8_escaped(
 
     assert result.code == 0
     assert "manifests: pyproject.toml, \\udcff/package.json" in result.out.splitlines()
+
+
+def test_init_scan_prints_a_path_with_a_newline_on_one_line(
+    python_repo: Repo, run_cli: RunCli
+) -> None:
+    folder = python_repo.root / "a\nb"
+    folder.mkdir()
+    (folder / "package.json").write_text("{}", encoding="utf-8")
+    python_repo.git("add", "--all")
+
+    text = run_cli("init-scan", cwd=python_repo.root)
+    as_json = run_cli("init-scan", "--json", cwd=python_repo.root)
+
+    assert "manifests: a\\nb/package.json, pyproject.toml" in text.out.splitlines()
+    assert len(text.out.splitlines()) == 4
+    assert json.loads(as_json.out)["manifests"] == ["a\nb/package.json", "pyproject.toml"]

@@ -4,6 +4,7 @@ writes a file, the git index included."""
 
 import json
 import tomllib
+import unicodedata
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -190,12 +191,28 @@ def scan(root: Path) -> Scan:
     )
 
 
+# Control characters, line and paragraph separators, and the surrogates a path git gives that
+# is not UTF-8 holds.
+_UNPRINTABLE = frozenset(("Cc", "Zl", "Zp", "Cs"))
+
+
+def _printable(text: str) -> str:
+    """`text` with each character that would break or garble a line escaped, as `\\n`."""
+    return "".join(
+        char.encode("unicode_escape").decode("ascii")
+        if unicodedata.category(char) in _UNPRINTABLE
+        else char
+        for char in text
+    )
+
+
 def _listed(label: str, items: Iterable[str]) -> str:
-    return f"{label}: {', '.join(items) or 'none'}"
+    return _printable(f"{label}: {', '.join(items) or 'none'}")
 
 
 def lines(found: Scan) -> list[str]:
-    """The text report: one line per fact, "none" for a fact with nothing in it."""
+    """The text report: one line per fact, "none" for a fact with nothing in it. A path or
+    pattern that holds a control character has it escaped, so the fact stays on one line."""
     return [
         _listed(
             "languages", (f"{name} ({many(files, 'file')})" for name, files in found.languages)
