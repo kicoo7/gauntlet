@@ -212,6 +212,20 @@ def test_probes_take_the_tool_of_the_checkout_before_the_one_on_path(
     assert ruff == Probe("ruff", _counts(RUFF_RULES), "")
 
 
+def test_probes_find_a_tool_on_a_relative_path_from_the_folder_they_start_in(
+    tmp_path: Path, bin_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "packages" / "ui"
+    (folder / "node_modules" / ".bin").mkdir(parents=True)
+    add_script(folder / "node_modules" / ".bin", "oxlint", f"echo '{_oxlint_output()}'")
+    monkeypatch.chdir(folder)
+    monkeypatch.setenv("PATH", f"./node_modules/.bin:{bin_dir}")
+
+    _, oxlint = scan_lint.probes(tmp_path, 5)
+
+    assert oxlint == Probe("oxlint", _counts(OXLINT_RULES), "")
+
+
 def test_a_probe_that_runs_too_long_is_stopped_and_unavailable(
     tmp_path: Path, bin_dir: Path
 ) -> None:

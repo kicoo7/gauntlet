@@ -163,9 +163,16 @@ def _unavailable(tool: str, reason: str) -> Probe:
     return Probe(tool, None, secret_scan.redact(reason))
 
 
+def _on_path(tool: str) -> str | None:
+    """The absolute path of `tool` on PATH, or None. A relative PATH entry counts from the
+    folder the command started in, not from the checkout the probe runs in."""
+    found = shutil.which(tool)
+    return None if found is None else str(Path(found).absolute())
+
+
 def _probe(root: Path, prober: _Prober, timeout: int) -> Probe:
     tool = prober.tool
-    binary = linters.local_binary(tool, root) or shutil.which(tool)
+    binary = linters.local_binary(tool, root) or _on_path(tool)
     if binary is None:
         return _unavailable(tool, f"{tool} is not installed in {prober.folder} or on PATH")
     line = f"{shlex.quote(binary)} {prober.arguments}"
