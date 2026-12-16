@@ -28,8 +28,10 @@ class Command:
     unknown: bool
 
 
-def _has_subst(line: str, i: int) -> bool:
-    return line[i] == "`" or line[i : i + 2] == "$("
+def _has_subst(line: str, i: int, mode: str) -> bool:
+    if line[i] == "`" or line[i : i + 2] == "$(":
+        return True
+    return not mode and line[i : i + 2] == "$'"
 
 
 def _step_unquoted(line: str, i: int, mode: str) -> tuple[int, str, bool]:
@@ -38,7 +40,7 @@ def _step_unquoted(line: str, i: int, mode: str) -> tuple[int, str, bool]:
         return i + 2, mode, False
     if not mode and ch in ("'", '"'):
         return i + 1, ch, False
-    return i + 1, ("" if ch == mode else mode), _has_subst(line, i)
+    return i + 1, ("" if ch == mode else mode), _has_subst(line, i, mode)
 
 
 def _has_unsafe(line: str) -> bool:
@@ -57,6 +59,7 @@ def _lex(line: str) -> list[str] | None:
     if _has_unsafe(line):
         return None
     lex = shlex.shlex(line, posix=True, punctuation_chars=";&|<>\n")
+    lex.commenters = ""
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
     try:

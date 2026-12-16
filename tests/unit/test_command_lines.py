@@ -31,6 +31,7 @@ def test_s11_push_detection_wrappers_aliases_and_global_git_options(js_repo: Rep
         "sudo -u root git push",
         "sudo git push",
         "echo ok\ngit push",
+        "echo ok #comment\ngit push",
     ):
         parsed = commands.split(line)
         assert parsed, line
@@ -135,14 +136,17 @@ def test_s11_gadgets_splitting_flags_wrappers_and_names_path() -> None:
         "",
         "git diff; rm -rf src",
         "echo ok\ngit push",
+        "git diff #foo\nrm -rf /",
         "cat src/a.ts > /tmp/x",
         'git diff "$(rm -rf /)"',
         "git diff \"'$(touch /tmp/pwn)'\"",
         "git diff \"'`id`'\"",
+        "git diff $'\\'' PWNED #'",
         "git diff 'unclosed",
     ):
         assert commands.one_command(multi_or_unsafe) is None, multi_or_unsafe
 
+    assert commands.split("git diff $'\\'' PWNED #'")[0].unknown is True
     assert commands.split("git diff 'unclosed")[0].unknown is True
 
     for unknown_wrapper in (
