@@ -8,14 +8,15 @@ import re
 import shlex
 import shutil
 import signal
+import subprocess
 import tempfile
-import time
+import threading
 import tomllib
 from collections import Counter
 from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path, PurePosixPath
-from typing import NamedTuple
+from typing import IO, NamedTuple
 
 from gauntlet import gate_checks, linters, manifests, scan_commands, secret_scan
 from gauntlet.anticheat import many
@@ -25,7 +26,7 @@ PROBE_TIMEOUT = 60
 # characters of its end that are redacted before that cut.
 _LAST_LINE = 200
 _WINDOW = 1000
-# The bytes of output a probe reads at most, and how often it looks at the output and the clock.
+# The bytes of output a probe reads at most, and how often it looks at how much it printed.
 _MAX_OUTPUT = 8 * 1024 * 1024
 _POLL = 0.02
 RUFF_RULES = (
@@ -200,23 +201,37 @@ def _on_path(tool: str) -> str | None:
     return None if found is None else str(Path(found).absolute())
 
 
+def _kill(group: int) -> None:
+    with suppress(OSError):
+        os.killpg(group, signal.SIGKILL)
+
+
+def _cap(group: int, out: IO[bytes], done: threading.Event) -> None:
+    """Kill the process group `group` once `out` holds more than `_MAX_OUTPUT` bytes, looking
+    every `_POLL` seconds until `done` is set."""
+    while not done.wait(_POLL):
+        if os.fstat(out.fileno()).st_size > _MAX_OUTPUT:
+            _kill(group)
+            return
+
+
 def _run(line: str, root: Path, timeout: int) -> tuple[int | None, bytes]:
     """Run `line` in `root` with its output in a temporary file, and kill its process group
     when it ends, after `timeout` seconds or once it printed more than `_MAX_OUTPUT` bytes: its
-    exit code, None when it was stopped, and at most `_MAX_OUTPUT` + 1 bytes it printed."""
-    ends = time.monotonic() + timeout
+    exit code, None when it ran out of time, and at most `_MAX_OUTPUT` + 1 bytes it printed."""
     with tempfile.TemporaryFile() as out:
         process = gate_checks.Groups().start(line, root, gate_checks.child_env(()), out)
+        done = threading.Event()
+        watcher = threading.Thread(target=_cap, args=(process.pid, out, done), daemon=True)
+        watcher.start()
         try:
-            while (
-                (code := process.poll()) is None
-                and time.monotonic() < ends
-                and os.fstat(out.fileno()).st_size <= _MAX_OUTPUT
-            ):
-                time.sleep(_POLL)
+            code: int | None = process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            code = None
         finally:
-            with suppress(OSError):
-                os.killpg(process.pid, signal.SIGKILL)
+            done.set()
+            watcher.join()
+            _kill(process.pid)
             process.wait()
         out.seek(0)
         return code, out.read(_MAX_OUTPUT + 1)

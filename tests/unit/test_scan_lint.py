@@ -279,6 +279,7 @@ def _prints(bin_dir: Path, program: str, code: int = 1) -> None:
             "\u2026TOKEN=[redacted] " + "y" * 175,
         ),
         ("'x' * 999 + ' ghp_' + 'a1' * 18", "\u2026[redacted]"),
+        ("'ab TOKEN=' + 's' * 991", "ab TOKEN=[redacted]"),
     ],
 )
 def test_a_probe_without_json_keeps_the_redacted_end_of_a_long_last_line_from_a_word(
@@ -327,6 +328,17 @@ def test_a_probe_that_prints_more_than_8_mb_is_stopped_and_unavailable(
 
     assert ruff == Probe("ruff", None, "ruff printed more than 8 MB")
     assert time.monotonic() - started < 5
+
+
+def test_a_probe_that_prints_exactly_8_mb_runs_to_its_end(tmp_path: Path, bin_dir: Path) -> None:
+    _prints(
+        bin_dir,
+        "import sys, time\nsys.stdout.write('a' * 8 * 2**20)\nsys.stdout.flush()\ntime.sleep(1)",
+    )
+
+    ruff, _ = scan_lint.probes(tmp_path, 10)
+
+    assert ruff == Probe("ruff", None, "ruff printed no JSON (exit code 1): \u2026")
 
 
 def test_a_probe_that_prints_json_nested_too_deep_is_unavailable(
