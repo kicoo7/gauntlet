@@ -30,6 +30,7 @@ from gauntlet.baseline import Baseline
 from gauntlet.caps import GateCaps
 from gauntlet.config import Config
 from gauntlet.gate_checks import Context, Result
+from gauntlet.memory import gate_runs
 from gauntlet.plan import Absent, Plan
 from gauntlet.plan_checks import Story
 from gauntlet.quality import Session
@@ -379,6 +380,15 @@ def _ensure_sabotage(root: Path, settings: Config, options: Options) -> sabotage
     return proof
 
 
+def _run_checks(run: _Run, options: Options) -> list[Result]:
+    done: list[Result] = []
+    for name in [options.only] if options.only else CHECKS:
+        done.append(_check(name, run, done))
+        if not options.as_json:
+            _show(done[-1])
+    return done
+
+
 def run(root: Path, settings: Config, options: Options) -> Verdict:
     """Load the plan and the approvals of the branch and the baseline of the base commit, run
     the checks in order, print one line for the baseline, one for the risk tier, one per check
@@ -410,11 +420,7 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
                 f"fix why the gate missed the planted violation for {missed}, "
                 f"then run {_AGAIN} again",
             )
-        run = _Run(story, Session(scope, measured), options.fast, tier)
-        for name in [options.only] if options.only else CHECKS:
-            done.append(_check(name, run, done))
-            if not options.as_json:
-                _show(done[-1])
+        done = _run_checks(_Run(story, Session(scope, measured), options.fast, tier), options)
     # A check can record a test correction on an approval, so the approvals are read again.
     used = _approvals_used(done, approvals.load(root, branch), limits.extensions)
     shown = _shown(done, measured, tier, used, limits, proof)
@@ -422,4 +428,6 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
         print(json.dumps(_as_json(context, shown, done)))
     else:
         _show_end(shown)
-    return _verdict(done, options.only, shown.stop, part)
+    v = _verdict(done, options.only, shown.stop, part)
+    gate_runs.maybe_record(root, options.only, options.part, options.fast, v.ok)
+    return v

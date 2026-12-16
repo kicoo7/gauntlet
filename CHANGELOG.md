@@ -25,6 +25,7 @@ This document tracks what has been implemented in `gauntlet-next`, what changed 
 | **T-16** | `#47` | Added `gauntlet-next models` (`--family`, `--model`, `--host`, `--json`, `--check`) with packaged `models.toml`, per-value `~/.gauntlet/models.toml` overrides, host setting forms, and real `agy models` verification. |
 | **T-15** | `#50` | Added read-only `gauntlet-next check-freshness` (`setupMaxAgeDays`, `last_scan`, setup-only manifest diff filtering) and `gauntlet-next init-scan` (languages, manifests, workspaces, candidate commands, hooks, conventions, and isolated `ruff`/`oxlint` rule probes). |
 | **Wave 1 Part 1a** | — | Added episodic memory (`episode add\|list`), handoff receipts (`receipt record`), shared story key (`memory/story.py`), and `memory` config caps. |
+| **Wave 1 Part 1b** | — | Added passing full gate-run recording (`memory/gate_runs.py` + `gate.py`) and shared shell command-line parser (`agents/shared/commands.py`). |
 
 ---
 

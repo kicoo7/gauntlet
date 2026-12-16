@@ -260,7 +260,7 @@ The counts and caps are a visible limit, not a lock. They live in `caps.json` in
 
 ### Episodes and receipts
 
-`gauntlet-next episode add|list` and `gauntlet-next receipt record` append structured attempts and handoff receipts to `<git-common-dir>/gauntlet/episodes.jsonl`, keyed by the story branch and part (following honest renames like `caps`). Repeated identical failed attempts past `memory.maxRepeats` exit 3 without appending; Plan Reviewer `changes` verdicts past `memory.maxPlanRounds` append and exit 3.
+`gauntlet-next episode add|list` and `gauntlet-next receipt record` append structured attempts and handoff receipts to `<git-common-dir>/gauntlet/episodes.jsonl`, keyed by the story branch and part (following honest renames like `caps`). Repeated identical failed attempts past `memory.maxRepeats` exit 3 without appending; Plan Reviewer `changes` verdicts past `memory.maxPlanRounds` append and exit 3. Passing full `gauntlet-next gate` runs also record their commit, part, and timestamp in `<git-common-dir>/gauntlet/gate-runs.json`.
 
 ### Risk tiers
 
