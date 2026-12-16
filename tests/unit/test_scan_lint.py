@@ -4,7 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import linters, scan_lint
+from gauntlet import linters, scan, scan_lint
+from gauntlet.scan import Scan
+from gauntlet.scan_git import Conventions
 from gauntlet.scan_lint import OXLINT_RULES, RUFF_RULES, LintTool, Probe
 from tests.conftest import add_script
 
@@ -226,4 +228,58 @@ def test_a_probe_without_json_of_its_tool_is_unavailable_with_the_last_line(
     assert ruff == Probe("ruff", None, reason)
     assert oxlint == Probe(
         "oxlint", None, "oxlint is not installed in node_modules/.bin or on PATH"
+    )
+
+
+def _found(tools: tuple[LintTool, ...], probes: tuple[Probe, ...]) -> Scan:
+    """A scan that found only these lint tools and probes."""
+    return Scan((), (), (), (), (), (), Conventions((), 0, "HEAD", ()), (), tools, probes)
+
+
+_TOOLS = (
+    LintTool("eslint", ("eslint.config.js",)),
+    LintTool("ruff", ("pyproject.toml", "ruff.toml")),
+)
+_PROBES = (
+    Probe("ruff", (("F401", 2), ("F841", 0)), ""),
+    Probe("oxlint", None, "oxlint timed out after 2 seconds"),
+)
+
+
+def test_lines_print_the_lint_tools_and_a_line_per_probe() -> None:
+    assert scan.lines(_found(_TOOLS, _PROBES))[-3:] == [
+        "lint tools: eslint (eslint.config.js), ruff (pyproject.toml, ruff.toml)",
+        "probe ruff: F401 2, F841 0",
+        "probe oxlint: unavailable (oxlint timed out after 2 seconds)",
+    ]
+
+
+def test_lines_escape_a_character_that_would_break_a_lint_line() -> None:
+    found = _found(
+        (LintTool("ruff", ("a\nb/ruff.toml",)),),
+        (Probe("ruff", None, "ruff printed no JSON (exit code 1): a\x1bb"),),
+    )
+
+    assert scan.lines(found)[-2:] == [
+        "lint tools: ruff (a\\nb/ruff.toml)",
+        "probe ruff: unavailable (ruff printed no JSON (exit code 1): a\\x1bb)",
+    ]
+
+
+def test_as_json_holds_the_lint_tools_and_the_probes() -> None:
+    found = scan.as_json(_found(_TOOLS, _PROBES))
+
+    assert (found["lintTools"], found["probes"]) == (
+        [
+            {"name": "eslint", "evidence": ["eslint.config.js"]},
+            {"name": "ruff", "evidence": ["pyproject.toml", "ruff.toml"]},
+        ],
+        [
+            {"tool": "ruff", "status": "ok", "hits": {"F401": 2, "F841": 0}},
+            {
+                "tool": "oxlint",
+                "status": "unavailable",
+                "reason": "oxlint timed out after 2 seconds",
+            },
+        ],
     )
