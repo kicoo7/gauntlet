@@ -134,3 +134,75 @@ def test_an_untracked_config_gives_nothing(tmp_path: Path) -> None:
     _write(tmp_path, {".husky/pre-commit": "npm test\n", "lefthook.yml": "pre-commit: {}\n"})
 
     assert pre_commit(tmp_path, set()) == ()
+
+
+def test_husky_joins_a_command_continued_with_a_trailing_backslash(tmp_path: Path) -> None:
+    text = "npx tsc \\\n  --noEmit\nnpm test\t\\\r\n\t-- --run \\\n  --bail\n"
+    tracked = _write(tmp_path, {".husky/pre-commit": text})
+
+    assert pre_commit(tmp_path, tracked) == (
+        Hook("npx tsc --noEmit", ".husky/pre-commit"),
+        Hook("npm test -- --run --bail", ".husky/pre-commit"),
+    )
+
+
+STAGED = """\
+repos:
+  - repo: local
+    hooks:
+      - id: unset
+      - id: commit
+        stages: [commit]
+      - id: pre-commit
+        stages: [pre-push, pre-commit]
+      - id: commit-msg
+        stages: [commit-msg]
+      - id: pre-push
+        stages: [pre-push]
+      - id: manual
+        stages: [manual]
+      - id: empty
+        stages: []
+"""
+
+
+def test_pre_commit_config_keeps_only_the_hooks_of_the_pre_commit_stage(tmp_path: Path) -> None:
+    tracked = _write(tmp_path, {".pre-commit-config.yaml": STAGED})
+
+    assert [hook.run for hook in pre_commit(tmp_path, tracked)] == [
+        "unset",
+        "commit",
+        "pre-commit",
+        "empty",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("default", "runs"),
+    [
+        ("[pre-push]", ["commit", "pre-commit"]),
+        ("[commit-msg, commit]", ["unset", "commit", "pre-commit", "empty"]),
+        ("[]", ["unset", "commit", "pre-commit", "empty"]),
+        ("pre-push", ["unset", "commit", "pre-commit", "empty"]),
+    ],
+)
+def test_a_hook_without_stages_runs_at_the_default_stages(
+    tmp_path: Path, default: str, runs: list[str]
+) -> None:
+    text = f"default_stages: {default}\n{STAGED}"
+    tracked = _write(tmp_path, {".pre-commit-config.yaml": text})
+
+    assert [hook.run for hook in pre_commit(tmp_path, tracked)] == runs
+
+
+def test_a_multi_line_lefthook_run_gives_a_hook_per_line(tmp_path: Path) -> None:
+    text = (
+        "pre-commit:\n  commands:\n    lint:\n      run: |\n"
+        "        npx eslint {staged_files}\n\n        npx prettier --check {staged_files}\n"
+    )
+    tracked = _write(tmp_path, {"lefthook.yaml": text})
+
+    assert pre_commit(tmp_path, tracked) == (
+        Hook("npx eslint {staged_files}", "lefthook.yaml"),
+        Hook("npx prettier --check {staged_files}", "lefthook.yaml"),
+    )
