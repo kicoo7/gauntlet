@@ -11,6 +11,7 @@ from gauntlet import conventions, git_ops
 
 STYLES = ("conventional", "ticket", "sentence")
 _TEMPLATE_FOLDER = "pull_request_template"
+_ORIGIN = "refs/remotes/origin/"
 
 
 class Prefix(NamedTuple):
@@ -56,24 +57,38 @@ def _prefixes(names: list[str]) -> tuple[tuple[Prefix, ...], int]:
 
 def _styles(root: Path, base: str) -> tuple[Style, ...]:
     log = git_ops.git(
-        "log", "--no-merges", f"-n{conventions.SAMPLE}", "--format=%s", base, cwd=root
+        "log", "--no-merges", f"-n{conventions.SAMPLE}", "--format=%s", base, "--", cwd=root
     )
     subjects = conventions.counted([line for line in log.splitlines() if line.strip()])
     counts = Counter(conventions.subject_style(subject) for subject in subjects)
     return tuple(Style(name, counts[name]) for name in STYLES)
 
 
+def _head_branches(root: Path) -> tuple[str, ...]:
+    """The branch HEAD is on and the branch of origin it tracks, the names taken as the
+    default branch when origin names none."""
+    upstream = git_ops.try_git(
+        "rev-parse", "--verify", "--quiet", "--symbolic-full-name", "@{upstream}", cwd=root
+    )
+    tracked = (upstream or "").strip()
+    twin = tracked.removeprefix(_ORIGIN) if tracked.startswith(_ORIGIN) else None
+    return tuple(name for name in (git_ops.current_branch(root), twin) if name)
+
+
 def read(root: Path) -> Conventions:
     """The conventions of the checkout at `root`, read from `origin/<default branch>` when
-    origin names its default branch, else from HEAD; none when that names no commit."""
-    default = git_ops.origin_default_branch(root)
-    base = f"origin/{default}" if default else "HEAD"
-    if not _names_a_commit(root, base):
-        return Conventions((), 0, base, tuple(Style(name, 0) for name in STYLES))
-    prefixes, without = _prefixes(
-        conventions.branch_names(root, base, (default,) if default else ())
+    origin names its default branch and that names a commit, else from HEAD; none when HEAD
+    names no commit."""
+    default = (
+        git_ops.origin_default_branch(root) if _names_a_commit(root, f"{_ORIGIN}HEAD") else None
     )
-    return Conventions(prefixes, without, base, _styles(root, base))
+    ref = f"{_ORIGIN}{default}" if default else "HEAD"
+    base = f"origin/{default}" if default else "HEAD"
+    if not _names_a_commit(root, ref):
+        return Conventions((), 0, base, tuple(Style(name, 0) for name in STYLES))
+    skip = (default,) if default else _head_branches(root)
+    prefixes, without = _prefixes(conventions.branch_names(root, ref, skip))
+    return Conventions(prefixes, without, base, _styles(root, ref))
 
 
 def _template_folders(github: Path) -> list[Path]:
