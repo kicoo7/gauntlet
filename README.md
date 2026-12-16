@@ -27,7 +27,7 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next hook-api` | Prints the hook API version. |
 | `gauntlet-next version` | Prints the version. |
 | `gauntlet-next check-freshness [--json]` | Says whether `.gauntlet/setup.md` still describes the code. See [Setup freshness](#setup-freshness). |
-| `gauntlet-next init-scan [--json]` | Lists the facts of the repository the setup skill writes `.gauntlet/setup.md` from. See [Repository scan](#repository-scan). |
+| `gauntlet-next init-scan [--json] [--probe-timeout <seconds>]` | Lists the facts of the repository the setup skill writes `.gauntlet/setup.md` from. See [Repository scan](#repository-scan). |
 
 The other commands (`checks`, `guard`, `stats`, `models`) are routed and answer "not built yet".
 
@@ -94,9 +94,28 @@ languages: Python (2 files), TypeScript (1 file)
 manifests: package.json, packages/ui/package.json, pyproject.toml
 workspaces: packages/* (package.json workspaces)
 agent files: CLAUDE.md (12 lines), AGENTS.md (3 lines)
+command test: pnpm run test (package.json script test)
+pre-commit: npx lint-staged (.husky/pre-commit)
+branch prefixes: feat/ (3), fix/ (1); 1 without a prefix
+commit styles: conventional 1, ticket 1, sentence 1 (last 3 commits of origin/main)
+pr templates: .github/pull_request_template.md
+lint tools: eslint (eslint.config.js), ruff (pyproject.toml)
+probe ruff: F401 2, F841 0, E722 0, BLE001 0, S110 0, B006 0, B008 0, B904 0, T201 1, ERA001 0, C901 0, PLR0913 0
+probe oxlint: unavailable (oxlint is not installed in node_modules/.bin or on PATH)
 ```
 
-`languages` counts the files git tracks by their extension, the most used language first. `manifests` lists the tracked `package.json`, `pyproject.toml` and `requirements*.txt` files. `workspaces` lists the workspace patterns of the root `package.json` (`workspaces`), `pnpm-workspace.yaml` (`packages`) and `pyproject.toml` (`[tool.uv.workspace]` `members`); a file that does not parse is skipped. `agent files` lists the root `CLAUDE.md`, `AGENTS.md` and `GEMINI.md` that git tracks, with their line counts. With `--json` the command prints one object with `languages` (`name`, `files`), `manifests`, `workspaces` (`pattern`, `source`) and `agentFiles` (`path`, `lines`).
+`languages` counts the files git tracks by their extension, the most used language first. `manifests` lists the tracked `package.json`, `pyproject.toml` and `requirements*.txt` files. `workspaces` lists the workspace patterns of the root `package.json` (`workspaces`), `pnpm-workspace.yaml` (`packages`) and `pyproject.toml` (`[tool.uv.workspace]` `members`); a file that does not parse is skipped. `agent files` lists the root `CLAUDE.md`, `AGENTS.md` and `GEMINI.md` that git tracks, with their line counts.
+
+A `command <kind>` line names a command that likely runs one kind of check (`test`, `lint`, `types`, `coverage` or `bench`), found in the scripts of the tracked `package.json` files, run with the package manager of the root lock file, and in the `[tool.*]` tables of the root `pyproject.toml`; `commands: none` when there is none. A `pre-commit` line names what the repository's own pre-commit hook runs, from the tracked `.husky/pre-commit`, `.pre-commit-config.yaml` and `lefthook.yml`. `branch prefixes` counts the prefixes of origin's branch names and of the branches merged into the default branch, leaving out the branches of bots, and `commit styles` counts the conventional, ticket and sentence subjects of the last commits of `origin/<default branch>`, or of `HEAD` without one. `pr templates` lists the pull request templates of `.github/`.
+
+`lint tools` lists the eslint, oxlint, ruff and ast-grep that a tracked configuration file sets up (a `pyproject.toml` only with a `[tool.ruff]` table, `sgconfig.yml` for ast-grep) or a tracked manifest declares, with those files. A `probe` line counts how often each of twelve rules would fire in the checkout:
+
+- ruff: `F401`, `F841`, `E722`, `BLE001`, `S110`, `B006`, `B008`, `B904`, `T201`, `ERA001`, `C901`, `PLR0913`, run as `ruff check --no-cache --no-fix --exit-zero --output-format json --select <rules> .`
+- oxlint: `no-debugger`, `no-console`, `eqeqeq`, `no-var`, `no-empty`, `no-unused-vars`, `no-eval`, `no-alert`, `no-param-reassign`, `typescript/no-explicit-any`, `typescript/no-non-null-assertion`, `typescript/ban-ts-comment`, run as `oxlint --format json -A all -W <rule>... .`
+
+A probe runs the tool of `.venv/bin` or `node_modules/.bin`, else the one on `PATH`; it never runs `npx`, `uvx` or anything else that downloads a tool, and it writes no file. A probe that cannot run says `unavailable` with its reason, never zero hits: the tool is not installed, it timed out (after `--probe-timeout` seconds, a whole number of 1 or more, 60 by default), or it printed no JSON, with its exit code and its last line. A reason never shows a secret the tool printed.
+
+With `--json` the command prints one object with `languages` (`name`, `files`), `manifests`, `workspaces` (`pattern`, `source`), `agentFiles` (`path`, `lines`), `commands` (`kind`, `command`, `source`), `preCommit` (`run`, `source`), `branchPrefixes` (`prefix`, `branches`), `withoutPrefix`, `commitStyles` (`base`, `commits`, `counts`), `prTemplates`, `lintTools` (`name`, `evidence`) and `probes` (`tool`, `status` `ok` with `hits` of each rule, or `unavailable` with `reason`).
 
 ## The gate
 
