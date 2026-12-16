@@ -12,6 +12,7 @@ from gauntlet import conventions, git_ops
 STYLES = ("conventional", "ticket", "sentence")
 _TEMPLATE_FOLDER = "pull_request_template"
 _ORIGIN = "refs/remotes/origin/"
+_USUAL_DEFAULTS = ("main", "master")
 
 
 class Prefix(NamedTuple):
@@ -66,7 +67,7 @@ def _styles(root: Path, base: str) -> tuple[Style, ...]:
 
 def _head_branches(root: Path) -> tuple[str, ...]:
     """The branch HEAD is on and the branch of origin it tracks, the names taken as the
-    default branch when origin names none."""
+    default branch when origin names none and has no main or master."""
     upstream = git_ops.try_git(
         "rev-parse", "--verify", "--quiet", "--symbolic-full-name", "@{upstream}", cwd=root
     )
@@ -76,16 +77,20 @@ def _head_branches(root: Path) -> tuple[str, ...]:
 
 
 def _default_branch(root: Path) -> str | None:
-    """The default branch origin/HEAD names, when it names a commit."""
-    if not _names_a_commit(root, f"{_ORIGIN}HEAD"):
-        return None
-    return git_ops.origin_default_branch(root)
+    """The default branch origin/HEAD names, when it names a commit, else the first of origin's
+    main and master that names a commit. An origin set up by a push has no origin/HEAD."""
+    named = git_ops.origin_default_branch(root)
+    if named and _names_a_commit(root, f"{_ORIGIN}HEAD"):
+        return named
+    return next(
+        (name for name in _USUAL_DEFAULTS if _names_a_commit(root, f"{_ORIGIN}{name}")), None
+    )
 
 
 def read(root: Path) -> Conventions:
     """The conventions of the checkout at `root`, read from `origin/<default branch>` when
-    origin names its default branch and that names a commit, else from HEAD; none when HEAD
-    names no commit."""
+    origin names its default branch and that names a commit, or else has a main or master,
+    else from HEAD; none when HEAD names no commit."""
     default = _default_branch(root)
     if default:
         ref, base, skip = f"{_ORIGIN}{default}", f"origin/{default}", (default,)

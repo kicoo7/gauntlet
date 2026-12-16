@@ -79,7 +79,7 @@ def test_read_takes_head_and_every_other_branch_without_an_origin_default(
     tmp_path: Path,
 ) -> None:
     root = _checkout(tmp_path, "feat: add codes", "Initial commit", "SHOP-1 Add tax", "Add tax")
-    _remote_branches(root, "main", "notes")
+    _remote_branches(root, "notes")
 
     found = scan_git.read(root)
 
@@ -103,14 +103,14 @@ def test_read_counts_at_most_the_last_sample_of_subjects(tmp_path: Path) -> None
 
 def test_read_takes_head_when_the_origin_default_names_no_commit(tmp_path: Path) -> None:
     root = _checkout(tmp_path, "Add a README")
-    _remote_branches(root, "feat/a", "main")
+    _remote_branches(root, "feat/a", "develop")
     run_git(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone")
 
     found = scan_git.read(root)
 
     assert found == Conventions(
         (Prefix("feat/", 1),),
-        0,
+        1,
         "HEAD",
         (Style("conventional", 0), Style("ticket", 0), Style("sentence", 1)),
     )
@@ -127,14 +127,14 @@ def test_read_finds_no_convention_when_head_names_no_commit(tmp_path: Path) -> N
     assert found.commits == 0
 
 
-def _pushed(folder: Path, branch: str, *names: str) -> Path:
-    """A checkout on `branch` that tracks origin's main, with main and `names` pushed to a
-    bare origin beside it and fetched, and no origin/HEAD."""
+def _pushed(folder: Path, branch: str, *names: str, pushed_as: str = "main") -> Path:
+    """A checkout on `branch` that tracks origin's `pushed_as`, with `pushed_as` and `names`
+    pushed to a bare origin beside it and fetched, and no origin/HEAD."""
     root = _checkout(folder, "Add a README")
     origin = folder.resolve() / "origin.git"
     run_git(folder, "init", "--bare", str(origin))
     run_git(root, "remote", "add", "origin", str(origin))
-    run_git(root, "push", "--set-upstream", "origin", "main")
+    run_git(root, "push", "--set-upstream", "origin", f"main:{pushed_as}")
     for name in names:
         run_git(root, "push", "origin", f"HEAD:refs/heads/{name}")
     run_git(root, "fetch", "origin")
@@ -143,11 +143,11 @@ def _pushed(folder: Path, branch: str, *names: str) -> Path:
     return root
 
 
-@pytest.mark.parametrize("branch", ["main", "trunk"])
+@pytest.mark.parametrize("branch", ["develop", "trunk"])
 def test_read_leaves_out_the_branch_head_is_on_and_the_one_it_tracks_without_origin_head(
     tmp_path: Path, branch: str
 ) -> None:
-    root = _pushed(tmp_path, branch, "feat/a", "feat/b")
+    root = _pushed(tmp_path, branch, "feat/a", "feat/b", pushed_as="develop")
 
     found = scan_git.read(root)
 
@@ -158,7 +158,7 @@ def test_read_leaves_out_the_branch_head_is_on_and_the_one_it_tracks_without_ori
 def test_read_leaves_out_no_branch_on_a_detached_head_without_origin_head(
     tmp_path: Path,
 ) -> None:
-    root = _pushed(tmp_path, "main", "feat/a")
+    root = _pushed(tmp_path, "develop", "feat/a", pushed_as="develop")
     run_git(root, "checkout", "--detach")
 
     found = scan_git.read(root)
@@ -167,13 +167,65 @@ def test_read_leaves_out_no_branch_on_a_detached_head_without_origin_head(
 
 
 def test_read_leaves_out_no_branch_of_another_remote_head_tracks(tmp_path: Path) -> None:
-    root = _pushed(tmp_path, "trunk")
+    root = _pushed(tmp_path, "trunk", pushed_as="develop")
     run_git(root, "remote", "rename", "origin", "fork")
-    _remote_branches(root, "main", "trunk")
+    _remote_branches(root, "develop", "trunk")
 
     found = scan_git.read(root)
 
     assert (found.prefixes, found.without_prefix) == ((), 1)
+
+
+@pytest.mark.parametrize("state", ["no origin/HEAD", "dangling origin/HEAD", "detached HEAD"])
+def test_read_takes_origin_main_as_the_default_without_a_usable_origin_head(
+    tmp_path: Path, state: str
+) -> None:
+    root = _pushed(tmp_path, "main", "feat/a", "fix/c")
+    run_git(root, "checkout", "-b", "feat/new")
+    run_git(
+        root,
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "fix: round",
+    )
+    if state == "dangling origin/HEAD":
+        run_git(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone")
+    if state == "detached HEAD":
+        run_git(root, "checkout", "--detach")
+
+    found = scan_git.read(root)
+
+    assert found == Conventions(
+        (Prefix("feat/", 1), Prefix("fix/", 1)),
+        0,
+        "origin/main",
+        (Style("conventional", 0), Style("ticket", 0), Style("sentence", 1)),
+    )
+
+
+def test_read_takes_origin_master_as_the_default_when_origin_has_no_main(tmp_path: Path) -> None:
+    root = _pushed(tmp_path, "feat/new", "fix/c", "notes", pushed_as="master")
+
+    found = scan_git.read(root)
+
+    assert (found.base, found.prefixes, found.without_prefix) == (
+        "origin/master",
+        (Prefix("fix/", 1),),
+        1,
+    )
+
+
+def test_read_takes_origin_main_before_origin_master_without_origin_head(tmp_path: Path) -> None:
+    root = _pushed(tmp_path, "trunk", "master")
+
+    found = scan_git.read(root)
+
+    assert (found.base, found.prefixes, found.without_prefix) == ("origin/main", (), 1)
 
 
 def test_read_works_beside_a_tracked_file_named_head(tmp_path: Path) -> None:
