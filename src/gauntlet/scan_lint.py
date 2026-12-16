@@ -1,12 +1,48 @@
 """The lint tools a repository has: the tracked configuration files of eslint, oxlint, ruff and
-ast-grep, and the manifests that declare one of them."""
+ast-grep, and the manifests that declare one of them. And how often some rules of ruff and
+oxlint fire in the checkout, when the tool is installed there or on PATH: a probe never runs
+npx, uvx or anything else that downloads a tool, and writes no file."""
 
+import shlex
+import shutil
 import tomllib
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from gauntlet import linters, manifests, scan_commands
+from gauntlet import gate_checks, linters, manifests, scan_commands, secret_scan
+from gauntlet.anticheat import many
+
+PROBE_TIMEOUT = 60
+RUFF_RULES = (
+    "F401",
+    "F841",
+    "E722",
+    "BLE001",
+    "S110",
+    "B006",
+    "B008",
+    "B904",
+    "T201",
+    "ERA001",
+    "C901",
+    "PLR0913",
+)
+OXLINT_RULES = (
+    "no-debugger",
+    "no-console",
+    "eqeqeq",
+    "no-var",
+    "no-empty",
+    "no-unused-vars",
+    "no-eval",
+    "no-alert",
+    "no-param-reassign",
+    "typescript/no-explicit-any",
+    "typescript/no-non-null-assertion",
+    "typescript/ban-ts-comment",
+)
 
 # (ecosystem, name) of a declared dependency: the lint tool it installs.
 _DECLARED = {
@@ -61,3 +97,80 @@ def lint_tools(root: Path, paths: Sequence[str]) -> tuple[LintTool, ...]:
         for tool in _declared_tools(root, path):
             evidence[tool].add(path)
     return tuple(LintTool(name, tuple(sorted(found))) for name, found in evidence.items() if found)
+
+
+class Probe(NamedTuple):
+    """The hits of each probed rule of a tool, in the order of its rules, or None with the
+    reason the probe could not run."""
+
+    tool: str
+    hits: tuple[tuple[str, int], ...] | None
+    reason: str
+
+
+class _Prober(NamedTuple):
+    tool: str
+    folder: str
+    rules: tuple[str, ...]
+    arguments: str
+
+
+_PROBERS = (
+    _Prober(
+        "ruff",
+        ".venv/bin",
+        RUFF_RULES,
+        "check --no-cache --no-fix --exit-zero --output-format json --select "
+        + ",".join(RUFF_RULES)
+        + " .",
+    ),
+    _Prober(
+        "oxlint",
+        "node_modules/.bin",
+        OXLINT_RULES,
+        "--format json -A all " + " ".join(f"-W {rule}" for rule in OXLINT_RULES) + " .",
+    ),
+)
+
+
+def _is_rule(code: str, rule: str) -> bool:
+    """Whether a hit's rule is the probed `rule`: the same, or ending with the rule's name in
+    brackets, as oxlint writes `eslint(no-debugger)` and `typescript-eslint(no-explicit-any)`."""
+    return code == rule or code.endswith(f"({rule.rsplit('/', 1)[-1]})")
+
+
+def _counts(prober: _Prober, output: str, root: Path) -> tuple[tuple[str, int], ...]:
+    """The hits of each rule in the JSON the tool printed. Raises ValueError without JSON."""
+    hits = linters.parse(prober.tool, output, root)
+    counted = Counter(rule for hit in hits for rule in prober.rules if _is_rule(hit.rule, rule))
+    return tuple((rule, counted[rule]) for rule in prober.rules)
+
+
+def _no_json(tool: str, code: int, output: str) -> str:
+    last = next((line.strip() for line in reversed(output.splitlines()) if line.strip()), "")
+    return f"{tool} printed no JSON (exit code {code})" + (f": {last}" if last else "")
+
+
+def _unavailable(tool: str, reason: str) -> Probe:
+    return Probe(tool, None, secret_scan.redact(reason))
+
+
+def _probe(root: Path, prober: _Prober, timeout: int) -> Probe:
+    tool = prober.tool
+    binary = linters.local_binary(tool, root) or shutil.which(tool)
+    if binary is None:
+        return _unavailable(tool, f"{tool} is not installed in {prober.folder} or on PATH")
+    line = f"{shlex.quote(binary)} {prober.arguments}"
+    ran = gate_checks.run_shell_timed(line, root, (), timeout, {})
+    if ran.code is None:
+        return _unavailable(tool, f"{tool} timed out after {many(timeout, 'second')}")
+    try:
+        return Probe(tool, _counts(prober, ran.output, root), "")
+    except ValueError:
+        return _unavailable(tool, _no_json(tool, ran.code, ran.output))
+
+
+def probes(root: Path, timeout: int = PROBE_TIMEOUT) -> tuple[Probe, ...]:
+    """Run ruff and oxlint on the checkout at `root` with the probed rules switched on, each
+    stopped after `timeout` seconds. ruff runs without its cache, so nothing is written."""
+    return tuple(_probe(root, prober, timeout) for prober in _PROBERS)

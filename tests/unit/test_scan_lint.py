@@ -1,10 +1,12 @@
+import json
 from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
 from gauntlet import linters, scan_lint
-from gauntlet.scan_lint import LintTool
+from gauntlet.scan_lint import OXLINT_RULES, RUFF_RULES, LintTool, Probe
+from tests.conftest import add_script
 
 
 def _files(root: Path, files: Mapping[str, str]) -> list[str]:
@@ -112,3 +114,116 @@ def test_lint_tools_skip_a_manifest_that_does_not_parse_or_is_missing(tmp_path: 
     found = scan_lint.lint_tools(tmp_path, [*paths, "web/package.json", "web/pyproject.toml"])
 
     assert found == ()
+
+
+def _oxlint_output(*codes: str) -> str:
+    """What oxlint prints for one hit of each of `codes`."""
+    diagnostics = [{"code": code, "filename": "a.js", "message": "hit"} for code in codes]
+    return json.dumps({"diagnostics": diagnostics})
+
+
+def _counts(
+    rules: tuple[str, ...], hits: Mapping[str, int] | None = None
+) -> tuple[tuple[str, int], ...]:
+    return tuple((rule, (hits or {}).get(rule, 0)) for rule in rules)
+
+
+def test_probes_count_the_hits_of_each_rule_in_the_order_of_the_rules(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    ruff = [{"code": code, "filename": "a.py"} for code in ("T201", "F401", "T201", "F4011")]
+    add_script(bin_dir, "ruff", f"echo '{json.dumps(ruff)}'")
+    oxlint = _oxlint_output(
+        "eslint(no-debugger)",
+        "typescript-eslint(no-explicit-any)",
+        "eslint(no-debugger-x)",
+        "eslint(no-debugger)x",
+        "no-explicit-any",
+        "no-console",
+    )
+    add_script(bin_dir, "oxlint", f"echo '{oxlint}'")
+
+    assert scan_lint.probes(tmp_path, 5) == (
+        Probe("ruff", _counts(RUFF_RULES, {"F401": 1, "T201": 2}), ""),
+        Probe(
+            "oxlint",
+            _counts(
+                OXLINT_RULES,
+                {"no-debugger": 1, "no-console": 1, "typescript/no-explicit-any": 1},
+            ),
+            "",
+        ),
+    )
+
+
+def test_probes_run_the_tools_in_the_checkout_with_the_probed_rules(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    log = tmp_path / "arguments.log"
+    add_script(bin_dir, "ruff", f"pwd > {log}.ruff\nprintf '%s\\n' \"$@\" >> {log}.ruff\necho '[]'")
+    add_script(
+        bin_dir,
+        "oxlint",
+        f"pwd > {log}.oxlint\nprintf '%s\\n' \"$@\" >> {log}.oxlint\necho '{_oxlint_output()}'",
+    )
+    root = tmp_path / "checkout"
+    root.mkdir()
+
+    scan_lint.probes(root, 5)
+
+    ruff = Path(f"{log}.ruff").read_text(encoding="utf-8").splitlines()
+    oxlint = Path(f"{log}.oxlint").read_text(encoding="utf-8").splitlines()
+    assert ruff == [
+        str(root),
+        "check",
+        "--no-cache",
+        "--no-fix",
+        "--exit-zero",
+        "--output-format",
+        "json",
+        "--select",
+        ",".join(RUFF_RULES),
+        ".",
+    ]
+    assert oxlint == [
+        str(root),
+        "--format",
+        "json",
+        "-A",
+        "all",
+        *(word for rule in OXLINT_RULES for word in ("-W", rule)),
+        ".",
+    ]
+
+
+def test_probes_take_the_tool_of_the_checkout_before_the_one_on_path(
+    tmp_path: Path, bin_dir: Path
+) -> None:
+    add_script(bin_dir, "ruff", "exit 9")
+    (tmp_path / ".venv" / "bin").mkdir(parents=True)
+    add_script(tmp_path / ".venv" / "bin", "ruff", "echo '[]'")
+
+    ruff, _ = scan_lint.probes(tmp_path, 5)
+
+    assert ruff == Probe("ruff", _counts(RUFF_RULES), "")
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        ("exit 3", "ruff printed no JSON (exit code 3)"),
+        ("echo first\necho '  last  '\necho\nexit 1", "ruff printed no JSON (exit code 1): last"),
+        ("echo '{\"diagnostics\": []}'", 'ruff printed no JSON (exit code 0): {"diagnostics": []}'),
+    ],
+)
+def test_a_probe_without_json_of_its_tool_is_unavailable_with_the_last_line(
+    tmp_path: Path, bin_dir: Path, body: str, reason: str
+) -> None:
+    add_script(bin_dir, "ruff", body)
+
+    ruff, oxlint = scan_lint.probes(tmp_path, 5)
+
+    assert ruff == Probe("ruff", None, reason)
+    assert oxlint == Probe(
+        "oxlint", None, "oxlint is not installed in node_modules/.bin or on PATH"
+    )

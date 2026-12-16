@@ -206,7 +206,7 @@ def _is_ast_grep(program: str) -> bool:
     return done.returncode == 0 and any(line.startswith("ast-grep ") for line in lines)
 
 
-def _local_binary(program: str, root: Path) -> str | None:
+def local_binary(program: str, root: Path) -> str | None:
     """Path to a project-local executable in `.venv/bin` or `node_modules/.bin`, or None."""
     venv = root / ".venv" / "bin" / program
     if venv.is_file() and os.access(venv, os.X_OK):
@@ -223,7 +223,7 @@ def ast_grep_binary(root: Path | None = None) -> str | None:
     counts only when it says it is ast-grep: Linux has an unrelated command of that name."""
     if shutil.which("ast-grep"):
         return "ast-grep"
-    if root is not None and (local := _local_binary("ast-grep", root)):
+    if root is not None and (local := local_binary("ast-grep", root)):
         return local
     return "sg" if _is_ast_grep("sg") else None
 
@@ -266,7 +266,7 @@ def _default_line(tool: Tool, root: Path) -> str:
     if (
         tool.name == "ruff"
         and not _resolves("ruff", root)
-        and (local := _local_binary("ruff", root))
+        and (local := local_binary("ruff", root))
     ):
         return f"{shlex.quote(local)}{tool.command.removeprefix('ruff')}"
     return tool.command
