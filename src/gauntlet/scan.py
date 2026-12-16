@@ -218,20 +218,23 @@ def _listed(label: str, items: Iterable[str]) -> str:
 
 def _commands(found: Scan) -> list[str]:
     """A line per candidate command, or one line saying there is none."""
-    commands = [f"command {kind}: {command} ({source})" for kind, command, source in found.commands]
+    commands = [
+        _printable(f"command {kind}: {command} ({source})")
+        for kind, command, source in found.commands
+    ]
     return commands or ["commands: none"]
 
 
 def _pre_commit(found: Scan) -> list[str]:
     """A line per command the pre-commit hook runs, or one line saying there is none."""
-    hooks = [f"pre-commit: {run} ({source})" for run, source in found.pre_commit]
+    hooks = [_printable(f"pre-commit: {run} ({source})") for run, source in found.pre_commit]
     return hooks or ["pre-commit: none"]
 
 
 def lines(found: Scan) -> list[str]:
     """The text report: one line per fact, "none" for a fact with nothing in it, and one line
-    per candidate command and per command of the pre-commit hook. A path or pattern that holds
-    a control character has it escaped, so the fact stays on one line."""
+    per candidate command and per command of the pre-commit hook. A path, pattern or command
+    that holds a control character has it escaped, so each line stays one line."""
     return [
         _listed(
             "languages", (f"{name} ({many(files, 'file')})" for name, files in found.languages)

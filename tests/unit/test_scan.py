@@ -7,6 +7,8 @@ import pytest
 
 from gauntlet import scan
 from gauntlet.scan import AgentFile, Language, Scan, Workspace
+from gauntlet.scan_commands import Candidate
+from gauntlet.scan_hooks import Hook
 from tests.conftest import GIT_OPTIONS, run_git
 
 
@@ -250,19 +252,19 @@ def test_lines_say_none_for_an_empty_fact() -> None:
     ]
 
 
-@pytest.mark.parametrize(
-    ("text", "shown"),
-    [
-        ("a\nb", "a\\nb"),
-        ("a\rb", "a\\rb"),
-        ("a\x1bb", "a\\x1bb"),
-        ("a\x85b", "a\\x85b"),
-        ("a\u2028b", "a\\u2028b"),
-        ("a\u2029b", "a\\u2029b"),
-        ("a\udcffb", "a\\udcffb"),
-        ("é\\b", "é\\b"),
-    ],
-)
+_UNPRINTABLE = [
+    ("a\nb", "a\\nb"),
+    ("a\rb", "a\\rb"),
+    ("a\x1bb", "a\\x1bb"),
+    ("a\x85b", "a\\x85b"),
+    ("a\u2028b", "a\\u2028b"),
+    ("a\u2029b", "a\\u2029b"),
+    ("a\udcffb", "a\\udcffb"),
+    ("é\\b", "é\\b"),
+]
+
+
+@pytest.mark.parametrize(("text", "shown"), _UNPRINTABLE)
 def test_lines_escape_a_character_that_would_break_the_line(text: str, shown: str) -> None:
     found = Scan(
         (), (f"{text}/package.json",), (Workspace(text, "package.json workspaces"),), (), (), ()
@@ -271,6 +273,25 @@ def test_lines_escape_a_character_that_would_break_the_line(text: str, shown: st
     assert scan.lines(found)[1:3] == [
         f"manifests: {shown}/package.json",
         f"workspaces: {shown} (package.json workspaces)",
+    ]
+
+
+@pytest.mark.parametrize(("text", "shown"), _UNPRINTABLE)
+def test_lines_escape_a_character_that_would_break_a_command_or_hook_line(
+    text: str, shown: str
+) -> None:
+    found = Scan(
+        (),
+        (),
+        (),
+        (),
+        (Candidate("test", f"cd {text} && npm run test", f"{text}/package.json script test"),),
+        (Hook(f"echo {text}", f"{text}/.husky/pre-commit"),),
+    )
+
+    assert scan.lines(found)[4:] == [
+        f"command test: cd {shown} && npm run test ({shown}/package.json script test)",
+        f"pre-commit: echo {shown} ({shown}/.husky/pre-commit)",
     ]
 
 
