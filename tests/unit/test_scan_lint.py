@@ -8,7 +8,7 @@ from gauntlet import linters, scan, scan_lint
 from gauntlet.scan import Scan
 from gauntlet.scan_git import Conventions
 from gauntlet.scan_lint import OXLINT_RULES, RUFF_RULES, LintTool, Probe
-from tests.conftest import add_script
+from tests.conftest import Repo, RunCli, add_script
 
 
 def _files(root: Path, files: Mapping[str, str]) -> list[str]:
@@ -283,3 +283,25 @@ def test_as_json_holds_the_lint_tools_and_the_probes() -> None:
             },
         ],
     )
+
+
+@pytest.mark.parametrize(("options", "seconds"), [((), 60), (("--probe-timeout", "7"), 7)])
+def test_init_scan_stops_each_probe_after_60_seconds_or_the_given_ones(
+    python_repo: Repo,
+    run_cli: RunCli,
+    monkeypatch: pytest.MonkeyPatch,
+    options: tuple[str, ...],
+    seconds: int,
+) -> None:
+    timeouts: list[int] = []
+
+    def probes(root: Path, timeout: int) -> tuple[Probe, ...]:
+        timeouts.append(timeout)
+        return ()
+
+    monkeypatch.setattr(scan_lint, "probes", probes)
+
+    result = run_cli("init-scan", *options, cwd=python_repo.root)
+
+    assert result.code == 0
+    assert timeouts == [seconds]

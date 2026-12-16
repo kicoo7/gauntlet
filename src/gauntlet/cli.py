@@ -23,6 +23,7 @@ from gauntlet import (
     rules,
     sabotage,
     scan,
+    scan_lint,
     state,
 )
 from gauntlet import plan as plan_file
@@ -266,7 +267,7 @@ def _check_freshness(args: argparse.Namespace) -> Outcome:
 
 
 def _init_scan(args: argparse.Namespace) -> Outcome:
-    found = scan.scan(config.repo_root())
+    found = scan.scan(config.repo_root(), args.probe_timeout)
     if args.json:
         print(json.dumps(scan.as_json(found)))
     else:
@@ -372,6 +373,12 @@ def _part(value: str) -> int:
     return int(value)
 
 
+def _seconds(value: str) -> int:
+    if not value.isdecimal() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"'{value}' is not a whole number of seconds, such as 60")
+    return int(value)
+
+
 def _add_gate_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--base",
@@ -448,6 +455,13 @@ def build_parser() -> argparse.ArgumentParser:
         "init-scan", help="list the repository facts the setup skill writes setup.md from"
     )
     init_scan.add_argument("--json", action="store_true", help="print one JSON object")
+    init_scan.add_argument(
+        "--probe-timeout",
+        metavar="SECONDS",
+        type=_seconds,
+        default=scan_lint.PROBE_TIMEOUT,
+        help=f"stop each lint probe after this many seconds (default: {scan_lint.PROBE_TIMEOUT})",
+    )
     commands.add_parser("hook-api", help="print the hook API version")
     commands.add_parser("version", help="print the version")
     for name in NOT_BUILT:
