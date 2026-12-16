@@ -69,6 +69,11 @@ def _one(v: str, allowed: Sequence[str], k: str, w: str) -> str:
     return v
 
 
+def _arg(v: str, allowed: Sequence[str], k: str, w: str) -> None:
+    if v not in allowed:
+        raise UsageError(f"{w}: {k} must be one of {', '.join(allowed)}")
+
+
 @dataclass(frozen=True)
 class Episode:
     at: float
@@ -173,16 +178,20 @@ def _check_repeat(root: Path, ep: Episode, max_repeats: int) -> None:
         raise StopAsk(m, f"{m}; offer another approach or fresh Coder")
 
 
-def add_episode(root: Path, ep: Episode, max_repeats: int) -> None:
-    _one(ep.role, ROLES, "role", "episode")
-    _one(ep.outcome, OUTCOMES, "outcome", "episode")
-    if not ep.tried.strip() or len(ep.tried) > MAX_FIELD or len(ep.reason) > MAX_FIELD:
+def add_episode(root: Path, episode: Episode, max_repeats: int) -> None:
+    _arg(episode.role, ROLES, "role", "episode")
+    _arg(episode.outcome, OUTCOMES, "outcome", "episode")
+    if (
+        not episode.tried.strip()
+        or len(episode.tried) > MAX_FIELD
+        or len(episode.reason) > MAX_FIELD
+    ):
         raise UsageError(f"episode: tried/reason exceeds {MAX_FIELD} chars")
     path = store_file(root)
     with atomic.exclusive(path.with_name(LOCK_FILE)):
-        _check_repeat(root, ep, max_repeats)
+        _check_repeat(root, episode, max_repeats)
         with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(ep.to_dict(), sort_keys=True) + "\n")
+            fh.write(json.dumps(episode.to_dict(), sort_keys=True) + "\n")
 
 
 def _same_round(x: Episode | Handoff, ho: Handoff) -> bool:
@@ -190,19 +199,19 @@ def _same_round(x: Episode | Handoff, ho: Handoff) -> bool:
     return isinstance(x, Handoff) and (x.role, x.verdict, x.branch, x.approved_hash) == k
 
 
-def add_handoff(root: Path, ho: Handoff, settings: Memory) -> int:
-    _one(ho.role, tuple(VERDICTS), "role", "receipt")
-    _one(ho.verdict, VERDICTS[ho.role], "verdict", "receipt")
-    if not _SESSION.fullmatch(ho.session) or len(ho.summary) > settings.handoff_chars:
+def add_handoff(root: Path, handoff: Handoff, settings: Memory) -> int:
+    _arg(handoff.role, tuple(VERDICTS), "role", "receipt")
+    _arg(handoff.verdict, VERDICTS[handoff.role], "verdict", "receipt")
+    if not _SESSION.fullmatch(handoff.session) or len(handoff.summary) > settings.handoff_chars:
         raise UsageError(f"receipt: invalid session or summary > {settings.handoff_chars} chars")
     path = store_file(root)
     with atomic.exclusive(path.with_name(LOCK_FILE)):
         items = read_all(root)
         with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(ho.to_dict(), sort_keys=True) + "\n")
-        if (ho.role, ho.verdict) != ("plan-reviewer", "changes"):
+            fh.write(json.dumps(handoff.to_dict(), sort_keys=True) + "\n")
+        if (handoff.role, handoff.verdict) != ("plan-reviewer", "changes"):
             return 0
-        if (n := 1 + sum(_same_round(x, ho) for x in items)) >= settings.max_plan_rounds:
+        if (n := 1 + sum(_same_round(x, handoff) for x in items)) >= settings.max_plan_rounds:
             raise StopAsk(f"{n} plan rounds", f"stop and ask the user ({n} rounds)")
         return n
 
@@ -211,13 +220,19 @@ def handoffs(root: Path, branch: str) -> list[Handoff]:
     return [x for x in read_all(root) if isinstance(x, Handoff) and x.branch == branch]
 
 
+def _format_item(x: Episode | Handoff) -> str:
+    if isinstance(x, Episode):
+        why = f" — {x.reason}" if x.reason else ""
+        return f"[try p{x.part} {x.task or '-'} {x.role} {x.outcome}] {x.tried}{why}"
+    return f"[handoff p{x.part} {x.role} {x.verdict} {x.session}] {x.summary}"
+
+
 def digest(items: Sequence[Episode | Handoff], limit: int) -> list[str]:
     kept, used = cast(list[str], []), 0
     for x in reversed(items):
-        if isinstance(x, Episode):
-            ln = f"[try p{x.part} {x.task or '-'} {x.role} {x.outcome}] {x.tried}"
-        else:
-            ln = f"[handoff p{x.part} {x.role} {x.verdict} {x.session}] {x.summary}"
+        ln = _format_item(x)
+        if not kept and len(ln) > limit:
+            return [ln[:limit]]
         if used + len(ln) + bool(kept) > limit:
             break
         used += len(ln) + bool(kept)

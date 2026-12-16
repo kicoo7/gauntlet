@@ -155,7 +155,26 @@ def test_s3_s4_s5_cli_receipt_record_and_summary_file(js_repo: Repo, run_cli: Ru
         cwd=js_repo.root,
     )
     assert ok.code == 0
-    assert "gauntlet-next approve plan" in ok.err
+    assert (
+        "ask the user to confirm the plan and to run gauntlet-next approve plan"
+        " in their own terminal"
+    ) in ok.err
+
+    blocked = run_cli(
+        "receipt",
+        "record",
+        "--role",
+        "coder",
+        "--verdict",
+        "blocked",
+        "--session",
+        "c0",
+        "--summary",
+        "need credentials",
+        cwd=js_repo.root,
+    )
+    assert blocked.code == 0
+    assert "stop and ask the user" in blocked.err
 
     too_long = run_cli(
         "receipt",
@@ -188,6 +207,7 @@ def test_s3_s4_s5_cli_receipt_record_and_summary_file(js_repo: Repo, run_cli: Ru
     )
     assert bad_verdict.code == 2
     assert "approved, changes, plan-blocker" in bad_verdict.err
+    assert "stop and ask the user" not in bad_verdict.err
 
     missing_file = run_cli(
         "receipt",
@@ -252,6 +272,37 @@ def test_s6_s9_cli_episode_list_digest_json_and_malformed(js_repo: Repo, run_cli
     payload = json.loads(as_json.out)
     assert len(payload["items"]) == 50
 
+    two_part = plan_text(SCENARIO, ["src/cart.test.ts"], ["src/cart.ts"], branch=BRANCH).replace(
+        "Part 1 of 1", "Part 1 of 2"
+    ) + (
+        "\n### Part 2 of 2 · Follow up · [S1]\n\n"
+        "<details>\n<summary><strong>TASK-03</strong> · [S1] · Follow up</summary>\n\n"
+        "- **Read:** `src/cart.ts`\n- **Change:** `src/cart.ts`\n"
+        "- **Steps:**\n  1. Finish.\n\n</details>\n"
+    )
+    write_plan(js_repo, two_part)
+    assert (
+        run_cli(
+            "episode",
+            "add",
+            "--role",
+            "coder",
+            "--part",
+            "2",
+            "--tried",
+            "part two try",
+            "--outcome",
+            "pass",
+            cwd=js_repo.root,
+        ).code
+        == 0
+    )
+    part_two = run_cli("episode", "list", "--part", "2", "--json", cwd=js_repo.root)
+    assert part_two.code == 0
+    part_two_items = json.loads(part_two.out)["items"]
+    assert len(part_two_items) == 1
+    assert part_two_items[0]["part"] == 2
+
     episodes.store_file(js_repo.root).write_text("bad json\n", encoding="utf-8")
     broken = run_cli("episode", "list", cwd=js_repo.root)
     assert broken.code == 2
@@ -307,7 +358,8 @@ def test_s10_cli_episode_follows_honest_branch_rename(js_repo: Repo, run_cli: Ru
     write_plan(js_repo, text)
     js_repo.write("src/cart.ts", "export const x = 1;\n")
     commit = js_repo.commit("Start")
-    approve(js_repo, branch=BRANCH, planHash=parse(text).content_hash, commit=commit)
+    expected_hash = parse(text).content_hash
+    approve(js_repo, branch=BRANCH, planHash=expected_hash, commit=commit)
     js_repo.git("branch", "-m", "feat/cart-v2")
 
     res = run_cli(
@@ -322,9 +374,27 @@ def test_s10_cli_episode_follows_honest_branch_rename(js_repo: Repo, run_cli: Ru
         cwd=js_repo.root,
     )
     assert res.code == 0
+    rec = run_cli(
+        "receipt",
+        "record",
+        "--role",
+        "coder",
+        "--verdict",
+        "done",
+        "--session",
+        "c-rename",
+        "--summary",
+        "finished after rename",
+        cwd=js_repo.root,
+    )
+    assert rec.code == 0
     stored = episodes.read_all(js_repo.root)
-    assert len(stored) == 1
+    assert len(stored) == 2
     assert stored[0].branch == BRANCH
+    ho = episodes.handoffs(js_repo.root, BRANCH)
+    assert len(ho) == 1
+    assert ho[0].plan_hash == expected_hash
+    assert ho[0].approved_hash == expected_hash
 
 
 def test_cli_missing_subcommands_and_required_flags(js_repo: Repo, run_cli: RunCli) -> None:

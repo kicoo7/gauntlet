@@ -11,7 +11,10 @@ from gauntlet.memory.episodes import Episode, Handoff, StopAsk
 
 _NEXT = {
     ("planner", "done"): "start a fresh gauntlet-plan-reviewer subagent",
-    ("plan-reviewer", "approved"): "ask the user to confirm and run gauntlet-next approve plan",
+    ("plan-reviewer", "approved"): (
+        "ask the user to confirm the plan and to run gauntlet-next approve plan"
+        " in their own terminal"
+    ),
     ("plan-reviewer", "changes"): "send the review to a fresh Planner",
     ("coder", "done"): "run gauntlet-next gate on this part",
     ("code-reviewer", "approved"): "run gauntlet-next gate --only review-receipt",
@@ -80,7 +83,7 @@ def _summary(a: Namespace) -> str:
 def run_receipt(a: Namespace) -> tuple[int, str]:
     root = config.repo_root()
     b, p, cur = *story.key(root, a.part), git_ops.current_branch(root)
-    f, h = plan_file.read(root, cur), git_ops.git("rev-parse", "HEAD", cwd=root).strip()
+    f, h = plan_file.read(root, b), git_ops.git("rev-parse", "HEAD", cwd=root).strip()
     ph = f.content_hash if isinstance(f, plan_file.Plan) else None
     ah = approvals.load(root, cur).plan_hash or approvals.load(root, b).plan_hash
     ho = Handoff(state.now(), b, p, a.role, a.verdict, a.session, _summary(a), h, ph, ah)
@@ -90,4 +93,5 @@ def run_receipt(a: Namespace) -> tuple[int, str]:
         print(f"STOP: {stop}", flush=True)
         return EXIT_ASK_USER, stop.next_step
     fb = "stop and ask the user to approve an amended plan"
-    return EXIT_OK, _NEXT.get((ho.role, ho.verdict), fb if ho.verdict == "plan-blocker" else "stop")
+    other = fb if ho.verdict == "plan-blocker" else "stop and ask the user"
+    return EXIT_OK, _NEXT.get((ho.role, ho.verdict), other)

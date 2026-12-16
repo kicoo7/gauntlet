@@ -109,8 +109,9 @@ def test_s4_s5_handoff_validates_summary_length_verdict_and_session(js_repo: Rep
         episodes.add_handoff(js_repo.root, _handoff(summary="x" * 3201), settings)
     assert episodes.read_all(js_repo.root) == []
 
-    with pytest.raises(UsageError, match="approved, changes, plan-blocker"):
+    with pytest.raises(UsageError, match="approved, changes, plan-blocker") as bad_verdict:
         episodes.add_handoff(js_repo.root, _handoff(role="code-reviewer", verdict="done"), settings)
+    assert "stop and ask the user" not in bad_verdict.value.next_step
     assert episodes.read_all(js_repo.root) == []
 
     with pytest.raises(UsageError, match="session"):
@@ -124,9 +125,30 @@ def test_s6_digest_returns_newest_first_within_character_limit() -> None:
 
     assert lines
     assert "attempt-50-" in lines[0]
+    assert "timed out on nested group" in lines[0]
     assert "attempt-49-" in lines[1]
     assert len("\n".join(lines)) <= 3200
     assert len(lines) < 50
+
+    no_reason = Episode(
+        at=1.0,
+        branch=BRANCH,
+        part=1,
+        role="coder",
+        task="TASK-01",
+        tried="clean try",
+        outcome="pass",
+        reason="",
+        head="a" * 40,
+    )
+    plain = episodes.digest([no_reason], 3200)
+    assert plain == ["[try p1 TASK-01 coder pass] clean try"]
+
+    max_handoff = _handoff(summary="x" * 3200)
+    truncated = episodes.digest([_episode(), max_handoff], 3200)
+    assert len(truncated) == 1
+    assert len(truncated[0]) == 3200
+    assert truncated[0].startswith("[handoff p1 plan-reviewer changes rev-1] ")
 
 
 def test_s9_malformed_episodes_file_raises_usage_error_asking_user(js_repo: Repo) -> None:
