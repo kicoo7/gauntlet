@@ -179,6 +179,8 @@ _FOUND = Scan(
     ("package.json", "pyproject.toml"),
     (Workspace("apps/*", "package.json workspaces"),),
     (AgentFile("CLAUDE.md", 1), AgentFile("AGENTS.md", 4)),
+    (),
+    (),
 )
 
 
@@ -196,6 +198,8 @@ def test_scan_reads_every_fact_of_the_checkout(tmp_path: Path) -> None:
         ("package.json",),
         (Workspace("apps/*", "package.json workspaces"),),
         (AgentFile("AGENTS.md", 1),),
+        (),
+        (),
     )
 
 
@@ -205,15 +209,19 @@ def test_lines_print_one_line_per_fact() -> None:
         "manifests: package.json, pyproject.toml",
         "workspaces: apps/* (package.json workspaces)",
         "agent files: CLAUDE.md (1 line), AGENTS.md (4 lines)",
+        "commands: none",
+        "pre-commit: none",
     ]
 
 
 def test_lines_say_none_for_an_empty_fact() -> None:
-    assert scan.lines(Scan((), (), (), ())) == [
+    assert scan.lines(Scan((), (), (), (), (), ())) == [
         "languages: none",
         "manifests: none",
         "workspaces: none",
         "agent files: none",
+        "commands: none",
+        "pre-commit: none",
     ]
 
 
@@ -223,6 +231,8 @@ def test_as_json_holds_the_facts_as_objects_and_lists() -> None:
         "manifests": ["package.json", "pyproject.toml"],
         "workspaces": [{"pattern": "apps/*", "source": "package.json workspaces"}],
         "agentFiles": [{"path": "CLAUDE.md", "lines": 1}, {"path": "AGENTS.md", "lines": 4}],
+        "commands": [],
+        "preCommit": [],
     }
 
 
