@@ -245,6 +245,24 @@ def test_a_probe_without_json_of_its_tool_is_unavailable_with_the_last_line(
     )
 
 
+@pytest.mark.parametrize(
+    ("line", "kept"),
+    [
+        ("'b' * 5000 + 'a' * 200", "\u2026" + "a" * 200),
+        ("'a' * 200", "a" * 200),
+    ],
+)
+def test_a_probe_without_json_keeps_only_the_end_of_a_long_last_line(
+    tmp_path: Path, bin_dir: Path, line: str, kept: str
+) -> None:
+    program = shlex.quote(f"print({line})")
+    add_script(bin_dir, "ruff", f"{shlex.quote(sys.executable)} -c {program}\nexit 1")
+
+    ruff, _ = scan_lint.probes(tmp_path, 5)
+
+    assert ruff == Probe("ruff", None, f"ruff printed no JSON (exit code 1): {kept}")
+
+
 def _found(tools: tuple[LintTool, ...], probes: tuple[Probe, ...]) -> Scan:
     """A scan that found only these lint tools and probes."""
     return Scan((), (), (), (), (), (), Conventions((), 0, "HEAD", ()), (), tools, probes)

@@ -15,6 +15,8 @@ from gauntlet import gate_checks, linters, manifests, scan_commands, secret_scan
 from gauntlet.anticheat import many
 
 PROBE_TIMEOUT = 60
+# The characters a probe's reason keeps of the last line a tool printed without JSON.
+_LAST_LINE = 200
 RUFF_RULES = (
     "F401",
     "F841",
@@ -149,7 +151,11 @@ def _counts(prober: _Prober, output: str, root: Path) -> tuple[tuple[str, int], 
 
 
 def _no_json(tool: str, code: int, output: str) -> str:
+    """Why a probe that printed no JSON is unavailable, with the end of the last line it
+    printed: a long line would be slow to redact and too long to read."""
     last = next((line.strip() for line in reversed(output.splitlines()) if line.strip()), "")
+    if len(last) > _LAST_LINE:
+        last = "\u2026" + last[-_LAST_LINE:]
     return f"{tool} printed no JSON (exit code {code})" + (f": {last}" if last else "")
 
 
