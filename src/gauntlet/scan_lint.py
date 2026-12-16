@@ -86,15 +86,18 @@ def _declared_tools(root: Path, path: str) -> set[str]:
     return {tool for key, tool in _DECLARED.items() if key in found}
 
 
+def _tools_of(root: Path, path: str) -> set[str]:
+    """The lint tools the tracked file `path` configures or declares."""
+    configured = {tool.name for tool in linters.TOOLS if _configures(root, tool.name, path)}
+    return configured | _declared_tools(root, path)
+
+
 def lint_tools(root: Path, paths: Sequence[str]) -> tuple[LintTool, ...]:
     """Each lint tool of `linters.TOOLS` that a tracked file configures or declares, in that
     order, with those files sorted."""
     evidence: dict[str, set[str]] = {tool.name: set() for tool in linters.TOOLS}
     for path in paths:
-        for tool, found in evidence.items():
-            if _configures(root, tool, path):
-                found.add(path)
-        for tool in _declared_tools(root, path):
+        for tool in _tools_of(root, path):
             evidence[tool].add(path)
     return tuple(LintTool(name, tuple(sorted(found))) for name, found in evidence.items() if found)
 

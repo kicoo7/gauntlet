@@ -301,6 +301,13 @@ def _probe_json(probe: scan_lint.Probe) -> dict[str, object]:
     return {"tool": probe.tool, "status": "ok", "hits": dict(probe.hits)}
 
 
+def _lint_json(found: Scan) -> dict[str, object]:
+    return {
+        "lintTools": [{"name": name, "evidence": list(paths)} for name, paths in found.lint_tools],
+        "probes": [_probe_json(probe) for probe in found.probes],
+    }
+
+
 def as_json(found: Scan) -> dict[str, object]:
     """The facts as the object `--json` prints."""
     return {
@@ -312,8 +319,7 @@ def as_json(found: Scan) -> dict[str, object]:
         "preCommit": [hook._asdict() for hook in found.pre_commit],
         **_conventions_json(found.conventions),
         "prTemplates": list(found.pr_templates),
-        "lintTools": [{"name": name, "evidence": list(paths)} for name, paths in found.lint_tools],
-        "probes": [_probe_json(probe) for probe in found.probes],
+        **_lint_json(found),
     }
 
 
