@@ -1,6 +1,10 @@
+from pathlib import Path
+
 import pytest
 
-from gauntlet import conventions
+from gauntlet import conventions, scan_git
+from gauntlet.scan_git import Conventions, Prefix, Style
+from tests.conftest import run_git
 
 
 @pytest.mark.parametrize(
@@ -33,3 +37,75 @@ def test_counted_leaves_out_subjects_that_show_no_style() -> None:
     subjects = ["Merge branch 'x'", "Initial commit", 'Revert "Add a README"', "Add a README"]
 
     assert conventions.counted(subjects) == ["Add a README"]
+
+
+def _checkout(folder: Path, *subjects: str) -> Path:
+    """A checkout made with git init on main with one empty commit per subject."""
+    root = folder.resolve() / "checkout"
+    run_git(folder, "init", str(root))
+    for subject in subjects:
+        run_git(
+            root,
+            "-c",
+            "user.name=Test Author",
+            "-c",
+            "user.email=author@example.com",
+            "commit",
+            "--allow-empty",
+            "--message",
+            subject,
+        )
+    return root
+
+
+def _remote_branches(root: Path, *names: str) -> None:
+    for name in names:
+        run_git(root, "update-ref", f"refs/remotes/origin/{name}", "HEAD")
+
+
+def test_read_counts_prefixes_most_used_first_then_by_name(tmp_path: Path) -> None:
+    root = _checkout(tmp_path, "Add a README")
+    _remote_branches(root, "main", "fix/a", "chore/b", "feat/c", "feat/d", "notes", "wip")
+    run_git(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
+    found = scan_git.read(root)
+
+    assert found.prefixes == (Prefix("feat/", 2), Prefix("chore/", 1), Prefix("fix/", 1))
+    assert found.without_prefix == 2
+
+
+def test_read_takes_head_and_every_branch_without_an_origin_default(tmp_path: Path) -> None:
+    root = _checkout(tmp_path, "feat: add codes", "Initial commit", "SHOP-1 Add tax", "Add tax")
+    _remote_branches(root, "main")
+
+    found = scan_git.read(root)
+
+    assert found == Conventions(
+        (),
+        1,
+        "HEAD",
+        (Style("conventional", 1), Style("ticket", 1), Style("sentence", 1)),
+    )
+    assert found.commits == 3
+
+
+def test_read_counts_at_most_the_last_sample_of_subjects(tmp_path: Path) -> None:
+    root = _checkout(tmp_path, "Add a README", *["fix: round"] * conventions.SAMPLE)
+
+    found = scan_git.read(root)
+
+    assert found.styles[0] == Style("conventional", conventions.SAMPLE)
+    assert found.commits == conventions.SAMPLE
+
+
+def test_read_finds_no_convention_when_the_base_names_no_commit(tmp_path: Path) -> None:
+    root = _checkout(tmp_path, "Add a README")
+    _remote_branches(root, "feat/a")
+    run_git(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone")
+
+    found = scan_git.read(root)
+
+    assert found == Conventions(
+        (), 0, "origin/gone", (Style("conventional", 0), Style("ticket", 0), Style("sentence", 0))
+    )
+    assert found.commits == 0
