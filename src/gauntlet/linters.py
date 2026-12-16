@@ -311,10 +311,15 @@ def _is_config_name(name: str) -> bool:
     return any(pattern.fullmatch(base) for pattern in _OWN_CONFIG_OF.values())
 
 
-def _is_root_config(tool_name: str, name: str) -> bool:
+def is_own_config(tool_name: str, name: str) -> bool:
+    """Whether the file `name`, in any folder, is a configuration file of the tool itself: of
+    eslint, oxlint or ruff. A `pyproject.toml` counts for ruff whatever it holds."""
     pattern = _OWN_CONFIG_OF.get(tool_name)
-    path = PurePosixPath(name)
-    return pattern is not None and len(path.parts) == 1 and bool(pattern.fullmatch(path.name))
+    return pattern is not None and bool(pattern.fullmatch(PurePosixPath(name).name))
+
+
+def _is_root_config(tool_name: str, name: str) -> bool:
+    return len(PurePosixPath(name).parts) == 1 and is_own_config(tool_name, name)
 
 
 def _measured(tool_name: str, name: str, extensions: Sequence[str]) -> bool:
