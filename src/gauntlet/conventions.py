@@ -74,7 +74,9 @@ def _lines(root: Path, *args: str) -> list[str]:
 
 
 def _merged_names(root: Path, base: str) -> list[str]:
-    subjects = _lines(root, "log", "--merges", "--first-parent", f"-n{MERGES}", "--format=%s", base)
+    subjects = _lines(
+        root, "log", "--merges", "--first-parent", f"-n{MERGES}", "--format=%s", base, "--"
+    )
     return [
         found[1] for subject in subjects for pattern in _MERGED if (found := pattern.match(subject))
     ]
