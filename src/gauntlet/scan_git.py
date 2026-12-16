@@ -75,18 +75,24 @@ def _head_branches(root: Path) -> tuple[str, ...]:
     return tuple(name for name in (git_ops.current_branch(root), twin) if name)
 
 
+def _default_branch(root: Path) -> str | None:
+    """The default branch origin/HEAD names, when it names a commit."""
+    if not _names_a_commit(root, f"{_ORIGIN}HEAD"):
+        return None
+    return git_ops.origin_default_branch(root)
+
+
 def read(root: Path) -> Conventions:
     """The conventions of the checkout at `root`, read from `origin/<default branch>` when
     origin names its default branch and that names a commit, else from HEAD; none when HEAD
     names no commit."""
-    default = (
-        git_ops.origin_default_branch(root) if _names_a_commit(root, f"{_ORIGIN}HEAD") else None
-    )
-    ref = f"{_ORIGIN}{default}" if default else "HEAD"
-    base = f"origin/{default}" if default else "HEAD"
+    default = _default_branch(root)
+    if default:
+        ref, base, skip = f"{_ORIGIN}{default}", f"origin/{default}", (default,)
+    else:
+        ref, base, skip = "HEAD", "HEAD", _head_branches(root)
     if not _names_a_commit(root, ref):
         return Conventions((), 0, base, tuple(Style(name, 0) for name in STYLES))
-    skip = (default,) if default else _head_branches(root)
     prefixes, without = _prefixes(conventions.branch_names(root, ref, skip))
     return Conventions(prefixes, without, base, _styles(root, ref))
 
