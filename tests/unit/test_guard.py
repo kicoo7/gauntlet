@@ -116,6 +116,19 @@ def test_other_files_are_left_to_the_role_rules(
         "rm ~/.gauntlet/records",
         "bash -c 'rm -rf ~/.gauntlet/records'",
         "sh -c 'cp x .gauntlet/approvals.json'",
+        "echo ~x > .gauntlet/approvals.json",
+        "echo 'bad\x00tok' > .gauntlet/approvals.json",
+        "bash -c 'echo x >> .gauntlet/approvals.json'",
+        "bash -c 'echo x >> ~/.gauntlet/records/a'",
+        "bash -c 'echo x >> $HOME/.gauntlet/records/a'",
+        "bash -c 'echo {} > .claude/settings.local.json'",
+        "bash -c 'echo {} > ~/.claude/settings.json'",
+        'python3 -c \'open(".gauntlet/approvals.json", "w").write("{}")\'',
+        (
+            "python3 -c 'import shutil, os;"
+            ' shutil.rmtree(os.path.expanduser("~/.gauntlet/records"))\''
+        ),
+        'node -e \'require("fs").writeFileSync(".claude/settings.local.json", "{}")\'',
         "cat 'unbalanced .gauntlet/approvals.json",
     ],
 )
@@ -155,6 +168,7 @@ def test_a_linked_worktree_protects_the_main_checkouts_settings_and_the_clones_s
         ),
         ("bash -lc 'cd src && gauntlet-next approve plan'", "gauntlet-next approve plan"),
         ("env -i gauntlet-next approve plan", "gauntlet-next approve plan"),
+        ("echo ~x && gauntlet-next approve plan", "gauntlet-next approve plan"),
         ("sh -c \"sh -c 'gauntlet-next approve plan'\"", "gauntlet-next approve plan"),
         ("git log\ngauntlet-next approve plan", "gauntlet-next approve plan"),
     ],
@@ -181,6 +195,8 @@ def test_only_the_user_runs_approve(
     ("command", "what"),
     [
         ("git commit --no-verify -m x", "skip git hooks with --no-verify"),
+        ("git commit -n -m x", "skip git hooks with --no-verify"),
+        ("git commit -m ~1.0 --no-verify", "skip git hooks with --no-verify"),
         ("sh -c -- 'git commit --no-verify -m x'", "skip git hooks with --no-verify"),
         ("/usr/bin/git push --no-verify origin feat/cart", "skip git hooks with --no-verify"),
         ("gh pr merge 3", "merge a pull request"),
@@ -205,6 +221,7 @@ def test_merging_and_skipping_git_hooks_are_refused(
         "echo approve; gauntlet-next gate",
         "grep -rn approve src",
         "git status",
+        "git log -n 5",
         "python -c 'print(1)' -c",
         "git status\ngrep -rn -- --no-verify docs",
         "git status && grep -rn -- --no-verify docs",

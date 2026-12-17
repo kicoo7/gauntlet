@@ -46,18 +46,40 @@ class Call(NamedTuple):
         return command if isinstance(command, str) else ""
 
 
+def _expand_path(text: str) -> Path:
+    return Path(text).expanduser() if text == "~" or text.startswith("~/") else Path(text)
+
+
 def _at(folder: Path, text: str) -> str:
-    return str((folder / Path(text).expanduser()).resolve())
+    try:
+        return str((folder / _expand_path(text)).resolve())
+    except (OSError, RuntimeError, ValueError):
+        return text
 
 
-def _patterns(root: Path, only: Sequence[str]) -> list[str]:
+def _raw_patterns(root: Path, only: Sequence[str]) -> list[str]:
     common, main = git_ops.common_dir(root), records.main_checkout(root)
     places = {"~": Path.home(), "<git-common-dir>": common, "<main-checkout>": main}
     found: list[str] = []
     for pattern in only:
         head, _, rest = pattern.partition("/")
         found.append(_at(places[head], rest) if head in places else _at(root, pattern))
-    return [pattern.lower() for pattern in found]
+    return found
+
+
+def _patterns(root: Path, only: Sequence[str]) -> list[str]:
+    return [pattern.lower() for pattern in _raw_patterns(root, only)]
+
+
+def _bash_needles(root: Path) -> list[str]:
+    base = str(root.resolve()) + "/"
+    found: list[str] = []
+    for raw in _raw_patterns(root, roles.PROTECTED):
+        prefix = raw.removesuffix("/**").split("*", 1)[0]
+        found.append(prefix)
+        if prefix.startswith(base):
+            found.append(prefix.removeprefix(base))
+    return found
 
 
 def _words(line: str) -> list[str]:
@@ -96,24 +118,35 @@ def _matches(path: str, patterns: Sequence[str]) -> bool:
     return any(fnmatch.fnmatchcase(low, p) or low == p.removesuffix("/**") for p in patterns)
 
 
+def _find_hit(call: Call, targets: Sequence[str]) -> str | None:
+    patterns = _patterns(call.root, (roles.RECORDS,) if call.tool == "Read" else roles.PROTECTED)
+    if hit := next((path for path in targets if _matches(path, patterns)), None):
+        return hit
+    if call.tool == "Bash":
+        return commands.names_path(call.command, _bash_needles(call.root))
+    return None
+
+
 def protected_paths(call: Call) -> str | None:
     """Edits of Gauntlet's records, approvals and hook settings, Reads of the hook records and
     Bash commands that name any of them, after `..` and links are resolved."""
     targets = _targets(call)
-    if not targets:
-        return None
-    patterns = _patterns(call.root, (roles.RECORDS,) if call.tool == "Read" else roles.PROTECTED)
-    hit = next((path for path in targets if _matches(path, patterns)), None)
-    if hit is None:
+    if not targets or (hit := _find_hit(call, targets)) is None:
         return None
     verb = _VERBS.get(call.tool, f"use {call.tool} on")
     return f"{call.who} may not {verb} {hit}: {_LEAVE}; ask the user if one must"
 
 
+def _skips_hooks(cmd: commands.Command) -> bool:
+    if cmd.program != "git":
+        return False
+    return "--no-verify" in cmd.args or (cmd.git_sub == "commit" and "-n" in cmd.args)
+
+
 def _forbidden_git_or_gh(cmd: commands.Command) -> str | None:
     if cmd.program == "gh" and cmd.args[:2] == ("pr", "merge"):
         return "merge a pull request: leave the merge to the user"
-    if cmd.program == "git" and "--no-verify" in cmd.args:
+    if _skips_hooks(cmd):
         return "skip git hooks with --no-verify: run it without and fix what the hook reports"
     return None
 
@@ -218,7 +251,7 @@ def config_change(call: Call) -> str | None:
         return None
     files = records.settings_files(call.root)
     path = (
-        call.cwd / given
+        call.cwd / _expand_path(given)
         if isinstance(given, str) and given
         else files[_SETTINGS.index(cast(str, source))]
     )
