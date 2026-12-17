@@ -280,6 +280,11 @@ _DETAIL_FIXES: tuple[tuple[str, Callable[[str], bool], str], ...] = (
         "remove the tracked local Gauntlet paths with git rm --cached and commit that",
     ),
     (
+        linters.NAME,
+        lambda detail: linters.MISSING_NOTE in detail,
+        "install the missing configured linter the failing '{name}' check names",
+    ),
+    (
         harden.MUTATION,
         lambda detail: harden.MUTATION_IN_TREE in detail,
         "make the tests the failing '{name}' check could not use pass on their own in a "
