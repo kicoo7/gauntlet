@@ -51,6 +51,9 @@ def test_s1_the_code_reviewer_runs_its_listed_read_only_commands(
         "git log | head",
         'python -c "print(1)"',
         "gauntlet-next gate --only plan",
+        "gauntlet-next gate --only review-quotes --only test",
+        "gauntlet-next gate --only=review-quotes --only=test",
+        "gauntlet-next gate --only review-quotes --hook",
         "git commit -m x",
         "",
     ],
@@ -70,7 +73,9 @@ def test_s1_the_code_reviewer_writes_only_the_review_file(js_repo: Repo) -> None
     assert _rule(js_repo, "Write", REVIEWER, file_path="src/../.gauntlet/review.json") is None
 
 
-def test_s2_the_planner_edits_only_the_plan(js_repo: Repo) -> None:
+def test_s2_the_planner_edits_only_the_plan(
+    js_repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
     assert _rule(js_repo, "Edit", PLANNER, file_path=".gauntlet/plan.md") is None
     assert _rule(js_repo, "Edit", PLANNER, file_path="src/cart.ts") == (
         f"{PLANNER} may not edit src/cart.ts: edit .gauntlet/plan.md only, and report the rest"
@@ -81,6 +86,12 @@ def test_s2_the_planner_edits_only_the_plan(js_repo: Repo) -> None:
         f"{PLANNER} may not edit /elsewhere/notes.md: edit .gauntlet/plan.md only, and report"
         " the rest to the orchestrator"
     )
+    for bad_path in ("~nonexistentuser999/evil.ts", "bad\x00evil.ts"):
+        sent = pre_tool(js_repo.root, "Write", PLANNER, file_path=bad_path, content="x")
+        assert guard(run_cli, monkeypatch, sent, js_repo.root).code == 2, bad_path
+    assert _bash(js_repo, PLANNER, "gauntlet-next gate --only plan --only test") is not None
+    assert _bash(js_repo, PLANNER, "gauntlet-next gate --only plan --hook") is not None
+    assert _bash(js_repo, PLANNER, "gauntlet-next gate --only=plan") is None
 
 
 def test_s2_the_plan_reviewer_edits_no_file(js_repo: Repo) -> None:
@@ -136,22 +147,31 @@ def test_s3_a_push_alias_of_the_clone_is_a_push(js_repo: Repo) -> None:
     assert _bash(js_repo, CODER, "git ship") is not None
 
 
-def test_s3_the_coder_records_only_its_own_receipt(js_repo: Repo) -> None:
+def test_s3_the_coder_records_only_its_own_receipt(
+    js_repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
     other = "gauntlet-next receipt record --role code-reviewer --verdict approved --session c"
+    dup = (
+        "gauntlet-next receipt record --role coder --role code-reviewer"
+        " --verdict approved --session c1 --summary ok"
+    )
     own = "gauntlet-next receipt record --role coder --verdict done --session c --summary x"
     assert _bash(js_repo, CODER, other) == (
         f"{CODER} may not record a receipt for another role: pass --role coder"
     )
+    sent = pre_tool(js_repo.root, "Bash", CODER, command=dup)
+    assert guard(run_cli, monkeypatch, sent, js_repo.root).code == 2
     assert _bash(js_repo, CODER, own) is None
 
 
 @pytest.mark.parametrize(
-    "target", [".gauntlet/plan.md", ".gauntlet/review.json", ".gauntlet/pr.md"]
+    "target",
+    [".gauntlet/plan.md", ".gauntlet/review.json", ".gauntlet/pr.md", ".GAUNTLET/Review.json"],
 )
 def test_s3_the_coder_leaves_the_files_of_other_roles(js_repo: Repo, target: str) -> None:
-    assert _rule(js_repo, "Edit", CODER, file_path=target) == (
-        f"{CODER} may not edit {target}: leave it to its role, or record a plan-blocker receipt"
-    )
+    denial = _rule(js_repo, "Edit", CODER, file_path=target)
+    assert denial is not None
+    assert denial.endswith(": leave it to its role, or record a plan-blocker receipt")
 
 
 def test_s3_the_coder_edits_product_files(js_repo: Repo) -> None:

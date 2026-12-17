@@ -34,12 +34,19 @@ _RECORD = ("receipt", "record")
 _TO_CODER = "send the change to a gauntlet-coder subagent"
 
 
+def _expand(given: str) -> Path:
+    return Path(given).expanduser() if given == "~" or given.startswith("~/") else Path(given)
+
+
 def _target(call: Call) -> str | None:
     """The edited file from the root of the checkout, or its absolute path outside it."""
     given = call.input.get("file_path") or call.input.get("notebook_path")
     if not isinstance(given, str):
         return None
-    path, root = (call.cwd / Path(given).expanduser()).resolve(), call.root.resolve()
+    try:
+        path, root = (call.cwd / _expand(given)).resolve(), call.root.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return given
     return path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path)
 
 
@@ -50,24 +57,30 @@ def _story_active(call: Call) -> bool:
     if branch is None or branch == (git_ops.origin_default_branch(call.root) or "main"):
         return False
     try:
-        keys = (branch, story.key(call.root, None)[0])
-        return any(approvals.load(call.root, key).plan_hash is not None for key in keys)
+        if approvals.load(call.root, branch).plan_hash is not None:
+            return True
+        return approvals.load(call.root, story.key(call.root, None)[0]).plan_hash is not None
     except UsageError:
         return True
 
 
+def _in_paths(target: str, paths: Sequence[str]) -> bool:
+    low = target.lower()
+    return any(low == path.lower() for path in paths)
+
+
 def _main_edit(call: Call, target: str) -> str | None:
-    if target in MAIN_WRITES or not _story_active(call):
+    if _in_paths(target, MAIN_WRITES) or not _story_active(call):
         return None
     return f"edit {target} while a story is active: {_TO_CODER}"
 
 
 def _role_edit(role: Role, target: str) -> str | None:
     if role.writes is None:
-        if target not in role.denied_writes:
+        if not _in_paths(target, role.denied_writes):
             return None
         return f"edit {target}: leave it to its role, or record a plan-blocker receipt"
-    if target in role.writes:
+    if _in_paths(target, role.writes):
         return None
     allowed = f"edit {' or '.join(role.writes)} only" if role.writes else "edit no file"
     return f"edit {target}: {allowed}, and report the rest to the orchestrator"
@@ -84,16 +97,37 @@ def _is_record(cmd: commands.Command) -> bool:
     return cmd.program == "gauntlet-next" and cmd.args[:2] == _RECORD
 
 
+def _flag_values(args: Sequence[str], name: str) -> list[str]:
+    found: list[str] = []
+    for i, tok in enumerate(args):
+        if tok == name:
+            found.append(args[i + 1] if i + 1 < len(args) else "")
+        elif tok.startswith(f"{name}="):
+            found.append(tok[len(name) + 1 :])
+    return found
+
+
 def _records_other(cmd: commands.Command, key: str) -> bool:
-    return _is_record(cmd) and commands.flag(cmd.args, "role") != key
+    return _is_record(cmd) and _flag_values(cmd.args, "--role") != [key]
 
 
 def _words(cmd: commands.Command) -> tuple[str, ...]:
     return ("git", cmd.git_sub or "") if cmd.program == "git" else (cmd.program, *cmd.args)
 
 
+def _matches_prefix(cmd: commands.Command, prefix: tuple[str, ...]) -> bool:
+    if prefix[:3] == ("gauntlet-next", "gate", "--only"):
+        return (
+            cmd.program == "gauntlet-next"
+            and cmd.args[:1] == ("gate",)
+            and "--hook" not in cmd.args
+            and _flag_values(cmd.args, "--only") == [prefix[3]]
+        )
+    return _words(cmd)[: len(prefix)] == prefix
+
+
 def _listed(cmd: commands.Command, allowed: Sequence[tuple[str, ...]]) -> bool:
-    return any(_words(cmd)[: len(prefix)] == prefix for prefix in allowed)
+    return any(_matches_prefix(cmd, prefix) for prefix in allowed)
 
 
 def _allowlist(call: Call, role: Role) -> str | None:
