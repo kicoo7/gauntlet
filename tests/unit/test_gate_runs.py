@@ -54,23 +54,27 @@ def test_s7_gate_records_passing_full_run_and_skips_only_failing_and_detached(
 
     passed = run_cli("gate", cwd=js_repo.root)
     assert passed.code == 0
-    assert gate_runs.last_pass(js_repo.root, BRANCH, 1) == GateRun(
-        branch=BRANCH, part=1, head=head, at=1234.5, fast=False
+    recorded = gate_runs.last_pass(js_repo.root, BRANCH, 1)
+    assert recorded is not None
+    assert (recorded.branch, recorded.part, recorded.head, recorded.at, recorded.fast) == (
+        BRANCH,
+        1,
+        head,
+        1234.5,
+        False,
     )
+    assert getattr(recorded, "duration_s", -1.0) >= 0.0
+    assert len(getattr(recorded, "checks", {})) > 0
 
     monkeypatch.setattr(state, "now", lambda: 2000.0)
     only_run = run_cli("gate", "--only", "clean-tree", cwd=js_repo.root)
     assert only_run.code == 0
-    assert gate_runs.last_pass(js_repo.root, BRANCH, 1) == GateRun(
-        branch=BRANCH, part=1, head=head, at=1234.5, fast=False
-    )
+    assert gate_runs.last_pass(js_repo.root, BRANCH, 1) == recorded
 
     js_repo.write("untracked.txt", "dirty\n")
     failed_run = run_cli("gate", cwd=js_repo.root)
     assert failed_run.code == 1
-    assert gate_runs.last_pass(js_repo.root, BRANCH, 1) == GateRun(
-        branch=BRANCH, part=1, head=head, at=1234.5, fast=False
-    )
+    assert gate_runs.last_pass(js_repo.root, BRANCH, 1) == recorded
     (js_repo.root / "untracked.txt").unlink()
 
     js_repo.git("checkout", "--detach", "HEAD")
