@@ -1,4 +1,5 @@
 import json
+import math
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -89,6 +90,20 @@ class Protocol:
 
 
 @dataclass(frozen=True)
+class Retro:
+    max_check_sec: float = 300.0
+    max_attempts: int = 1
+    max_plan_rounds: int = 2
+    max_tokens_per_line: int = 5000
+    max_repeats: int = 2
+    max_guard_denials: int = 2
+    size_ratio_max: float = 1.5
+    max_tool_failures: int = 5
+    max_subagent_sec: float = 1800.0
+    max_role_respawns: int = 3
+
+
+@dataclass(frozen=True)
 class Config:
     default_branch: str = "main"
     crap_max: int = 6
@@ -127,6 +142,7 @@ class Config:
     memory: Memory = Memory()
     setup_max_age_days: int = 3
     protocol: Protocol = Protocol()
+    retro: Retro = Retro()
     extra: Mapping[str, Json] = field(default_factory=dict[str, Json])
 
 
@@ -369,6 +385,41 @@ def _protocol(key: str, value: Json) -> Protocol:
     return Protocol(cast(str, receipts))
 
 
+def _positive_float(key: str, value: Json) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise _invalid(key, "a finite number greater than 0", value)
+    return float(value)
+
+
+_RETRO_SPEC: tuple[tuple[str, str, Callable[[str, Json], Any], int | float], ...] = (
+    ("maxCheckSec", "max_check_sec", _positive_float, Retro.max_check_sec),
+    ("maxAttempts", "max_attempts", _whole_number, Retro.max_attempts),
+    ("maxPlanRounds", "max_plan_rounds", _whole_number, Retro.max_plan_rounds),
+    ("maxTokensPerLine", "max_tokens_per_line", _whole_number, Retro.max_tokens_per_line),
+    ("maxRepeats", "max_repeats", _whole_number, Retro.max_repeats),
+    ("maxGuardDenials", "max_guard_denials", _whole_number, Retro.max_guard_denials),
+    ("sizeRatioMax", "size_ratio_max", _positive_float, Retro.size_ratio_max),
+    ("maxToolFailures", "max_tool_failures", _whole_number, Retro.max_tool_failures),
+    ("maxSubagentSec", "max_subagent_sec", _positive_float, Retro.max_subagent_sec),
+    ("maxRoleRespawns", "max_role_respawns", _whole_number, Retro.max_role_respawns),
+)
+
+
+def _retro(key: str, value: Json) -> Retro:
+    keys = tuple(json_key for json_key, _, _, _ in _RETRO_SPEC)
+    found = _object(key, value, keys, f"an object with {', '.join(keys)}")
+    values = {
+        attr: check(f"{key}.{json_key}", found.get(json_key, default))
+        for json_key, attr, check, default in _RETRO_SPEC
+    }
+    return Retro(**values)
+
+
 _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "defaultBranch": ("default_branch", _branch),
     "crapMax": ("crap_max", _whole_number),
@@ -397,6 +448,7 @@ _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "memory": ("memory", _memory),
     "setupMaxAgeDays": ("setup_max_age_days", _whole_number),
     "protocol": ("protocol", _protocol),
+    "retro": ("retro", _retro),
 }
 
 
