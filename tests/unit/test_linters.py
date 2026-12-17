@@ -793,7 +793,7 @@ def test_a_command_line_may_set_a_variable_first(js_repo: Repo, run_cli: RunCli)
     assert rules(run_cli, js_repo).out.startswith("FAIL rules: 1 files, 0 existing hits kept, 1 ")
 
 
-def test_a_tool_that_is_not_installed_is_skipped_with_its_install_command(
+def test_a_tool_that_is_not_installed_fails_with_its_install_command(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     story(js_repo, {"ruff": "no-such-linter --json"}, {"tools/build.py": "x = 1\n"})
@@ -801,31 +801,31 @@ def test_a_tool_that_is_not_installed_is_skipped_with_its_install_command(
     result = rules(run_cli, js_repo)
 
     assert (result.code, result.out) == (
-        0,
-        "SKIP rules: ran without ruff, which is not installed ('no-such-linter' was not found, "
+        1,
+        "FAIL rules: configured linter not installed: ruff ('no-such-linter' was not found, "
         f"install it with {RUFF_INSTALL})\n",
     )
 
 
-def test_the_other_tools_still_decide_when_one_is_not_installed(
+def test_a_missing_tool_fails_even_when_another_tool_passes_or_fails(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     tools = {"ruff": "no-such-linter", "eslint": fake("eslint"), "oxlint": "absent --json"}
     files = {"tools/build.py": "x = 1\n", "src/tax.ts": PADDING}
     story(js_repo, tools, files)
     without = (
-        "; ran without oxlint, which is not installed ('absent' was not found, install it with "
-        "npm install --save-dev oxlint) and without ruff, which is not installed "
-        f"('no-such-linter' was not found, install it with {RUFF_INSTALL})"
+        "; configured linter not installed: oxlint ('absent' was not found, install it with "
+        "npm install --save-dev oxlint); ruff ('no-such-linter' was not found, install it with "
+        f"{RUFF_INSTALL})"
     )
 
-    passed = rules(run_cli, js_repo)
+    clean_eslint = rules(run_cli, js_repo)
     js_repo.write("src/tax.ts", "debugger;\n")
     failed = rules(run_cli, js_repo)
 
-    assert (passed.code, passed.out) == (
-        0,
-        f"PASS rules: 1 files, 0 existing hits kept, 0 new{without}\n",
+    assert (clean_eslint.code, clean_eslint.out) == (
+        1,
+        f"FAIL rules: 1 files, 0 existing hits kept, 0 new{without}\n",
     )
     assert failed.code == 1
     assert failed.out.splitlines()[0] == (
@@ -841,9 +841,9 @@ def test_a_tool_without_a_changed_file_is_not_looked_for(js_repo: Repo, run_cli:
     result = rules(run_cli, js_repo)
 
     assert (result.code, result.out) == (
-        0,
-        "SKIP rules: no changed file for eslint, oxlint; ran without ruff, which is not "
-        f"installed ('no-such-linter' was not found, install it with {RUFF_INSTALL})\n",
+        1,
+        "FAIL rules: no changed file for eslint, oxlint; configured linter not installed: "
+        f"ruff ('no-such-linter' was not found, install it with {RUFF_INSTALL})\n",
     )
 
 
@@ -876,9 +876,10 @@ def test_npx_never_fetches_a_tool_the_project_has_not_installed(
 
     result = rules(run_cli, js_repo)
 
-    assert result.out == (
-        "SKIP rules: ran without eslint, which is not installed ('eslint' was not found, "
-        f"install it with {ESLINT_INSTALL})\n"
+    assert (result.code, result.out) == (
+        1,
+        "FAIL rules: configured linter not installed: eslint ('eslint' was not found, "
+        f"install it with {ESLINT_INSTALL})\n",
     )
     assert recorded(runs) == []
 
@@ -893,15 +894,18 @@ def test_a_tool_on_the_path_runs_through_npx_without_a_dependency_folder(
     assert rules(run_cli, python_repo).out.startswith("FAIL rules: 1 files, 0 existing hits kept")
 
 
-def test_without_npx_the_default_eslint_command_is_skipped(
+def test_without_npx_the_default_eslint_command_fails(
     js_repo: Repo, run_cli: RunCli, bin_dir: Path
 ) -> None:
     js_repo.write("node_modules/.bin/eslint", "")
     story(js_repo, {"eslint": True}, {"src/tax.ts": "debugger;\n"})
 
-    assert rules(run_cli, js_repo).out == (
-        "SKIP rules: ran without eslint, which is not installed ('npx' was not found, "
-        f"install it with {ESLINT_INSTALL})\n"
+    result = rules(run_cli, js_repo)
+
+    assert (result.code, result.out) == (
+        1,
+        "FAIL rules: configured linter not installed: eslint ('npx' was not found, "
+        f"install it with {ESLINT_INSTALL})\n",
     )
 
 
@@ -941,9 +945,12 @@ def test_another_program_named_sg_is_not_taken_for_ast_grep(
     add_script(bin_dir, "sg", "echo 'usage: sg group [[-c] command]'; exit 1")
     story(js_repo, {"ast-grep": True}, {"src/tax.ts": "debugger;\n"})
 
-    assert rules(run_cli, js_repo).out == (
-        "SKIP rules: ran without ast-grep, which is not installed ('ast-grep' was not found, "
-        f"install it with {AST_GREP_INSTALL})\n"
+    result = rules(run_cli, js_repo)
+
+    assert (result.code, result.out) == (
+        1,
+        "FAIL rules: configured linter not installed: ast-grep ('ast-grep' was not found, "
+        f"install it with {AST_GREP_INSTALL})\n",
     )
 
 
@@ -1354,3 +1361,100 @@ def test_rules_sets_uv_no_sync_only_on_the_base_side_when_venv_is_linked(
 
     assert result.code == 0
     assert log.read_text(encoding="utf-8").splitlines() == ["unset", "1"]
+
+
+def test_s1_missing_configured_linter_fails_rules_and_gate(js_repo: Repo, run_cli: RunCli) -> None:
+    tools = {"ruff": "no-such-linter --json", "eslint": fake("eslint")}
+    configure(js_repo, tools, commands={})
+    publish(js_repo, {})
+    story(js_repo, tools, {"tools/build.py": "x = 1\n", "src/tax.ts": PADDING}, commands={})
+
+    only_rules = rules(run_cli, js_repo)
+    full_gate = run_cli("gate", "--fast", cwd=js_repo.root)
+
+    assert only_rules.code == 1
+    assert only_rules.out == (
+        "FAIL rules: 1 files, 0 existing hits kept, 0 new; "
+        "configured linter not installed: ruff ('no-such-linter' was not found, "
+        f"install it with {RUFF_INSTALL})\n"
+    )
+    assert full_gate.code == 1
+    assert "the gate passed" not in full_gate.err
+    assert full_gate.next_lines == [
+        "next: install the missing configured linter the failing 'rules' check names, "
+        "then run gauntlet-next gate again"
+    ]
+
+
+def test_s2_custom_linter_command_resolves_project_local_binary(
+    js_repo: Repo, run_cli: RunCli, bin_dir: Path
+) -> None:
+    venv_ruff = js_repo.root / ".venv" / "bin" / "ruff"
+    venv_ruff.parent.mkdir(parents=True, exist_ok=True)
+    venv_ruff.write_text(f'#!/bin/sh\nexec {fake("ruff")} "$@"\n', encoding="utf-8")
+    venv_ruff.chmod(0o755)
+    local_eslint = js_repo.root / "node_modules" / ".bin" / "eslint"
+    local_eslint.parent.mkdir(parents=True, exist_ok=True)
+    local_eslint.write_text(f'#!/bin/sh\nexec {fake("eslint")} "$@"\n', encoding="utf-8")
+    local_eslint.chmod(0o755)
+    custom = {
+        "ruff": "NO_COLOR=1 ruff check --output-format json",
+        "eslint": "eslint --format json",
+    }
+    story(
+        js_repo,
+        custom,
+        {"tools/build.py": 'console.log("x")\n', "src/tax.ts": "debugger;\n"},
+    )
+    settings = config.load(js_repo.root)
+
+    assert linters.installed_tools(js_repo.root, settings) == {"ruff": None, "eslint": None}
+    probed = linters.probe_hits(js_repo.root, settings, "ruff", "tools/build.py")
+    assert probed is not None and any(hit.rule == "no-console" for hit in probed)
+    result = rules(run_cli, js_repo)
+    assert result.code == 1
+    assert "no-console (ruff)" in result.out
+    assert "no-debugger (eslint)" in result.out
+
+
+def test_s3_idle_linters_skip_and_staged_missing_linter_fails(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo, {"ruff": "no-such-linter --json"}, {"docs/guide.md": "guide\n"})
+
+    idle = rules(run_cli, js_repo)
+    assert (idle.code, idle.out) == (0, "SKIP rules: no changed file for ruff\n")
+
+    settings = config.load(js_repo.root)
+    staged = linters.check_staged(
+        js_repo.root,
+        settings,
+        ["tools/build.py"],
+        {"tools/build.py": b"x = 1\n"},
+        parents=[],
+    )
+    assert staged.status == "fail"
+    assert staged.detail == (
+        "configured linter not installed: ruff ('no-such-linter' was not found, "
+        f"install it with {RUFF_INSTALL})"
+    )
+
+    mixed = config.Config(linters={"ruff": "no-such-linter", "eslint": fake("eslint")})
+    staged_mixed = linters.check_staged(
+        js_repo.root,
+        mixed,
+        ["tools/build.py", "src/tax.ts"],
+        {"tools/build.py": b"x = 1\n", "src/tax.ts": PADDING.encode()},
+        parents=[],
+    )
+    assert staged_mixed.status == "fail"
+    assert "configured linter not installed: ruff" in staged_mixed.detail
+
+    idle_staged = linters.check_staged(
+        js_repo.root,
+        settings,
+        ["docs/guide.md"],
+        {"docs/guide.md": b"guide\n"},
+        parents=[],
+    )
+    assert (idle_staged.status, idle_staged.detail) == ("skip", "no changed file for ruff")
