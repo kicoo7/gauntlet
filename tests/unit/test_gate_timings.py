@@ -1,14 +1,35 @@
 import itertools
 import time
+from pathlib import Path
 
 import pytest
 
-from gauntlet import config, gate
+from gauntlet import baseline, config, gate, sabotage
 from gauntlet.errors import UsageError
 from gauntlet.memory import gate_runs
 from gauntlet.memory.gate_runs import GateRun
 from tests.conftest import Repo
 from tests.stories import BRANCH
+
+
+def _fake_baseline(
+    _root: Path, _settings: config.Config, base: str, _fresh: bool
+) -> baseline.Baseline:
+    return baseline.Baseline(
+        base,
+        True,
+        0.0,
+        baseline.BaseTests((), None),
+        baseline.BaseTypes(()),
+        baseline.BaseImports((), ()),
+    )
+
+
+def _fake_prove(
+    _root: Path, _settings: config.Config, *, include_slow: bool = True
+) -> sabotage.Proof:
+    _ = include_slow
+    return sabotage.Proof(True, True, 0.0, (), {}, ())
 
 
 def test_gate_run_records_bounded_monotonic_durations(
@@ -20,6 +41,8 @@ def test_gate_run_records_bounded_monotonic_durations(
 
     ticks = itertools.count(1000.0, 0.25)
     monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(baseline, "load", _fake_baseline)
+    monkeypatch.setattr(sabotage, "prove", _fake_prove)
 
     verdict = gate.run(
         js_repo.root, config.load(js_repo.root), gate.Options(fast=True, as_json=True)
