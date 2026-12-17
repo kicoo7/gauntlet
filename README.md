@@ -21,6 +21,7 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next approve <id>`, `approve plan`, `approve extend-caps [--part <n>]` | Records an approval of the user for the branch, with the commit HEAD is on. See [Approvals](#approvals). |
 | `gauntlet-next attempt <step> [--part <n>]` | Records a return to the Coder from `gate`, `review`, `qa` or `ci`, and stops the story at its cap. See [Caps on the Coder](#caps-on-the-coder). |
 | `gauntlet-next clock resume\|pause [--tokens <n>]\|status [--part <n>]` | Counts the Coder's working time and tokens, and stops the story at their caps. See [Caps on the Coder](#caps-on-the-coder). |
+| `gauntlet-next episode add\|list ...`, `receipt record ...` | Records capped episodic memory and handoff receipts per story and stops repeated loops. See [Episodes and receipts](#episodes-and-receipts). |
 | `gauntlet-next exclude-local` | Adds Gauntlet's local `.gauntlet/` paths to the clone's `.git/info/exclude` so git keeps them untracked. |
 | `gauntlet-next rule verify <id>` | Checks a custom lint rule: its reason, its replacement and its test cases. See [Custom rules](#custom-rules). |
 | `gauntlet-next rule retire <id>` | Deletes a custom lint rule and its test file. |
@@ -64,6 +65,7 @@ Gauntlet reads `.gauntlet.json` from the root of the repository it runs in. Ever
 | `maxTotalReturns` | `6` | Returns to the Coder in one part at which the story stops |
 | `coderTimeboxMin` | `60` | Working minutes of the Coder in one part beyond which the story stops |
 | `coderTokenCap` | `1000000` | Tokens of the Coder in one part beyond which the story stops |
+| `memory` | `{"maxRepeats": 2, "maxPlanRounds": 2, "digestChars": 3200, "handoffChars": 3200}` | Loop, plan-round, digest, and handoff-summary caps read from the base commit. See [Episodes and receipts](#episodes-and-receipts) |
 | `setupMaxAgeDays` | `3` | Days since setup ran after which changed source files make setup stale. See [The freshness check](#the-freshness-check) |
 
 Keys Gauntlet does not know are kept. A value of the wrong type stops the command with a message that names the key. A key named `model` or `models` is refused: a repository never pins a model.
@@ -255,6 +257,10 @@ gauntlet-next clock status
 - **Extending.** Only the user extends the caps, with `gauntlet-next approve extend-caps [--part <n>]`. Each extension adds one more of every cap to that part: after one, 6 returns per step, 12 in all, 120 minutes and 2000000 tokens with the defaults. The commands print the extended cap with how often it was extended, such as `6 (maxStepReturns, extended once)`, and list every extension under `Approvals used:` with the commit it was given at. After an extension the agent goes on where it stopped and does not record the stopped return again.
 
 The counts and caps are a visible limit, not a lock. They live in `caps.json` in `<git-common-dir>/gauntlet/`, shared by every worktree of the clone. A file that cannot be read stops the command with exit code 2 and the advice to ask the user, because deleting it resets the counts of every branch. Deleting the file resets them without a trace, and the gate cannot see that: the defence against an agent deleting local state is the guard that refuses such tool calls before they run, which is not built yet. The same holds for every other way to reset local state, such as branch tricks: the commands report what they can see, and the rest relies on that guard.
+
+### Episodes and receipts
+
+`gauntlet-next episode add|list` and `gauntlet-next receipt record` append structured attempts and handoff receipts to `<git-common-dir>/gauntlet/episodes.jsonl`, keyed by the story branch and part (following honest renames like `caps`). Repeated identical failed attempts past `memory.maxRepeats` exit 3 without appending; Plan Reviewer `changes` verdicts past `memory.maxPlanRounds` append and exit 3.
 
 ### Risk tiers
 

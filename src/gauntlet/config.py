@@ -65,6 +65,14 @@ class Bench:
 
 
 @dataclass(frozen=True)
+class Memory:
+    max_repeats: int = 2
+    max_plan_rounds: int = 2
+    digest_chars: int = 3200
+    handoff_chars: int = 3200
+
+
+@dataclass(frozen=True)
 class Config:
     default_branch: str = "main"
     crap_max: int = 6
@@ -99,6 +107,7 @@ class Config:
     max_total_returns: int = 6
     coder_timebox_min: int = 60
     coder_token_cap: int = 1_000_000
+    memory: Memory = Memory()
     setup_max_age_days: int = 3
     extra: Mapping[str, Json] = field(default_factory=dict[str, Json])
 
@@ -321,6 +330,12 @@ def _bench(key: str, value: Json) -> Bench:
     )
 
 
+def _memory(key: str, value: Json) -> Memory:
+    ks = ("maxRepeats", "maxPlanRounds", "digestChars", "handoffChars")
+    f, ds = _object(key, value, ks, f"an object with {', '.join(ks)}"), (2, 2, 3200, 3200)
+    return Memory(*(_whole_number(f"{key}.{k}", f.get(k, d)) for k, d in zip(ks, ds, strict=True)))
+
+
 _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "defaultBranch": ("default_branch", _branch),
     "crapMax": ("crap_max", _whole_number),
@@ -345,6 +360,7 @@ _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "maxTotalReturns": ("max_total_returns", _whole_number),
     "coderTimeboxMin": ("coder_timebox_min", _whole_number),
     "coderTokenCap": ("coder_token_cap", _whole_number),
+    "memory": ("memory", _memory),
     "setupMaxAgeDays": ("setup_max_age_days", _whole_number),
 }
 

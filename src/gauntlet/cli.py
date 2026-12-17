@@ -30,6 +30,7 @@ from gauntlet import plan as plan_file
 from gauntlet.anticheat import many
 from gauntlet.config import Config
 from gauntlet.errors import EXIT_ASK_USER, EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE, UsageError
+from gauntlet.memory import commands as memory_commands
 from gauntlet.plan import Absent
 
 PROG = "gauntlet-next"
@@ -288,6 +289,8 @@ _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "approve": _approve,
     "attempt": _attempt,
     "clock": _clock,
+    "episode": lambda args: Outcome(*memory_commands.run_episode(args)),
+    "receipt": lambda args: Outcome(*memory_commands.run_receipt(args)),
     "sabotage": _sabotage,
     "exclude-local": _exclude_local,
     "models": _models,
@@ -452,6 +455,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_approve(commands.add_parser("approve", help="record an approval of the user"))
     _add_attempt(commands.add_parser("attempt", help="record a return to the Coder"))
     _add_clock_actions(commands.add_parser("clock", help="count the Coder's working time"))
+    ep_p, rec_p = commands.add_parser("episode"), commands.add_parser("receipt")
+    memory_commands.add_arguments(ep_p, rec_p, _part)
     _add_sabotage_options(
         commands.add_parser(
             "sabotage", help="prove each gate check catches a planted violation in a throwaway tree"
