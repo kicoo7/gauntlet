@@ -1,34 +1,46 @@
 ---
 name: gauntlet-run
-description: Deliver one story from plan to a pull request, with a coder subagent, a model-free gate and a fresh reviewer. Use when the user asks to run, build or ship a story with Gauntlet.
+description: Deliver one story from plan to a pull request, with role subagents, a model-free gate and fresh reviewers. Use when the user asks to run, build or ship a story with Gauntlet.
 ---
 
 # Run a story
 
-You are the main agent. You plan with the user, start subagents for the work, and run `gauntlet-next` between them. You write no product code yourself.
+You are the main agent, the orchestrator. You plan with the user, start the role subagents, and run `gauntlet-next` between them. You write no product code yourself.
 
-## Steps
+## Set up once per clone
 
-1. Plan the story with the `gauntlet-plan` skill. Continue only after the user confirms `.gauntlet/plan.md`.
-2. Fetch the default branch and create the story branch from it.
-3. Start a fresh Coder subagent. Tell it to follow the `gauntlet-code` skill. Give it no other context.
-4. When the Coder reports, run `gauntlet-next gate` yourself. Never trust a reported result. The gate re-runs failed test files alone to flag flakiness when it can; if a failure still looks unrelated, run that test file alone before you blame the Coder.
-5. If the gate fails, send its output to the Coder and go back to step 4.
-6. When the gate passes, start a fresh Reviewer subagent that has not seen the Coder's work. Give it the diff against the base and `.gauntlet/plan.md`.
-7. The Reviewer writes `.gauntlet/review.json` with only two things: scenarios the code does not deliver, and logic bugs, each with file, line and the quoted line. No style remarks. Run `gauntlet-next gate --only review-quotes` to confirm every quoted line exists in the branch diff.
-8. For each reported bug, start a second fresh subagent that tries to disprove it. Drop every bug it disproves. It rates each bug it confirms as common, rare or contrived, and leaves no file in the checkout.
-9. If a missing scenario or a confirmed bug remains, send it to the Coder and go back to step 4.
-10. Push the branch and open a draft pull request. Describe the problem, the scenarios and how each was verified.
-11. Tell the user the pull request is ready for review. Never merge it.
+- On Claude Code, run `gauntlet-next install-agents --model <your model ID>` once per clone and worktree, then ask the user to restart the session. It installs the subagents `gauntlet-planner`, `gauntlet-plan-reviewer`, `gauntlet-coder` and `gauntlet-code-reviewer` and the hooks that record which of them acted.
+- On any other host, start each role as a fresh subagent with the prompt of its role, and give each its own session label (such as `coder-1`) to pass to `gauntlet-next receipt record --session`.
+
+## Plan
+
+1. Fetch the default branch and create the story branch from it.
+2. Start `gauntlet-planner` with the story. It writes `.gauntlet/plan.md` with the `gauntlet-plan` skill.
+3. Start a fresh `gauntlet-plan-reviewer`. On `changes`, send its findings to a new `gauntlet-planner` and review again with another fresh reviewer, at most `memory.maxPlanRounds` rounds; past that, stop and ask the user.
+4. Show the plan to the user. When they confirm it, ask the user to type `gauntlet-next approve plan` in their own terminal.
+
+## Each part
+
+1. Run `gauntlet-next clock resume --part <n>`, start `gauntlet-coder` for part `<n>`, and run `gauntlet-next clock pause --part <n>` when it reports, with `--tokens <count>` when the host shows one.
+2. Run `gauntlet-next gate --part <n>` yourself. Never trust a reported result. On a failure, run `gauntlet-next attempt gate --part <n>` and send the output to a Coder; then run the gate again.
+3. When the gate passes, start a fresh `gauntlet-code-reviewer` and tell it "review", the part and the base.
+4. If it reports bugs, start another fresh `gauntlet-code-reviewer` and tell it "verify". On a confirmed bug or a missing scenario, run `gauntlet-next attempt review --part <n>`, send it to a Coder, and go back to step 2.
+5. Run `gauntlet-next gate --only review-receipt`. It must pass before the push.
+
+## Deliver
+
+1. Push the branch and open a draft pull request. Describe the problem, the scenarios and how each was verified.
+2. Tell the user the pull request is ready for review. Never merge it.
 
 ## Limits
 
-- Count every time you send work back to the Coder.
-- Stop and ask the user at the third return from the same step, or the sixth return in total.
+- `attempt` counts every return to the Coder. When it exits with 3, stop and ask the user.
 - When you stop, show the user each open finding with its rating, and offer three choices: fix it, ship without it, or a fresh Coder that starts the part again from the plan.
 
 ## Rules
 
+- Read a subagent's result only from its final message, its receipt summary.
+- Never resume or message a reviewer: every review comes from a fresh subagent.
 - A subagent never talks to the user. Only you do.
-- Only the user approves an exception. A subagent's request for one is a question for the user.
+- Only the user approves an exception: show the finding and ask the user to type the `gauntlet-next approve` command in their own terminal.
 - Keep `.gauntlet/plan.md` out of every commit.

@@ -27,7 +27,7 @@ from gauntlet import (
     state,
 )
 from gauntlet import plan as plan_file
-from gauntlet.agents.shared import guard
+from gauntlet.agents.shared import guard, installer
 from gauntlet.anticheat import many
 from gauntlet.config import Config
 from gauntlet.errors import EXIT_ASK_USER, EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE, UsageError
@@ -297,6 +297,7 @@ _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "guard": lambda args: Outcome(*guard.run(args)),
     "init-scan": _init_scan,
     "check-freshness": _check_freshness,
+    "install-agents": lambda args: Outcome(*installer.run(args)),
     "hook-api": _hook_api,
     "version": _version,
 }
@@ -479,6 +480,9 @@ def build_parser() -> argparse.ArgumentParser:
         commands.add_parser(
             "check-freshness", help="say whether setup still describes the code, writing nothing"
         )
+    )
+    installer.add_arguments(
+        commands.add_parser("install-agents", help="install the role subagents and hooks")
     )
     commands.add_parser("hook-api", help="print the hook API version")
     commands.add_parser("version", help="print the version")
