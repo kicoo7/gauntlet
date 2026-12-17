@@ -328,11 +328,19 @@ def _measured(tool_name: str, name: str, extensions: Sequence[str]) -> bool:
     return PurePosixPath(name).suffix in extensions and not _is_root_config(tool_name, name)
 
 
-def _resolve_custom(line: str, root: Path) -> str:
+def _bare_program(line: str) -> tuple[str, str, str] | None:
     match = _LEADING.match(line)
     prefix, program, rest = match.groups() if match else ("", "", "")
     if not program or "/" in program or not _PROGRAM.fullmatch(program):
+        return None
+    return prefix, program, rest
+
+
+def _resolve_custom(line: str, root: Path) -> str:
+    parts = _bare_program(line)
+    if parts is None:
         return line
+    prefix, program, rest = parts
     if _resolves(program, root) or not (local := local_binary(program, root)):
         return line
     return f"{prefix}{shlex.quote(local)}{rest}"
@@ -530,6 +538,19 @@ def _shown(found: Sequence[_New], head: Mapping[str, Sequence[Hit]]) -> str:
     return "\n".join(shown)
 
 
+def _finish_verdict(
+    counts: str,
+    found: Sequence[_New],
+    hits: Mapping[str, Sequence[Hit]],
+    suffix: str,
+    side: str = BASE_SIDE,
+) -> Result:
+    if not found:
+        return Result(NAME, "fail" if suffix else "pass", counts + suffix)
+    named = "; ".join(_named(new, side) for new in found)
+    return Result(NAME, "fail", f"{counts}: {named}{suffix}", _shown(found, hits))
+
+
 def _verdict(context: Context, jobs: Sequence[_Job], without: str) -> Result:
     head = {job.tool.name: _measure(job, job.files, context.root, "HEAD") for job in jobs}
     old = {new: before for before, new in git_ops.renamed(context.root, context.base).items()}
@@ -539,10 +560,7 @@ def _verdict(context: Context, jobs: Sequence[_Job], without: str) -> Result:
     added = sum(new.head - new.base for new in found)
     kept = sum(len(hits) for hits in head.values()) - added
     counts = f"{files} files, {kept} existing hits kept, {added} new"
-    if not found:
-        return Result(NAME, "fail" if without else "pass", counts + without)
-    named = "; ".join(_named(new) for new in found)
-    return Result(NAME, "fail", f"{counts}: {named}{without}", _shown(found, head))
+    return _finish_verdict(counts, found, head, without)
 
 
 def _missing_detail(jobs: Sequence[_Job]) -> str:
@@ -874,10 +892,16 @@ def _staged_verdict(
     added = sum(new.head - new.base for new in found)
     kept = sum(len(hits) for hits in staged.values()) - added
     counts = f"{file_count} files, {kept} existing hits kept, {added} new"
-    if not found:
-        return Result(NAME, "fail" if suffix else "pass", counts + suffix)
-    named = "; ".join(_named(new, side_label) for new in found)
-    return Result(NAME, "fail", f"{counts}: {named}{suffix}", _shown(found, staged))
+    return _finish_verdict(counts, found, staged, suffix, side_label)
+
+
+def _unverified_stdin(missing: str) -> Result:
+    detail = (
+        missing
+        or "rules not checked by the hook: the eslint line does not read stdin; "
+        "the gate checks them"
+    )
+    return Result(NAME, "fail" if missing else "pass", detail)
 
 
 def check_staged(
@@ -903,13 +927,7 @@ def check_staged(
     try:
         return _staged_verdict(root, settings, ready, staged_blobs, parents, merge_base, suffix)
     except _UnverifiedStdin:
-        return Result(
-            NAME,
-            "fail" if missing else "pass",
-            missing
-            or "rules not checked by the hook: the eslint line does not read stdin; "
-            "the gate checks them",
-        )
+        return _unverified_stdin(missing)
     except _Crashed as stop:
         return Result(NAME, "fail", stop.detail, stop.output)
 
