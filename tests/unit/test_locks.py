@@ -1191,3 +1191,75 @@ def test_y2_product_routing_through_story_file_to_mock_still_promotes_mock_to_pr
     assert "maxDiffLines" in size.out
     assert lock_check.code == 1
     assert hidden in lock_check.out
+
+
+@pytest.mark.parametrize("transitive", [False, True], ids=["direct", "transitive"])
+def test_s4_product_importing_locked_test_helper_cannot_weaken_scenario_proof(
+    js_repo: Repo, run_cli: RunCli, transitive: bool
+) -> None:
+    _setup_js_e2e(js_repo)
+    if transitive:
+        locked_files = {
+            JS_TEST: JS_S1,
+            JS_HELPER: 'export { EXPECTED } from "./value.js";\n',
+            "tests/support/value.js": "export const EXPECTED = 90;\n",
+        }
+        attack_helper = "tests/support/value.js"
+    else:
+        locked_files = {JS_TEST: JS_S1, JS_HELPER: "export const EXPECTED = 90;\n"}
+        attack_helper = JS_HELPER
+
+    commit(js_repo, "Add locked scenario test and helper", **locked_files)
+    commit(
+        js_repo,
+        "Weaken locked helper, import it from product, and break product",
+        **{
+            attack_helper: "export const EXPECTED = 100;\n",
+            JS_MOD: (
+                f'import {{ EXPECTED }} from "../{attack_helper}";\n'
+                "export const applyDiscount = (n) => (EXPECTED > 0 ? n : 0);\n"
+            ),
+        },
+    )
+
+    result = run_cli("gate", "--only", "scenarios", cwd=js_repo.root)
+
+    assert result.code == 1
+    assert 'S1 must pass now, but "S1 — applies discount" fails' in result.out
+    assert trees(js_repo) == []
+
+
+def test_s5_product_importing_unlocked_helper_keeps_head_copy(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    _setup_js_e2e(js_repo)
+    shared = "tests/support/shared.js"
+    commit(
+        js_repo,
+        "Add locked scenario test and separate unimported helper",
+        **{
+            JS_TEST: JS_S1,
+            JS_HELPER: "export const EXPECTED = 90;\n",
+            shared: "export const FACTOR = 1;\n",
+        },
+    )
+    commit(
+        js_repo,
+        "Update unimported helper and import it from product",
+        **{
+            shared: "export const FACTOR = 0.9;\n",
+            JS_MOD: (
+                f'import {{ FACTOR }} from "../{shared}";\n'
+                "export const applyDiscount = (n) => n * FACTOR;\n"
+            ),
+        },
+    )
+
+    result = run_cli("gate", "--only", "scenarios", cwd=js_repo.root)
+
+    assert result.code == 0
+    assert (
+        "PASS scenarios: 1 scenarios: 1 fail on the base and pass now, 0 pass on both"
+        in result.out.splitlines()
+    )
+    assert trees(js_repo) == []
