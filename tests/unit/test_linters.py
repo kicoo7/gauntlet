@@ -1458,3 +1458,36 @@ def test_s3_idle_linters_skip_and_staged_missing_linter_fails(
         parents=[],
     )
     assert (idle_staged.status, idle_staged.detail) == ("skip", "no changed file for ruff")
+
+
+def test_check_staged_handles_non_stdin_eslint_alone_and_with_missing_linter(
+    js_repo: Repo,
+) -> None:
+    staged = {"src/tax.ts": b"debugger;\n"}
+    parents: list[tuple[dict[str, bytes], dict[str, str]]] = [
+        ({"src/tax.ts": b"export const x = 1;\n"}, {})
+    ]
+    alone = linters.check_staged(
+        js_repo.root,
+        config.Config(linters={"eslint": fake("eslint")}),
+        ["src/tax.ts"],
+        staged,
+        parents=parents,
+    )
+    assert alone.status == "pass"
+    assert alone.detail == (
+        "rules not checked by the hook: the eslint line does not read stdin; the gate checks them"
+    )
+
+    with_missing = linters.check_staged(
+        js_repo.root,
+        config.Config(linters={"eslint": fake("eslint"), "ruff": "no-such-linter"}),
+        ["src/tax.ts", "tools/build.py"],
+        {**staged, "tools/build.py": b"x = 1\n"},
+        parents=parents,
+    )
+    assert with_missing.status == "fail"
+    assert with_missing.detail == (
+        "configured linter not installed: ruff ('no-such-linter' was not found, "
+        f"install it with {RUFF_INSTALL})"
+    )
