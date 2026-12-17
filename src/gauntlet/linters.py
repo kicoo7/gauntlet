@@ -19,11 +19,16 @@ from gauntlet.gate_checks import Context, Result, child_env, run_shell, run_shel
 NAME = "rules"
 SHOWN_HITS = 10
 BASE_SIDE = "the base content of the files"
+MISSING_NOTE = "configured linter not installed: "
 AST_GREP_INSTALL = "npm install --global @ast-grep/cli, or brew install ast-grep"
 
 _JS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
 _JSON_START = re.compile(r"^[\[{]", re.MULTILINE)
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
+_LEADING = re.compile(
+    r"^((?:\s*[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|\S+))*\s*)(\S+)(.*)$",
+    re.DOTALL,
+)
 _PROGRAM = re.compile(r"[\w./+-]+")
 _OWN_CONFIG_OF: Mapping[str, re.Pattern[str]] = {
     "eslint": re.compile(r"(?:eslint\.config|\.eslintrc)\.[^.]+"),
@@ -323,10 +328,25 @@ def _measured(tool_name: str, name: str, extensions: Sequence[str]) -> bool:
     return PurePosixPath(name).suffix in extensions and not _is_root_config(tool_name, name)
 
 
+def _resolve_custom(line: str, root: Path) -> str:
+    match = _LEADING.match(line)
+    prefix, program, rest = match.groups() if match else ("", "", "")
+    if not program or "/" in program or not _PROGRAM.fullmatch(program):
+        return line
+    if _resolves(program, root) or not (local := local_binary(program, root)):
+        return line
+    return f"{prefix}{shlex.quote(local)}{rest}"
+
+
+def _command_line(tool: Tool, root: Path, settings: Config) -> str:
+    custom = settings.linters[tool.name]
+    return _resolve_custom(custom, root) if custom else _default_line(tool, root)
+
+
 def _job_for(tool: Tool, root: Path, settings: Config, changed: Sequence[str]) -> _Job:
     extensions = settings.source_exts if tool.extensions is None else tool.extensions
     files = tuple(name for name in changed if _measured(tool.name, name, extensions))
-    line = settings.linters[tool.name] or _default_line(tool, root)
+    line = _command_line(tool, root, settings)
     missing = _missing(tool, line, root) if files else None
     return _Job(tool, line, files, missing, settings.env_keep, root, settings.dep_dirs)
 
@@ -340,7 +360,7 @@ def installed_tools(root: Path, settings: Config) -> dict[str, str | None]:
     found: dict[str, str | None] = {}
     for tool in TOOLS:
         if tool.name in settings.linters:
-            line = settings.linters[tool.name] or _default_line(tool, root)
+            line = _command_line(tool, root, settings)
             found[tool.name] = _missing(tool, line, root)
     return found
 
@@ -383,7 +403,7 @@ def probe_hits(root: Path, settings: Config, tool_name: str, rel_path: str) -> l
     tool = next((item for item in TOOLS if item.name == tool_name), None)
     if tool is None or tool_name not in settings.linters:
         return None
-    line = settings.linters[tool_name] or _default_line(tool, root)
+    line = _command_line(tool, root, settings)
     if _missing(tool, line, root) is not None:
         return None
     job = _Job(tool, line, (rel_path,), None, settings.env_keep, root, settings.dep_dirs)
@@ -520,24 +540,25 @@ def _verdict(context: Context, jobs: Sequence[_Job], without: str) -> Result:
     kept = sum(len(hits) for hits in head.values()) - added
     counts = f"{files} files, {kept} existing hits kept, {added} new"
     if not found:
-        return Result(NAME, "pass", counts + without)
+        return Result(NAME, "fail" if without else "pass", counts + without)
     named = "; ".join(_named(new) for new in found)
     return Result(NAME, "fail", f"{counts}: {named}{without}", _shown(found, head))
 
 
-def _without(jobs: Sequence[_Job]) -> list[str]:
-    return [
-        f"without {job.tool.name}, which is not installed ('{job.missing}' was not found, "
-        f"install it with {job.tool.install})"
+def _missing_detail(jobs: Sequence[_Job]) -> str:
+    missing = [
+        f"{job.tool.name} ('{job.missing}' was not found, install it with {job.tool.install})"
         for job in jobs
         if job.missing
     ]
+    return f"{MISSING_NOTE}{'; '.join(missing)}" if missing else ""
 
 
-def _idle(jobs: Sequence[_Job], without: Sequence[str]) -> str:
+def _idle_result(jobs: Sequence[_Job], missing: str) -> Result:
     unused = [job.tool.name for job in jobs if not job.files]
     reasons = [f"no changed file for {', '.join(unused)}"] if unused else []
-    return "; ".join(reasons + ([f"ran {' and '.join(without)}"] if without else []))
+    detail = "; ".join([*reasons, *([missing] if missing else [])])
+    return Result(NAME, "fail" if missing else "skip", detail)
 
 
 def _link_temp_configs(root: Path, tmp: Path, settings: Config) -> None:
@@ -854,7 +875,7 @@ def _staged_verdict(
     kept = sum(len(hits) for hits in staged.values()) - added
     counts = f"{file_count} files, {kept} existing hits kept, {added} new"
     if not found:
-        return Result(NAME, "pass", counts + suffix)
+        return Result(NAME, "fail" if suffix else "pass", counts + suffix)
     named = "; ".join(_named(new, side_label) for new in found)
     return Result(NAME, "fail", f"{counts}: {named}{suffix}", _shown(found, staged))
 
@@ -874,18 +895,19 @@ def check_staged(
     ]
     if not jobs:
         return Result(NAME, "skip", "no linter configured")
-    without = _without(jobs)
+    missing = _missing_detail(jobs)
     ready = [job for job in jobs if job.files and not job.missing]
     if not ready:
-        return Result(NAME, "skip", _idle(jobs, without))
-    suffix = f"; ran {' and '.join(without)}" if without else ""
+        return _idle_result(jobs, missing)
+    suffix = f"; {missing}" if missing else ""
     try:
         return _staged_verdict(root, settings, ready, staged_blobs, parents, merge_base, suffix)
     except _UnverifiedStdin:
         return Result(
             NAME,
-            "pass",
-            "rules not checked by the hook: the eslint line does not read stdin; "
+            "fail" if missing else "pass",
+            missing
+            or "rules not checked by the hook: the eslint line does not read stdin; "
             "the gate checks them",
         )
     except _Crashed as stop:
@@ -900,11 +922,11 @@ def check(context: Context) -> Result:
     jobs = [_job(tool, context) for tool in TOOLS if tool.name in configured]
     if not jobs:
         return Result(NAME, "skip", "no linter configured")
-    without = _without(jobs)
+    missing = _missing_detail(jobs)
     ready = [job for job in jobs if job.files and not job.missing]
     if not ready:
-        return Result(NAME, "skip", _idle(jobs, without))
+        return _idle_result(jobs, missing)
     try:
-        return _verdict(context, ready, f"; ran {' and '.join(without)}" if without else "")
+        return _verdict(context, ready, f"; {missing}" if missing else "")
     except _Crashed as stop:
         return Result(NAME, "fail", stop.detail, stop.output)
