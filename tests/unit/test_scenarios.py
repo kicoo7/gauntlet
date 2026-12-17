@@ -1200,3 +1200,63 @@ def test_test_support_imports_traverses_helpers_and_tests_with_cycles_not_produc
     assert "src/discount.js" not in seen
     assert "tests/support/shared.js" not in seen
 
+
+def test_locked_helpers_skips_extra_tree_when_promoted_is_empty(
+    js_repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured_on_the_base(js_repo, scenarioTest=SCENARIO_TEST)
+    js_repo.story_branch()
+    js_repo.write(TEST_FILE, f"{as_comments(S1)}test('S1', () => {{}});\n")
+    js_repo.commit("Add locked scenario test")
+    js_repo.write("src/cart.ts", CART)
+    js_repo.commit("Implement discount")
+    js_repo.write(".gauntlet/plan.md", plan_text("  Scenario: S1\n    Then ok\n", [TEST_FILE], []))
+
+    created: list[str] = []
+    real_create = git_ops.create_tree
+
+    def spy_create(
+        root: Path,
+        commit_sha: str,
+        name: str,
+        dep_dirs: tuple[str, ...],
+        link_paths: tuple[str, ...] = (),
+    ) -> Path:
+        created.append(name)
+        return real_create(root, commit_sha, name, dep_dirs, link_paths)
+
+    monkeypatch.setattr(git_ops, "create_tree", spy_create)
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 0
+    assert any(name.startswith("gate-head-") for name in created)
+    assert not any(name.startswith("gate-lock-") for name in created)
+    assert trees(js_repo) == []
+
+
+def test_locked_helpers_cleans_up_throwaway_tree_when_inspection_raises(
+    js_repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    js_repo.write("tests/support/expected.js", "export const EXPECTED = 90;\n")
+    configured_on_the_base(js_repo, scenarioTest=SCENARIO_TEST)
+    js_repo.story_branch()
+    js_repo.write(
+        TEST_FILE,
+        f'{as_comments(S1)}import "../../tests/support/expected.js";\ntest("S1", () => {{}});\n',
+    )
+    js_repo.commit("Add locked scenario test")
+    js_repo.write("src/cart.ts", f'import "../tests/support/expected.js";\n{CART}')
+    js_repo.commit("Product imports test helper")
+    js_repo.write(".gauntlet/plan.md", plan_text("  Scenario: S1\n    Then ok\n", [TEST_FILE], []))
+
+    def boom(*_args: object, **_kwargs: object) -> frozenset[str]:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(scenarios, "test_support_imports", boom)
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 2
+    assert "boom" in result.err
+    assert trees(js_repo) == []
