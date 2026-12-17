@@ -64,6 +64,17 @@ class Bench:
     metrics: Mapping[str, Metric]
 
 
+AGENT_ROLES = ("planner", "plan-reviewer", "coder", "code-reviewer")
+_TURNS = {"planner": 60, "plan-reviewer": 40, "coder": 150, "code-reviewer": 60}
+
+
+@dataclass(frozen=True)
+class Agents:
+    """The turn cap of each role subagent, which `install-agents` writes as its `maxTurns`."""
+
+    max_turns: Mapping[str, int] = field(default_factory=lambda: dict(_TURNS))
+
+
 @dataclass(frozen=True)
 class Memory:
     max_repeats: int = 2
@@ -108,6 +119,7 @@ class Config:
     mutation: Mutation = Mutation()
     repeat_count: int = 3
     bench: Bench | None = None
+    agents: Agents = Agents()
     max_step_returns: int = 3
     max_total_returns: int = 6
     coder_timebox_min: int = 60
@@ -336,6 +348,13 @@ def _bench(key: str, value: Json) -> Bench:
     )
 
 
+def _agents(key: str, value: Json) -> Agents:
+    found = _object(key, value, ("maxTurns",), "an object with maxTurns")
+    turns = _object(f"{key}.maxTurns", found.get("maxTurns", {}), AGENT_ROLES, "an object")
+    caps = {name: _whole_number(f"{key}.maxTurns.{name}", cap) for name, cap in turns.items()}
+    return Agents({**_TURNS, **caps})
+
+
 def _memory(key: str, value: Json) -> Memory:
     ks = ("maxRepeats", "maxPlanRounds", "digestChars", "handoffChars")
     f, ds = _object(key, value, ks, f"an object with {', '.join(ks)}"), (2, 2, 3200, 3200)
@@ -370,6 +389,7 @@ _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "mutation": ("mutation", _mutation),
     "repeatCount": ("repeat_count", _repeat_count),
     "bench": ("bench", _bench),
+    "agents": ("agents", _agents),
     "maxStepReturns": ("max_step_returns", _whole_number),
     "maxTotalReturns": ("max_total_returns", _whole_number),
     "coderTimeboxMin": ("coder_timebox_min", _whole_number),

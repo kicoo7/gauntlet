@@ -123,14 +123,14 @@ def is_local_path(path: str) -> bool:
     return False
 
 
-def exclude_local_paths(root: Path) -> None:
-    """List the checkout's local `.gauntlet/` paths in the clone's `info/exclude`, once. Call it
-    before the first write to any of them."""
+def exclude_local_paths(root: Path, paths: Sequence[str] = LOCAL_PATHS) -> None:
+    """List the checkout's local `.gauntlet/` paths (or `paths`) in the clone's `info/exclude`,
+    once. Call it before the first write to any of them."""
     exclude = common_dir(root) / "info" / "exclude"
     try:
         text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
         listed = {line.strip() for line in text.splitlines()}
-        missing = [path for path in LOCAL_PATHS if path not in listed]
+        missing = [path for path in paths if path not in listed]
         if not missing:
             return
         exclude.parent.mkdir(parents=True, exist_ok=True)

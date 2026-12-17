@@ -451,6 +451,14 @@ def _forms(
     return {name: _host_form(table, host, role) for name, role in roles.items()}
 
 
+def resolve(model: str | None, family: str | None, host: str) -> dict[str, dict[str, str]]:
+    """{role: its settings on the host} for the session's model or family, as `models --host`
+    shows them; a role without a model sets no model."""
+    table = load()
+    found = _family(table, Options(family, model, host, False, False))
+    return _forms(table, host, found, {name: _role(table, found, name) for name in ROLES})
+
+
 def _entry(role: Role, host: str | None, form: Mapping[str, str] | None) -> dict[str, object]:
     """The role as `--json` shows it. With a host it has a `host`, which is null when the host
     gives no form."""

@@ -30,6 +30,7 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next models --check [--host <host>]` | Looks every role's model up in the model list a host prints, and exits with 1 when one is missing. |
 | `gauntlet-next init-scan [--json] [--probe-timeout <seconds>]` | Lists the facts of the repository that setup starts from. It changes no file of the checkout. See [The repository scan](#the-repository-scan). |
 | `gauntlet-next check-freshness [--json]` | Says whether the setup of the repository still describes its code, and lists the files that changed since setup. It writes no file. See [The freshness check](#the-freshness-check). |
+| `gauntlet-next install-agents (--model <id> \| --family <name>) [--dry-run] [--force]` | Installs the four role subagents and the guard's hooks for Claude Code in this checkout. See [Role subagents and the guard](#role-subagents-and-the-guard). |
 | `gauntlet-next hook-api` | Prints the hook API version. |
 | `gauntlet-next version` | Prints the version. |
 
@@ -62,6 +63,7 @@ Gauntlet reads `.gauntlet.json` from the root of the repository it runs in. Ever
 | `mutation` | `{"workers": 4, "timeoutSec": 1800}` | How many throwaway trees the mutation check runs side by side, and how many seconds it may take in all. See [The mutation check](#the-mutation-check) |
 | `repeatCount` | `3` | How many times the unit-repeat check runs the tests, at least 2. See [The unit-repeat check](#the-unit-repeat-check) |
 | `bench` | none | The benchmark command and the budget of each metric it prints. See [The bench check](#the-bench-check) |
+| `agents` | `{"maxTurns": {"planner": 60, "plan-reviewer": 40, "coder": 150, "code-reviewer": 60}}` | The turn cap of each role subagent, written into its `maxTurns` by `install-agents` |
 | `maxStepReturns` | `3` | Returns to the Coder from one step of a part at which the story stops. See [Caps on the Coder](#caps-on-the-coder) |
 | `maxTotalReturns` | `6` | Returns to the Coder in one part at which the story stops |
 | `coderTimeboxMin` | `60` | Working minutes of the Coder in one part beyond which the story stops |
@@ -979,6 +981,8 @@ Gauntlet's roles run as Claude Code subagents named `gauntlet-planner`, `gauntle
 A refusal exits with 2 and one line, `gauntlet-next guard: <who> may not <what>: <instead>`. The guard's own failure, such as a payload that is not JSON or a home folder it cannot write, never blocks a tool call: it exits with 0 and a warning, and the record it could not write is missing later. It is a guard against shortcuts, not a sandbox: a process of the same user can write any file, and a Bash command that builds a path at run time is not recognised.
 
 The guard also holds each role to its tools. The Planner edits only `.gauntlet/plan.md`, the Code Reviewer only `.gauntlet/review.json`, the Plan Reviewer nothing, and the three of them run one listed read-only command per call (`git diff`, `log`, `show`, `status`, `rev-parse`, `merge-base`, `gauntlet-next episode`, a receipt for their own role, and the gate checks of their role), with no shell operator, no git option before the subcommand and no git option that writes or runs a program. The Coder edits anything but the plan, the review and the PR text, and may not push, run `gh` or record a receipt for another role. On a story whose plan the user approved, the main agent edits only `.gauntlet/pr.md` and `.gauntlet/review.json` and records no receipt.
+
+`gauntlet-next install-agents (--model <id> | --family <name>) [--dry-run] [--force]` sets a checkout up for Claude Code. It writes `.claude/agents/gauntlet-*.md`, each with the role's tools, its model and effort from `gauntlet-next models` (`inherit` when the family has none), its `maxTurns` from `agents.maxTurns` and its prompt, and adds the guard's six hook entries to the local settings file Claude Code reads (the main checkout's in a linked worktree), with the absolute path of `gauntlet-next`. Other keys and hooks stay. It lists the written paths in `info/exclude` and keeps a record of what it wrote under `~/.gauntlet/records/<repo-key>/installed.json`. An agent file edited since the last install stops it with exit code 3 unless `--force` is given; `--dry-run` prints the files and writes nothing. Other hosts (`--host codex` and the like) exit with 2: they run on agent-written receipts.
 
 ## Models for each role
 
