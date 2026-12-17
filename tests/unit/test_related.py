@@ -231,3 +231,64 @@ def test_a_file_that_cannot_be_read_imports_nothing(tmp_path: Path) -> None:
     )
 
     assert found == ["src/a.spec.ts"]
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("tests/integration/test_flow.py", True),
+        ("tests/Integration/test_flow.py", True),
+        ("packages/web/e2e/checkout.spec.ts", True),
+        ("e2e/login.spec.ts", True),
+        ("tests/unit/test_integration.py", False),
+        ("src/e2e.spec.ts", False),
+    ],
+)
+def test_is_integration_matches_integration_and_e2e_parent_dirs(path: str, expected: bool) -> None:
+    assert related.is_integration(path) is expected
+
+
+def test_prefer_unit_drops_integration_when_unit_exists_and_falls_back_otherwise() -> None:
+    assert related.prefer_unit(
+        ["tests/integration/a.spec.ts", "tests/unit/b.spec.ts", "e2e/c.spec.ts"]
+    ) == ["tests/unit/b.spec.ts"]
+    assert related.prefer_unit(["tests/integration/a.spec.ts", "e2e/c.spec.ts"]) == [
+        "tests/integration/a.spec.ts",
+        "e2e/c.spec.ts",
+    ]
+
+
+def test_prioritized_specs_orders_direct_first_and_keeps_direct_integration_when_needed(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "src/tax.ts": "export const tax = 1;\n",
+        "src/checkout.ts": 'import { tax } from "./tax";\nexport const ok = tax;\n',
+        "tests/unit/aaa_indirect.spec.ts": 'import { ok } from "../../src/checkout";\n',
+        "tests/unit/tax.spec.ts": 'import { tax } from "../../src/tax";\n',
+        "tests/integration/tax_flow.spec.ts": 'import { tax } from "../../src/tax";\n',
+        "src/sab.ts": "export const sab = 1;\n",
+        "src/gate.ts": 'import { sab } from "./sab";\nexport const g = sab;\n',
+        "tests/unit/gate.spec.ts": 'import { g } from "../../src/gate";\n',
+        "tests/integration/sab_flow.spec.ts": 'import { sab } from "../../src/sab";\n',
+        "src/indirect_only.ts": "export const v = 1;\n",
+        "src/mid.ts": 'import { v } from "./indirect_only";\nexport const m = v;\n',
+        "tests/integration/mid_flow.spec.ts": 'import { m } from "../../src/mid";\n',
+        "src/unused.ts": "export const u = 1;\n",
+    }
+    checkout(tmp_path, files)
+    names = sorted(files)
+    graph = related.importers(tmp_path, names)
+
+    assert related.prioritized_specs(tmp_path, "src/tax.ts", names, IS_TEST, graph) == [
+        "tests/unit/tax.spec.ts",
+        "tests/unit/aaa_indirect.spec.ts",
+    ]
+    assert related.prioritized_specs(tmp_path, "src/sab.ts", names, IS_TEST, graph) == [
+        "tests/integration/sab_flow.spec.ts",
+        "tests/unit/gate.spec.ts",
+    ]
+    assert related.prioritized_specs(tmp_path, "src/indirect_only.ts", names, IS_TEST, graph) == [
+        "tests/integration/mid_flow.spec.ts"
+    ]
+    assert related.prioritized_specs(tmp_path, "src/unused.ts", names, IS_TEST, graph) == []
