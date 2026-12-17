@@ -30,6 +30,7 @@ _LEADING = re.compile(
     re.DOTALL,
 )
 _PROGRAM = re.compile(r"[\w./+-]+")
+_BARE_PROGRAM = re.compile(r"[\w.+-]+")
 _OWN_CONFIG_OF: Mapping[str, re.Pattern[str]] = {
     "eslint": re.compile(r"(?:eslint\.config|\.eslintrc)\.[^.]+"),
     "oxlint": re.compile(r"(?:oxlint\.config\.[^.]+|\.oxlintrc\.jsonc?)"),
@@ -331,9 +332,7 @@ def _measured(tool_name: str, name: str, extensions: Sequence[str]) -> bool:
 def _bare_program(line: str) -> tuple[str, str, str] | None:
     match = _LEADING.match(line)
     prefix, program, rest = match.groups() if match else ("", "", "")
-    if not program or "/" in program or not _PROGRAM.fullmatch(program):
-        return None
-    return prefix, program, rest
+    return (prefix, program, rest) if _BARE_PROGRAM.fullmatch(program) else None
 
 
 def _resolve_custom(line: str, root: Path) -> str:
