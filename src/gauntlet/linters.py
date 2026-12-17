@@ -543,7 +543,7 @@ def _finish_verdict(
     found: Sequence[_New],
     hits: Mapping[str, Sequence[Hit]],
     suffix: str,
-    side: str = BASE_SIDE,
+    side: str = "on the base commit",
 ) -> Result:
     if not found:
         return Result(NAME, "fail" if suffix else "pass", counts + suffix)
