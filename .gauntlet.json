@@ -3,9 +3,9 @@
   "commands": {
     "lint": "uv run --no-sync ruff check {files}",
     "types": "uv run --no-sync pyright",
-    "test": "uv run --no-sync pytest -q -p no:cacheprovider --junitxml={out}",
-    "coverage": "uv run --no-sync pytest -q -p no:cacheprovider --cov=src/gauntlet --cov-report=json:coverage.json --junitxml={out}",
-    "scenarioTest": "uv run --no-sync pytest -q -p no:cacheprovider --junitxml={out} {tests}",
+    "test": "uv run --no-sync pytest -q -n auto -p no:cacheprovider --junitxml={out}",
+    "coverage": "uv run --no-sync pytest -q -n auto -p no:cacheprovider --cov=src/gauntlet --cov-report=json:coverage.json --junitxml={out}",
+    "scenarioTest": "uv run --no-sync pytest -q -n auto -p no:cacheprovider --junitxml={out} {tests}",
     "audit": "uv run --no-sync pip-audit --format json --progress-spinner off"
   },
   "coverageReport": "coverage.json",
