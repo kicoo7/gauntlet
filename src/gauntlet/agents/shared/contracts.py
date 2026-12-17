@@ -69,12 +69,12 @@ def _branch_commits(root: Path, base: str, head: str) -> tuple[tuple[str, str, s
     return tuple((sha, pids.get(sha, ""), subjs.get(sha, "")) for sha in shas)
 
 
-def _story_ref(root: Path, part: int | None) -> tuple[str, str, int]:
-    cur = git_ops.current_branch(root) or ""
-    if not cur:
+def _story_ref(root: Path, part: int | None, head: str) -> tuple[str, str, int]:
+    if not (cur := git_ops.current_branch(root)):
         return "", "", part or 1
     b, p = story.key(root, part)
-    return b, cur, p
+    pp = pushed_part(root, head) if part is None else None
+    return b, cur, pp or p
 
 
 def _story_records(
@@ -87,8 +87,8 @@ def _story_records(
 
 
 def evidence(root: Path, part: int | None, base: str) -> Evidence:
-    b, cur, p = _story_ref(root, part)
     head = (git_ops.try_git("rev-parse", "HEAD", cwd=root) or "").strip()
+    b, cur, p = _story_ref(root, part, head)
     a_cur, a_b = approvals.load(root, cur or None), approvals.load(root, b or None)
     inst = records.read_install(root)
     mode = "hooks" if inst is not None else caps.committed(root).settings.protocol.receipts
@@ -141,8 +141,9 @@ def _types_by_id(events: Sequence[Event]) -> dict[str, set[str]]:
 
 
 def _approved_receipt(events: Sequence[Event], aid: str, role: str, after: float) -> bool:
-    key = ("receipt", aid, role, "approved")
-    return any((e.kind, e.agent_id, e.role, e.verdict) == key and e.at >= after for e in events)
+    key = ("receipt", aid, role)
+    recs = [e for e in events if (e.kind, e.agent_id, e.role) == key and e.at >= after]
+    return bool(recs) and max(recs, key=lambda e: e.at).verdict == "approved"
 
 
 def _stops(evs: Sequence[Event], who: str, h: str | None) -> list[Event]:
@@ -214,15 +215,17 @@ def _fail(name: str, detail: str) -> Result:
     return Result(name, "fail", detail)
 
 
+def _sessions(ev: Evidence, role: str) -> set[str]:
+    return {h.session for h in ev.handoffs if h.role == role}
+
+
 def _agent_role_receipts(ev: Evidence) -> Result:
-    planners = _plan_handoffs(ev, "planner", "done")
-    if not planners:
+    if not _plan_handoffs(ev, "planner", "done"):
         return _fail(ROLE_RECEIPTS, f"no planner receipt 'done' for plan ({AGENT_NOTE})")
     revs = _plan_handoffs(ev, "plan-reviewer", "approved")
     if not revs:
         return _fail(ROLE_RECEIPTS, f"the approved plan was not reviewed ({AGENT_NOTE})")
-    p_sessions = {h.session for h in planners}
-    if not any(r.session not in p_sessions for r in revs):
+    if not any(r.session not in _sessions(ev, "planner") for r in revs):
         return _fail(ROLE_RECEIPTS, f"plan-reviewer session matches planner ({AGENT_NOTE})")
     ok = f"agent-written receipts, not verified by the host (agent; {AGENT_NOTE})"
     return Result(ROLE_RECEIPTS, "pass", ok)
@@ -267,8 +270,7 @@ def _agent_review(ev: Evidence, pass_at: float) -> Result:
     if not matching:
         err = f"no code-reviewer approved receipt on {ev.head[:12]} after gate pass ({AGENT_NOTE})"
         return _fail(REVIEW_RECEIPT, err)
-    coder_sessions = {h.session for h in ev.handoffs if h.role == "coder"}
-    if not any(h.session not in coder_sessions for h in matching):
+    if not any(h.session not in _sessions(ev, "coder") for h in matching):
         err = f"code-reviewer receipt uses the same session as a coder ({AGENT_NOTE})"
         return _fail(REVIEW_RECEIPT, err)
     msg = f"part {ev.part}: agent-written review receipt on {ev.head[:12]} (agent; {AGENT_NOTE})"

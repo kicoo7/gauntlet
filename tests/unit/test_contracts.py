@@ -100,6 +100,8 @@ def test_protocol_config_validation_and_effective_mode(js_repo: Repo) -> None:
 
     publish(js_repo, {".gauntlet.json": json.dumps({"protocol": {"receipts": "hooks"}}) + "\n"})
     assert contracts.effective_mode(js_repo.root) == "hooks"
+    js_repo.write(".gauntlet.json", json.dumps({"protocol": {"receipts": "agent"}}) + "\n")
+    assert contracts.effective_mode(js_repo.root) == "hooks"
 
     publish(js_repo, {".gauntlet.json": json.dumps({"protocol": {"receipts": "agent"}}) + "\n"})
     assert contracts.effective_mode(js_repo.root) == "agent"
@@ -410,9 +412,41 @@ def test_s9_s10_review_receipt_hooks_resume_fast_and_plan_blocker(js_repo: Repo)
     records.append(
         js_repo.root, Event(132.0, "stop", "s", "cr4", "gauntlet-code-reviewer", BRANCH, head)
     )
-    r_ok = contracts.review_receipt(contracts.evidence(js_repo.root, 2, base))
+    r_ok = contracts.review_receipt(contracts.evidence(js_repo.root, None, base))
     assert r_ok.status == "pass" and "part 2" in r_ok.detail
     assert contracts.before_push(js_repo.root) is None
+
+    # A later 'changes' receipt from the same reviewer supersedes an earlier 'approved' receipt.
+    records.append(
+        js_repo.root,
+        Event(
+            133.0,
+            "receipt",
+            "s",
+            "cr4",
+            "gauntlet-code-reviewer",
+            BRANCH,
+            head,
+            role="code-reviewer",
+            verdict="changes",
+        ),
+    )
+    assert contracts.review_receipt(contracts.evidence(js_repo.root, None, base)).status == "fail"
+    records.append(
+        js_repo.root,
+        Event(
+            134.0,
+            "receipt",
+            "s",
+            "cr4",
+            "gauntlet-code-reviewer",
+            BRANCH,
+            head,
+            role="code-reviewer",
+            verdict="approved",
+        ),
+    )
+    assert contracts.review_receipt(contracts.evidence(js_repo.root, None, base)).status == "pass"
 
     # S10: plan-blocker receipt under approved hash fails both checks; approving new plan clears it.
     episodes.add_handoff(
@@ -487,7 +521,12 @@ def test_s14_agent_mode_distinct_sessions_and_detached_head(
         ).status
         == "fail"
     )
-    # Planner done, no plan-reviewer -> fails.
+    # Planner done (plus earlier draft session p0), no plan-reviewer -> fails.
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(9.0, BRANCH, 1, "planner", "done", "p0", "draft", head, "0" * 64, None),
+        mem,
+    )
     episodes.add_handoff(
         js_repo.root,
         Handoff(10.0, BRANCH, 1, "planner", "done", "p1", "plan", head, plan_hash, None),
@@ -499,7 +538,12 @@ def test_s14_agent_mode_distinct_sessions_and_detached_head(
         ).status
         == "fail"
     )
-    # Same session p1 -> fails.
+    # Earlier planner draft session p0 or current session p1 cannot act as plan-reviewer.
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(19.0, BRANCH, 1, "plan-reviewer", "approved", "p0", "ok", head, plan_hash, None),
+        mem,
+    )
     episodes.add_handoff(
         js_repo.root,
         Handoff(20.0, BRANCH, 1, "plan-reviewer", "approved", "p1", "ok", head, plan_hash, None),
