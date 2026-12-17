@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NamedTuple
@@ -440,13 +441,17 @@ def _ensure_sabotage(root: Path, settings: Config, options: Options) -> sabotage
     return proof
 
 
-def _run_checks(run: _Run, options: Options) -> list[Result]:
+def _run_checks(run: _Run, options: Options) -> tuple[list[Result], float, dict[str, float]]:
     done: list[Result] = []
+    timings: dict[str, float] = {}
+    started = time.monotonic()
     for name in [options.only] if options.only else CHECKS:
+        t0 = time.monotonic()
         done.append(_check(name, run, done))
+        timings[name] = time.monotonic() - t0
         if not options.as_json:
             _show(done[-1])
-    return done
+    return done, time.monotonic() - started, timings
 
 
 def run(root: Path, settings: Config, options: Options) -> Verdict:
@@ -461,7 +466,6 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
     approved = approvals.load(root, branch)
     plan, part = _planned(root, branch, options.part)
     measured = _baseline(root, settings, base, options)
-    done: list[Result] = []
     with tempfile.TemporaryDirectory(prefix="gauntlet-gate-") as scratch:
         context = gate_checks.context(root, settings, base, Path(scratch).resolve())
         scope = _scope(context, approved, measured)
@@ -480,7 +484,9 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
                 f"fix why the gate missed the planted violation for {missed}, "
                 f"then run {_AGAIN} again",
             )
-        done = _run_checks(_Run(story, Session(scope, measured), options.fast, tier), options)
+        done, duration_s, timings = _run_checks(
+            _Run(story, Session(scope, measured), options.fast, tier), options
+        )
     # A check can record a test correction on an approval, so the approvals are read again.
     used = _approvals_used(done, approvals.load(root, branch), limits.extensions)
     shown = _shown(done, measured, tier, used, limits, proof)
@@ -489,5 +495,7 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
     else:
         _show_end(shown)
     v = _verdict(done, options.only, shown.stop, part)
-    gate_runs.maybe_record(root, options.only, options.part, options.fast, v.ok)
+    gate_runs.maybe_record(
+        root, options.only, options.part, options.fast, v.ok, duration_s, timings
+    )
     return v
