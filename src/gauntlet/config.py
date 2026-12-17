@@ -73,6 +73,11 @@ class Memory:
 
 
 @dataclass(frozen=True)
+class Protocol:
+    receipts: str = "agent"
+
+
+@dataclass(frozen=True)
 class Config:
     default_branch: str = "main"
     crap_max: int = 6
@@ -109,6 +114,7 @@ class Config:
     coder_token_cap: int = 1_000_000
     memory: Memory = Memory()
     setup_max_age_days: int = 3
+    protocol: Protocol = Protocol()
     extra: Mapping[str, Json] = field(default_factory=dict[str, Json])
 
 
@@ -336,6 +342,14 @@ def _memory(key: str, value: Json) -> Memory:
     return Memory(*(_whole_number(f"{key}.{k}", f.get(k, d)) for k, d in zip(ks, ds, strict=True)))
 
 
+def _protocol(key: str, value: Json) -> Protocol:
+    found = _object(key, value, ("receipts",), "an object with receipts")
+    receipts = found.get("receipts", "agent")
+    if receipts not in ("agent", "hooks"):
+        raise _invalid(f"{key}.receipts", "'agent' or 'hooks'", receipts)
+    return Protocol(cast(str, receipts))
+
+
 _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "defaultBranch": ("default_branch", _branch),
     "crapMax": ("crap_max", _whole_number),
@@ -362,6 +376,7 @@ _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "coderTokenCap": ("coder_token_cap", _whole_number),
     "memory": ("memory", _memory),
     "setupMaxAgeDays": ("setup_max_age_days", _whole_number),
+    "protocol": ("protocol", _protocol),
 }
 
 
