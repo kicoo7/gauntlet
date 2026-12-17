@@ -1,0 +1,377 @@
+import hashlib
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from gauntlet import anticheat, approvals, caps, git_ops
+from gauntlet.agents.shared import records
+from gauntlet.agents.shared.records import Event, Install
+from gauntlet.anticheat import Item, Scope, many
+from gauntlet.errors import UsageError
+from gauntlet.gate_checks import Result
+from gauntlet.memory import episodes, gate_runs, story
+from gauntlet.memory.episodes import Handoff
+from gauntlet.memory.gate_runs import GateRun
+
+ROLE_RECEIPTS, REVIEW_RECEIPT = "role-receipts", "review-receipt"
+AGENT_NOTE = "on Claude Code run gauntlet-next install-agents"
+PLAN_BLOCKER_MSG = "stop and ask the user to approve an amended plan"
+_PLANNER, _PLAN_REV = "gauntlet-planner", "gauntlet-plan-reviewer"
+_CODER, _CODE_REV = "gauntlet-coder", "gauntlet-code-reviewer"
+
+
+@dataclass(frozen=True)
+class Evidence:
+    mode: str
+    branch: str
+    current: str
+    part: int
+    head: str
+    base: str
+    approved_hash: str | None
+    events: tuple[Event, ...]
+    handoffs: tuple[Handoff, ...]
+    gate_pass: GateRun | None
+    install: Install | None
+    settings: tuple[Path, ...]
+    commits: tuple[tuple[str, str, str], ...] = ()
+    approved: frozenset[str] = frozenset()
+
+
+def effective_mode(root: Path) -> str:
+    if records.read_install(root) is not None:
+        return "hooks"
+    return caps.committed(root).settings.protocol.receipts
+
+
+def _commit_dicts(root: Path, rng: str, log: str) -> tuple[dict[str, str], dict[str, str]]:
+    p_lines = git_ops.git("patch-id", "--stable", cwd=root, stdin=log).splitlines()
+    pids = {c: p for p, c in (ln.split() for ln in p_lines)}
+    s_lines = git_ops.git("log", "--no-merges", "--reverse", "--format=%H %s", rng, cwd=root)
+    subjs = {ln.partition(" ")[0]: ln.partition(" ")[2] for ln in s_lines.splitlines()}
+    return pids, subjs
+
+
+def _log_shas(root: Path, rng: str) -> tuple[str, list[str]]:
+    opts = ("--no-merges", "--reverse", "-p", "--no-color", "--no-ext-diff", "--no-textconv")
+    log = git_ops.try_git("log", *opts, "--format=commit %H", rng, cwd=root) or ""
+    return log, [ln.removeprefix("commit ") for ln in log.splitlines() if ln.startswith("commit ")]
+
+
+def _branch_commits(root: Path, base: str, head: str) -> tuple[tuple[str, str, str], ...]:
+    if not base or not head or base == head:
+        return ()
+    rng = f"{base}..{head}"
+    log, shas = _log_shas(root, rng)
+    if not shas:
+        return ()
+    pids, subjs = _commit_dicts(root, rng, log)
+    return tuple((sha, pids.get(sha, ""), subjs.get(sha, "")) for sha in shas)
+
+
+def _story_ref(root: Path, part: int | None, head: str) -> tuple[str, str, int]:
+    if not (cur := git_ops.current_branch(root)):
+        return "", "", part or 1
+    b, p = story.key(root, part)
+    pp = pushed_part(root, head) if part is None else None
+    return b, cur, pp or p
+
+
+def _story_records(
+    root: Path, branch: str, cur: str, part: int
+) -> tuple[tuple[Event, ...], tuple[Handoff, ...], GateRun | None]:
+    names = {branch, cur} - {""}
+    evs = tuple(e for e in records.events(root) if e.branch in names)
+    hos = tuple(episodes.handoffs(root, branch)) if branch else ()
+    return evs, hos, gate_runs.last_pass(root, branch, part) if branch else None
+
+
+def evidence(root: Path, part: int | None, base: str) -> Evidence:
+    head = (git_ops.try_git("rev-parse", "HEAD", cwd=root) or "").strip()
+    b, cur, p = _story_ref(root, part, head)
+    a_cur, a_b = approvals.load(root, cur or None), approvals.load(root, b or None)
+    inst = records.read_install(root)
+    mode = "hooks" if inst is not None else caps.committed(root).settings.protocol.receipts
+    evs, hos, gp = _story_records(root, b, cur, p)
+    sets, cmts = tuple(records.settings_files(root)), _branch_commits(root, base, head)
+    ah, items = a_cur.plan_hash or a_b.plan_hash, a_cur.items | a_b.items
+    return Evidence(mode, b, cur, p, head, base, ah, evs, hos, gp, inst, sets, cmts, items)
+
+
+def _plan_blocker(ev: Evidence) -> str | None:
+    roles = ("coder", "code-reviewer")
+    for ho in ev.handoffs:
+        if (ho.verdict, ho.approved_hash) == (
+            "plan-blocker",
+            ev.approved_hash,
+        ) and ho.role in roles:
+            return f"plan blocker recorded by {ho.role}: {PLAN_BLOCKER_MSG}"
+    return None
+
+
+def _agent_file_changed(files: Mapping[str, str]) -> str | None:
+    for raw_path, expected in files.items():
+        try:
+            digest = hashlib.sha256(Path(raw_path).read_bytes()).hexdigest()
+        except OSError:
+            return raw_path
+        if digest != expected:
+            return raw_path
+    return None
+
+
+def _check_install(ev: Evidence) -> str | None:
+    if ev.install is None:
+        return "run gauntlet-next install-agents in this clone"
+    if disabled := records.hooks_disabled(ev.settings):
+        return f"hooks are disabled in {disabled}"
+    if records.hooks_digest(Path(ev.install.settings_file), ev.install.command) != ev.install.hooks:
+        return f"installed hooks changed in {ev.install.settings_file}"
+    if changed := _agent_file_changed(ev.install.files):
+        return f"installed agent file changed: {changed}"
+    return None
+
+
+def _types_by_id(events: Sequence[Event]) -> dict[str, set[str]]:
+    found: dict[str, set[str]] = {}
+    for e in events:
+        if e.agent_id and e.agent_type:
+            found.setdefault(e.agent_id, set()).add(e.agent_type)
+    return found
+
+
+def _approved_receipt(events: Sequence[Event], aid: str, role: str, after: float) -> bool:
+    key = ("receipt", aid, role)
+    recs = [e for e in events if (e.kind, e.agent_id, e.role) == key and e.at >= after]
+    return bool(recs) and max(recs, key=lambda e: e.at).verdict == "approved"
+
+
+def _stops(evs: Sequence[Event], who: str, h: str | None) -> list[Event]:
+    return [e for e in evs if (e.kind, e.agent_type, e.plan_hash) == ("stop", who, h)]
+
+
+def _planner_stop(ev: Evidence) -> tuple[Event | None, str | None]:
+    stops = _stops(ev.events, _PLANNER, ev.approved_hash)
+    return (min(stops, key=lambda e: e.at), None) if stops else (None, f"no stop for {_PLANNER}")
+
+
+def _valid_plan_reviewer(
+    evs: Sequence[Event], stops: Sequence[Event], t0: float, types: Mapping[str, set[str]]
+) -> tuple[Event | None, str | None]:
+    for s in stops:
+        aid = s.agent_id
+        if not aid or types.get(aid) != {_PLAN_REV} or s.at < t0:
+            continue
+        if _approved_receipt(evs, aid, "plan-reviewer", t0):
+            return s, None
+    return None, "plan reviewer must be a separate gauntlet-plan-reviewer with an approved receipt"
+
+
+def _reviewer_stop(
+    ev: Evidence, t0: float, types: Mapping[str, set[str]]
+) -> tuple[Event | None, str | None]:
+    if matching := _stops(ev.events, _PLAN_REV, ev.approved_hash):
+        return _valid_plan_reviewer(ev.events, matching, t0, types)
+    any_rev = any((e.kind, e.agent_type) == ("stop", _PLAN_REV) for e in ev.events)
+    err = "the approved plan was not reviewed by " if any_rev else "no stop recorded for "
+    return None, f"{err}{_PLAN_REV}"
+
+
+def _record_commit_event(e: Event, shas: set[str], pids: set[str], authors: dict[str, str]) -> None:
+    for sha, pid in e.commits:
+        if e.agent_type == _CODER:
+            shas.add(sha)
+            if pid:
+                pids.add(pid)
+        else:
+            authors[sha] = e.agent_type or "the main agent"
+
+
+def _coder_records(events: Sequence[Event]) -> tuple[set[str], set[str], dict[str, str]]:
+    shas, pids, authors = set[str](), set[str](), dict[str, str]()
+    for e in events:
+        if e.kind == "commits":
+            _record_commit_event(e, shas, pids, authors)
+    return shas, pids, authors
+
+
+def _commit_items(ev: Evidence) -> list[Item]:
+    coder_shas, coder_pids, authors = _coder_records(ev.events)
+    items: list[Item] = []
+    for sha, pid, subj in ev.commits:
+        if sha not in coder_shas and not (pid and pid in coder_pids):
+            who = authors.get(sha, "an unrecorded caller")
+            text = f'commit {sha[:12]} "{subj}" was made by {who}, not by a {_CODER} subagent'
+            items.append(Item(f"unattributed-commit:{sha[:12]}", text))
+    return items
+
+
+def _plan_handoffs(ev: Evidence, role: str, verdict: str) -> list[Handoff]:
+    k = (role, verdict, ev.approved_hash)
+    return [h for h in ev.handoffs if (h.role, h.verdict, h.plan_hash) == k]
+
+
+def _fail(name: str, detail: str) -> Result:
+    return Result(name, "fail", detail)
+
+
+def _sessions(ev: Evidence, role: str) -> set[str]:
+    return {h.session for h in ev.handoffs if h.role == role}
+
+
+def _agent_role_receipts(ev: Evidence) -> Result:
+    if not _plan_handoffs(ev, "planner", "done"):
+        return _fail(ROLE_RECEIPTS, f"no planner receipt 'done' for plan ({AGENT_NOTE})")
+    revs = _plan_handoffs(ev, "plan-reviewer", "approved")
+    if not revs:
+        return _fail(ROLE_RECEIPTS, f"the approved plan was not reviewed ({AGENT_NOTE})")
+    if not any(r.session not in _sessions(ev, "planner") for r in revs):
+        return _fail(ROLE_RECEIPTS, f"plan-reviewer session matches planner ({AGENT_NOTE})")
+    ok = f"agent-written receipts, not verified by the host (agent; {AGENT_NOTE})"
+    return Result(ROLE_RECEIPTS, "pass", ok)
+
+
+def _hooks_plan_check(ev: Evidence) -> tuple[tuple[str, str] | None, str | None]:
+    if problem := _check_install(ev):
+        return None, problem
+    planner, p_err = _planner_stop(ev)
+    if planner is None:
+        return None, p_err
+    reviewer, r_err = _reviewer_stop(ev, planner.at, _types_by_id(ev.events))
+    if reviewer is None:
+        return None, r_err
+    return ((planner.agent_id or "?")[:8], (reviewer.agent_id or "?")[:8]), None
+
+
+def _hooks_role_receipts(ev: Evidence, scope: Scope) -> Result:
+    ids, err = _hooks_plan_check(ev)
+    if ids is None:
+        return _fail(ROLE_RECEIPTS, err or "missing role receipt")
+    pid, rid, n = ids[0], ids[1], many(len(ev.commits), "commit")
+    ok = f"plan by {_PLANNER} {pid}, reviewed by {_PLAN_REV} {rid}, {n} by {_CODER} (hooks)"
+    return anticheat.settled(ROLE_RECEIPTS, _commit_items(ev), scope, ok, "unattributed commit")
+
+
+def role_receipts(ev: Evidence, scope: Scope) -> Result:
+    if ev.approved_hash is None:
+        return Result(ROLE_RECEIPTS, "skip", "plan not approved yet")
+    if blocker := _plan_blocker(ev):
+        return _fail(ROLE_RECEIPTS, blocker)
+    return _agent_role_receipts(ev) if ev.mode == "agent" else _hooks_role_receipts(ev, scope)
+
+
+def _review_handoffs(ev: Evidence, pass_at: float) -> list[Handoff]:
+    key = ("code-reviewer", "approved", ev.head)
+    return [h for h in ev.handoffs if (h.role, h.verdict, h.head) == key and h.at > pass_at]
+
+
+def _agent_review(ev: Evidence, pass_at: float) -> Result:
+    matching = _review_handoffs(ev, pass_at)
+    if not matching:
+        err = f"no code-reviewer approved receipt on {ev.head[:12]} after gate pass ({AGENT_NOTE})"
+        return _fail(REVIEW_RECEIPT, err)
+    if not any(h.session not in _sessions(ev, "coder") for h in matching):
+        err = f"code-reviewer receipt uses the same session as a coder ({AGENT_NOTE})"
+        return _fail(REVIEW_RECEIPT, err)
+    msg = f"part {ev.part}: agent-written review receipt on {ev.head[:12]} (agent; {AGENT_NOTE})"
+    return Result(REVIEW_RECEIPT, "pass", msg)
+
+
+def _by_kind(events: Sequence[Event], kind: str) -> list[Event]:
+    return [e for e in events if e.kind == kind]
+
+
+def _reviewer_bounds(mine: Sequence[Event]) -> tuple[Event, Event] | None:
+    starts, stops = _by_kind(mine, "start"), _by_kind(mine, "stop")
+    if not starts or not stops:
+        return None
+    return min(starts, key=lambda e: e.at), max(stops, key=lambda e: e.at)
+
+
+def _check_reviewer_timing(
+    ev: Evidence, aid: str, mine: Sequence[Event], bounds: tuple[Event, Event], pass_at: float
+) -> str | None:
+    earliest, last_stop = bounds
+    if earliest.at <= pass_at:
+        return f"{_CODE_REV} {aid} first started before the passing gate on {ev.head[:12]}"
+    if (earliest.head, last_stop.head) != (ev.head, ev.head):
+        return f"{_CODE_REV} {aid} did not run cleanly on {ev.head[:12]}"
+    if not _approved_receipt(mine, aid, "code-reviewer", earliest.at):
+        return f"{_CODE_REV} {aid} recorded no approved receipt after starting"
+    return None
+
+
+def _check_reviewer_id(ev: Evidence, aid: str, pass_at: float) -> str | None:
+    mine = [e for e in ev.events if e.agent_id == aid]
+    bounds = _reviewer_bounds(mine)
+    if bounds is None:
+        return f"{_CODE_REV} {aid} has no start and stop record"
+    return _check_reviewer_timing(ev, aid, mine, bounds, pass_at)
+
+
+def _hooks_review(ev: Evidence, pass_at: float) -> Result:
+    candidates = [aid for aid, ts in _types_by_id(ev.events).items() if ts == {_CODE_REV}]
+    last_err = f"no fresh {_CODE_REV} ran on {ev.head[:12]} after the passing gate"
+    for aid in candidates:
+        if (err := _check_reviewer_id(ev, aid, pass_at)) is None:
+            msg = f"part {ev.part}: reviewed by {_CODE_REV} {aid} on {ev.head[:12]} (hooks)"
+            return Result(REVIEW_RECEIPT, "pass", msg)
+        last_err = err
+    return _fail(REVIEW_RECEIPT, last_err)
+
+
+def _unapproved_commit(ev: Evidence) -> str | None:
+    items = (f"{i.text} [{i.approval}]" for i in _commit_items(ev) if i.approval not in ev.approved)
+    return next(items, None)
+
+
+def _role_check_for_review(ev: Evidence) -> str | None:
+    if blocker := _plan_blocker(ev):
+        return blocker
+    if ev.mode == "agent":
+        res = _agent_role_receipts(ev)
+        return res.detail if res.status == "fail" else None
+    ids, err = _hooks_plan_check(ev)
+    return err if ids is None else _unapproved_commit(ev)
+
+
+def _valid_gate_pass(ev: Evidence) -> float | None:
+    gp = ev.gate_pass
+    return gp.at if gp is not None and gp.head == ev.head and not gp.fast else None
+
+
+def review_receipt(ev: Evidence) -> Result:
+    if ev.approved_hash is None:
+        return _fail(REVIEW_RECEIPT, "plan not approved yet")
+    if (pass_at := _valid_gate_pass(ev)) is None:
+        return _fail(REVIEW_RECEIPT, f"run gauntlet-next gate on HEAD ({ev.head[:12]}) first")
+    if err := _role_check_for_review(ev):
+        return _fail(REVIEW_RECEIPT, err)
+    return _agent_review(ev, pass_at) if ev.mode == "agent" else _hooks_review(ev, pass_at)
+
+
+def _story_branch(root: Path) -> str | None:
+    if not git_ops.current_branch(root):
+        return None
+    try:
+        return story.key(root, None)[0]
+    except UsageError:
+        return None
+
+
+def pushed_part(root: Path, head: str) -> int | None:
+    if not (branch := _story_branch(root)):
+        return None
+    full = [r for r in gate_runs.passes(root, branch) if r.head == head and not r.fast]
+    return max(full, key=lambda r: r.at).part if full else None
+
+
+def before_push(root: Path) -> str | None:
+    head = (git_ops.try_git("rev-parse", "HEAD", cwd=root) or "").strip()
+    if not head:
+        return "no HEAD commit"
+    if (part := pushed_part(root, head)) is None:
+        return f"run gauntlet-next gate on HEAD ({head[:12]}) first"
+    base = git_ops.base_commit(root, caps.committed(root).settings.default_branch, None)
+    res = review_receipt(evidence(root, part, base))
+    return res.detail if res.status == "fail" else None

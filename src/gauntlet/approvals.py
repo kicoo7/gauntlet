@@ -40,6 +40,7 @@ _COMMIT_SHA = re.compile(r"[0-9a-f]{7,64}")
 _APPROVABLE = re.compile(
     r"(?:protected-path|test-file-removed|test-removed|assertions|new-dep|advisory|plan-drift"
     r"|mutant|secret):\S.*|part-size|branch-name|unlock-test:S\d+"
+    r"|unattributed-commit:[0-9a-f]{12}"
 )
 
 
