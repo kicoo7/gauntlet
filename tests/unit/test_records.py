@@ -25,6 +25,8 @@ def test_events_read_back_as_written(js_repo: Repo) -> None:
     records.append(js_repo.root, event)
     records.append(js_repo.root, receipt)
     assert records.events(js_repo.root) == [event, receipt]
+    assert Event.from_dict(event.to_dict(), "events.jsonl") == event
+    assert Event.from_dict(receipt.to_dict(), "events.jsonl") == receipt
 
 
 @pytest.mark.parametrize(

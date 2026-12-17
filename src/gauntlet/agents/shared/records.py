@@ -58,7 +58,7 @@ class Event:
     verdict: str | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return asdict(self)
+        return {**asdict(self), "commits": [list(pair) for pair in self.commits]}
 
     @classmethod
     def from_dict(cls, raw: Any, where: str) -> "Event":
