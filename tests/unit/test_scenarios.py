@@ -1,11 +1,12 @@
 import json
 import shlex
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
 
-from gauntlet import git_ops, scenarios
+from gauntlet import ast_engine, config, gate_checks, git_ops, scenarios
 from tests.conftest import Repo, Result, RunCli, check_lines, trees
 from tests.stories import plan_text
 
@@ -1144,3 +1145,58 @@ def test_sitecustomize_shim_rewrites_sys_path_and_finder_maps_and_chains_project
     assert data["mapping"] == {"mod": f"{tree_str}/src/mod.py"}
     assert data["namespaces"] == {"ns": [f"{tree_str}/src"]}
     assert data["redirections"] == {"mod": f"{tree_str}/src/mod.py"}
+
+
+def test_test_support_imports_traverses_helpers_and_tests_with_cycles_not_product(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {
+        "tests/a.test.js": (
+            'import "./support/a.js";\n'
+            'import "./support/data.json";\n'
+            'import "../src/helper.test.js";\n'
+            'import "../src/discount.js";\n'
+        ),
+        "tests/support/a.js": 'import "./b.js";\nexport const a = 1;\n',
+        "tests/support/b.js": 'import "./a.js";\nexport const b = 2;\n',
+        "tests/support/data.json": '{"ok": true}\n',
+        "src/helper.test.js": 'import "./__fixtures__/data.js";\nexport const h = 1;\n',
+        "src/__fixtures__/data.js": "export const d = 3;\n",
+        "src/discount.js": 'import "../tests/support/shared.js";\nexport const x = 4;\n',
+        "tests/support/shared.js": "export const s = 5;\n",
+    }
+    for rel, content in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    seen: list[str] = []
+    real_resolve = ast_engine.resolve_imports
+
+    def spy_resolve(root: str | Path, targets: Iterable[str]) -> list[ast_engine.Edge]:
+        items = list(targets)
+        seen.extend(items)
+        return real_resolve(root, items)
+
+    monkeypatch.setattr(ast_engine, "resolve_imports", spy_resolve)
+    settings = config.load(tmp_path)
+
+    found = gate_checks.test_support_imports(
+        tmp_path,
+        settings,
+        ["tests/missing.js", "tests/support/data.json", "tests/a.test.js"],
+    )
+
+    assert found == frozenset(
+        {
+            "tests/support/a.js",
+            "tests/support/b.js",
+            "tests/support/data.json",
+            "src/__fixtures__/data.js",
+        }
+    )
+    assert "tests/missing.js" not in seen
+    assert "tests/support/data.json" not in seen
+    assert "src/discount.js" not in seen
+    assert "tests/support/shared.js" not in seen
+
