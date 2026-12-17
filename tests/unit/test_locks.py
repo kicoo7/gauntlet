@@ -1197,19 +1197,29 @@ def test_y2_product_routing_through_story_file_to_mock_still_promotes_mock_to_pr
 def test_s4_product_importing_locked_test_helper_cannot_weaken_scenario_proof(
     js_repo: Repo, run_cli: RunCli, transitive: bool
 ) -> None:
-    _setup_js_e2e(js_repo)
     if transitive:
-        locked_files = {
-            JS_TEST: JS_S1,
+        base_helpers = {
             JS_HELPER: 'export { EXPECTED } from "./value.js";\n',
             "tests/support/value.js": "export const EXPECTED = 90;\n",
         }
         attack_helper = "tests/support/value.js"
     else:
-        locked_files = {JS_TEST: JS_S1, JS_HELPER: "export const EXPECTED = 90;\n"}
+        base_helpers = {JS_HELPER: "export const EXPECTED = 90;\n"}
         attack_helper = JS_HELPER
 
-    commit(js_repo, "Add locked scenario test and helper", **locked_files)
+    publish(
+        js_repo,
+        {
+            "package.json": json.dumps({"name": "shop", "type": "module"}) + "\n",
+            ".gauntlet.json": json.dumps({"commands": {"scenarioTest": NODE_SCENARIO_CMD}}),
+            JS_MOD: "export const applyDiscount = (n) => n;\n",
+            **base_helpers,
+        },
+    )
+    js_repo.story_branch(BRANCH)
+    write_plan(js_repo, JS_ONE_PLAN)
+
+    commit(js_repo, "Add locked scenario test", **{JS_TEST: JS_S1})
     commit(
         js_repo,
         "Weaken locked helper, import it from product, and break product",
@@ -1222,8 +1232,10 @@ def test_s4_product_importing_locked_test_helper_cannot_weaken_scenario_proof(
         },
     )
 
+    lock_result = locked(run_cli, js_repo)
     result = run_cli("gate", "--only", "scenarios", cwd=js_repo.root)
 
+    assert lock_result.code == 0
     assert result.code == 1
     assert 'S1 must pass now, but "S1 — applies discount" fails' in result.out
     assert trees(js_repo) == []
@@ -1232,16 +1244,23 @@ def test_s4_product_importing_locked_test_helper_cannot_weaken_scenario_proof(
 def test_s5_product_importing_unlocked_helper_keeps_head_copy(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
-    _setup_js_e2e(js_repo)
     shared = "tests/support/shared.js"
-    commit(
+    publish(
         js_repo,
-        "Add locked scenario test and separate unimported helper",
-        **{
-            JS_TEST: JS_S1,
-            JS_HELPER: "export const EXPECTED = 90;\n",
+        {
+            "package.json": json.dumps({"name": "shop", "type": "module"}) + "\n",
+            ".gauntlet.json": json.dumps({"commands": {"scenarioTest": NODE_SCENARIO_CMD}}),
+            JS_MOD: "export const applyDiscount = (n) => n;\n",
             shared: "export const FACTOR = 1;\n",
         },
+    )
+    js_repo.story_branch(BRANCH)
+    write_plan(js_repo, JS_ONE_PLAN)
+
+    commit(
+        js_repo,
+        "Add locked scenario test and helper",
+        **{JS_TEST: JS_S1, JS_HELPER: "export const EXPECTED = 90;\n"},
     )
     commit(
         js_repo,
@@ -1255,8 +1274,10 @@ def test_s5_product_importing_unlocked_helper_keeps_head_copy(
         },
     )
 
+    lock_result = locked(run_cli, js_repo)
     result = run_cli("gate", "--only", "scenarios", cwd=js_repo.root)
 
+    assert lock_result.code == 0
     assert result.code == 0
     assert (
         "PASS scenarios: 1 scenarios: 1 fail on the base and pass now, 0 pass on both"
