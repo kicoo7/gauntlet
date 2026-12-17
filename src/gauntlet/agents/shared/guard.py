@@ -11,6 +11,7 @@ from typing import NamedTuple, cast
 from gauntlet import approvals, config, git_ops, state
 from gauntlet import plan as plan_file
 from gauntlet.agents.shared import commands, contracts, records, roles
+from gauntlet.agents.shared.role_rules import role_rule
 from gauntlet.errors import EXIT_OK, UsageError
 from gauntlet.memory import episodes, story
 
@@ -202,6 +203,7 @@ def resume_rule(call: Call) -> str | None:
 
 PRE_TOOL_RULES: tuple[Callable[[Call], str | None], ...] = (
     protected_paths,
+    role_rule,
     never_by_agent,
     push_rule,
     resume_rule,
