@@ -27,6 +27,7 @@ from gauntlet import (
     state,
 )
 from gauntlet import plan as plan_file
+from gauntlet.agents.shared import guard
 from gauntlet.anticheat import many
 from gauntlet.config import Config
 from gauntlet.errors import EXIT_ASK_USER, EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE, UsageError
@@ -37,7 +38,6 @@ PROG = "gauntlet-next"
 HOOK_API = 2
 NOT_BUILT = (
     "checks",
-    "guard",
     "stats",
 )
 
@@ -294,6 +294,7 @@ _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "sabotage": _sabotage,
     "exclude-local": _exclude_local,
     "models": _models,
+    "guard": lambda args: Outcome(*guard.run(args)),
     "init-scan": _init_scan,
     "check-freshness": _check_freshness,
     "hook-api": _hook_api,
@@ -467,6 +468,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     models.add_arguments(
         commands.add_parser("models", help="print the model and the effort of each role")
+    )
+    guard.add_arguments(
+        commands.add_parser("guard", help="record or refuse one Claude Code hook call")
     )
     _add_scan_options(
         commands.add_parser("init-scan", help="list the facts of the repository for setup")

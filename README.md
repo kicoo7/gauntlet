@@ -23,6 +23,7 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next clock resume\|pause [--tokens <n>]\|status [--part <n>]` | Counts the Coder's working time and tokens, and stops the story at their caps. See [Caps on the Coder](#caps-on-the-coder). |
 | `gauntlet-next episode add\|list ...`, `receipt record ...` | Records capped episodic memory and handoff receipts per story and stops repeated loops. See [Episodes and receipts](#episodes-and-receipts). |
 | `gauntlet-next exclude-local` | Adds Gauntlet's local `.gauntlet/` paths to the clone's `.git/info/exclude` so git keeps them untracked. |
+| `gauntlet-next guard` | The hook Claude Code runs: reads one hook payload on stdin, records which role subagents ran and made each commit, and refuses tool calls that touch Gauntlet's own state. See [Role subagents and the guard](#role-subagents-and-the-guard). |
 | `gauntlet-next rule verify <id>` | Checks a custom lint rule: its reason, its replacement and its test cases. See [Custom rules](#custom-rules). |
 | `gauntlet-next rule retire <id>` | Deletes a custom lint rule and its test file. |
 | `gauntlet-next models (--model <id> \| --family <name>) [--host <host>] [--json]` | Prints the model and the effort each role (`plan`, `code`, `review`) runs on, for the model family of the session. See [Models for each role](#models-for-each-role). |
@@ -32,7 +33,7 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next hook-api` | Prints the hook API version. |
 | `gauntlet-next version` | Prints the version. |
 
-The other commands (`checks`, `guard`, `stats`) are routed and answer "not built yet".
+The other commands (`checks`, `stats`) are routed and answer "not built yet".
 
 Every command ends with one line on stderr that starts with `next: ` and tells the agent what to do next. Exit codes: `0` success, `1` a check failed, `2` wrong usage or environment, `3` stop and ask the user, `129`/`130`/`143` interrupted by `SIGHUP`/`SIGINT`/`SIGTERM` (after cleaning up throwaway trees and child process groups).
 
@@ -228,7 +229,7 @@ The approvals are kept in `.gauntlet/approvals.json`, a local file that is never
 
 Every approval records the commit HEAD was on when it was given: `commit` for the plan, and one for each item. Approving an id again moves it to the new commit. `approve plan` writes `planHash`, the hash of the scenarios and tasks the [`plan-unchanged`](#the-plan-checks) check compares, `localFiles`, the SHA-256 of each untracked file that matches `protectedLocalGlobs` for the `protected-files` check, and `commit`. It refuses a plan that is missing or that the `plan` check would fail, and keeps the items of the branch. Each `extend-caps` is an item of its own, `extend-caps:<part>`.
 
-The agent can write this file as well as the user. Nothing in it is a secret or a signature the agent could not recompute, so what makes an approval visible is the output: the gate names every approval it used with the commit it was given at, and the failure names the exact id. Nothing keeps the agent from writing the file yet: the `guard` command, which will, is not built. A file that cannot be read as such a record stops the command with exit code 2 and tells the agent to stop and ask the user, because only the user corrects it. Approvals written by an earlier development version as plain ids, without their commits, are refused the same way: the user approves each again.
+The agent can write this file as well as the user. Nothing in it is a secret or a signature the agent could not recompute, so what makes an approval visible is the output: the gate names every approval it used with the commit it was given at, and the failure names the exact id. Where Claude Code runs [the guard](#role-subagents-and-the-guard) as a hook, it refuses an agent's edit of the file and an agent's `gauntlet-next approve`; elsewhere nothing keeps the agent from writing the file. A file that cannot be read as such a record stops the command with exit code 2 and tells the agent to stop and ask the user, because only the user corrects it. Approvals written by an earlier development version as plain ids, without their commits, are refused the same way: the user approves each again.
 
 ### Caps on the Coder
 
@@ -256,7 +257,7 @@ gauntlet-next clock status
 - **Settings.** The four caps are read from `.gauntlet.json` as it is where HEAD left the default branch, so an edit of the file on the branch or in the working tree does not change them. The default branch here is the one `origin/HEAD` names, else `main`, never `defaultBranch` of the working tree. Without `origin/HEAD` the caps come from `main`, or from the built-in caps, even in a repository whose default branch has another name. Without `origin/<default>` the local `<default>` branch stands in, and without either the built-in caps hold. `attempt`, `clock`, `approve extend-caps` and a full gate run print where the caps came from, such as `caps from .gauntlet.json at 3f2a9c81d4e7 (origin/main)`, and the gate's JSON holds the same line as `caps`, so a ref someone moved shows. The line adds `the branch origin/HEAD names instead of main or master` when that is so.
 - **Extending.** Only the user extends the caps, with `gauntlet-next approve extend-caps [--part <n>]`. Each extension adds one more of every cap to that part: after one, 6 returns per step, 12 in all, 120 minutes and 2000000 tokens with the defaults. The commands print the extended cap with how often it was extended, such as `6 (maxStepReturns, extended once)`, and list every extension under `Approvals used:` with the commit it was given at. After an extension the agent goes on where it stopped and does not record the stopped return again.
 
-The counts and caps are a visible limit, not a lock. They live in `caps.json` in `<git-common-dir>/gauntlet/`, shared by every worktree of the clone. A file that cannot be read stops the command with exit code 2 and the advice to ask the user, because deleting it resets the counts of every branch. Deleting the file resets them without a trace, and the gate cannot see that: the defence against an agent deleting local state is the guard that refuses such tool calls before they run, which is not built yet. The same holds for every other way to reset local state, such as branch tricks: the commands report what they can see, and the rest relies on that guard.
+The counts and caps are a visible limit, not a lock. They live in `caps.json` in `<git-common-dir>/gauntlet/`, shared by every worktree of the clone. A file that cannot be read stops the command with exit code 2 and the advice to ask the user, because deleting it resets the counts of every branch. Deleting the file resets them without a trace, and the gate cannot see that: the defence against an agent deleting local state is [the guard](#role-subagents-and-the-guard), which refuses tool calls that name `<git-common-dir>/gauntlet/` where Claude Code runs it as a hook. Other ways to reset local state, such as branch tricks, are not caught: the commands report what they can see.
 
 ### Episodes and receipts
 
@@ -958,6 +959,17 @@ PASS no-raw-fetch: rules/no-raw-fetch.yml gives a reason and a replacement, its 
 `gauntlet-next rule retire <id>` deletes the rule file, its test file and the snapshot of its test, and exits with 2 when the rule does not exist. Commit the change afterwards.
 
 `rule verify` needs the `ast-grep` program to run the test cases and to count the hits. An `sg` program is used instead only when `sg --version` says it is ast-grep. Without the program, `rule verify` still names the problems it finds in the two files, then exits with 2 and the install command: `npm install --global @ast-grep/cli`, or `brew install ast-grep`.
+
+## Role subagents and the guard
+
+Gauntlet's roles run as Claude Code subagents named `gauntlet-planner`, `gauntlet-plan-reviewer`, `gauntlet-coder` and `gauntlet-code-reviewer`. `gauntlet-next guard` is the hook that watches them. Claude Code runs it for each hook event with the event's JSON on stdin, and the input of an event inside a subagent names that subagent's type, so the host, not the agent, says which role acted. The guard:
+
+- records the start and stop of each role subagent (a stop with the hash of the plan), and every new commit of the branch with its `git patch-id --stable` under the agent type whose Bash call or stop showed it (none for the main agent). It writes to `~/.gauntlet/records/<repo-key>/`, outside the checkout and its git folder;
+- refuses, for every agent and the main session alike, Edit, Write and NotebookEdit of `.gauntlet/approvals.json`, `<git-common-dir>/gauntlet/`, `~/.gauntlet/records/`, the user, project and local `.claude` settings files (the main checkout's local file in a linked worktree) and `.claude/agents/gauntlet-*.md`; a Read of the records; and a Bash command that names any of them. Paths are resolved first, so `..` and links do not get around it;
+- refuses `gauntlet-next approve` from any agent (the agent shows the finding and the user types the command in their own terminal), `gauntlet-next guard` run by hand, `--no-verify` on git, and `gh pr merge`;
+- refuses to reload a settings file that sets `"disableAllHooks": true`, or the installed settings file once Gauntlet's hook entries in it changed.
+
+A refusal exits with 2 and one line, `gauntlet-next guard: <who> may not <what>: <instead>`. The guard's own failure, such as a payload that is not JSON or a home folder it cannot write, never blocks a tool call: it exits with 0 and a warning, and the record it could not write is missing later. It is a guard against shortcuts, not a sandbox: a process of the same user can write any file, and a Bash command that builds a path at run time is not recognised.
 
 ## Models for each role
 
