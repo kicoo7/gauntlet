@@ -155,17 +155,30 @@ def _main_bash(call: Call) -> str | None:
     return "record a receipt while a story is active: the role subagent records its own"
 
 
+def _tool_denied(role: Role | None, tool: str | None) -> str | None:
+    if role is None or tool in role.tools:
+        return None
+    name = tool or "an unnamed tool"
+    return f"use {name}: this role may use {', '.join(role.tools)} only"
+
+
+def _bash_rule(call: Call, role: Role | None) -> str | None:
+    if role is None:
+        return _main_bash(call)
+    return (_allowlist if role.bash == "allowlist" else _denylist)(call, role)
+
+
+def _rule_denial(call: Call, role: Role | None) -> str | None:
+    if call.tool in _EDITS:
+        return _edit_rule(call, role) or _tool_denied(role, call.tool)
+    if call.tool == "Bash":
+        return _bash_rule(call, role)
+    return _tool_denied(role, call.tool)
+
+
 def role_rule(call: Call) -> str | None:
     """What a role may edit and run: the Planner and the reviewers their own files and listed
     read-only commands, the Coder anything but the push, gh and others' files and receipts, and
     the main agent on an active story only the PR text and the review file."""
-    role = roles.by_agent_type(call.agent_type)
-    if call.tool in _EDITS:
-        denial = _edit_rule(call, role)
-    elif call.tool != "Bash":
-        denial = None
-    elif role is None:
-        denial = _main_bash(call)
-    else:
-        denial = (_allowlist if role.bash == "allowlist" else _denylist)(call, role)
+    denial = _rule_denial(call, roles.by_agent_type(call.agent_type))
     return f"{call.who} may not {denial}" if denial else None
