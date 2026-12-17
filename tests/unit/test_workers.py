@@ -316,3 +316,16 @@ def test_fail_fast_rewrites_known_runners_and_leaves_unsafe_lines_alone(
     line: str, expected: str
 ) -> None:
     assert workers.fail_fast(line, ROOT) == expected
+
+
+def test_pytest_single_worker_cap_uses_n0_and_multi_keeps_count() -> None:
+    assert workers.cap("pytest", 1) == (["-n", "0"], NO_ENV)
+    assert workers.cap("pytest", 2) == (["-n", "2"], NO_ENV)
+    assert workers.capped("pytest -n auto {tests}", ROOT, 1) == (
+        "pytest -n auto {tests} -n 0",
+        NO_ENV,
+    )
+    assert workers.capped("pytest -n auto {tests}", ROOT, 2) == (
+        "pytest -n auto {tests} -n 2",
+        NO_ENV,
+    )

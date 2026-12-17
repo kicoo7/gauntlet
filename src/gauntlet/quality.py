@@ -2,11 +2,13 @@
 `test`, `coverage` and `crap`. Each lives in a module of its own. This one names them, gives
 them what they share and runs the one that is asked for."""
 
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
+from typing import cast
 
-from gauntlet import coverage_checks, dep_audit, dep_checks, test_runs, type_checks
+from gauntlet import coverage_checks, dep_audit, dep_checks, related, test_runs, type_checks
 from gauntlet.anticheat import Scope
 from gauntlet.baseline import Baseline
 from gauntlet.config import Config
@@ -32,13 +34,45 @@ class Session:
     scope: Scope
     baseline: Baseline | None = None
 
+    def __post_init__(self) -> None:
+        self.__dict__["_lock"] = threading.RLock()
+
+    def _cached[T](self, key: str, build: Callable[[], T]) -> T:
+        with cast(threading.RLock, self.__dict__["_lock"]):
+            if key not in self.__dict__:
+                self.__dict__[key] = build()
+            return cast(T, self.__dict__[key])
+
     @cached_property
     def run(self) -> Run | str:
         return test_runs.run(self.scope.context)
 
-    @cached_property
+    @property
+    def source_files(self) -> tuple[str, ...]:
+        return self._cached("_sources", lambda: tuple(dep_checks.source_files(self.scope.context)))
+
+    @property
+    def import_scan(self) -> dep_checks.ImportScan:
+        root = self.scope.context.root
+        return self._cached("_scan", lambda: dep_checks.scan_imports(root, self.source_files))
+
+    @property
+    def importers(self) -> related.Graph:
+        with cast(threading.RLock, self.__dict__["_lock"]):
+            if "_importers" not in self.__dict__:
+                found: dict[str, set[str]] = {}
+                for e in self.import_scan.edges:
+                    if not e.type_only and e.source != e.target:
+                        found.setdefault(e.target, set()).add(e.source)
+                self.__dict__["_importers"] = {k: frozenset(v) for k, v in found.items()}
+            return cast(related.Graph, self.__dict__["_importers"])
+
+    @property
     def lines(self) -> dict[str, list[tuple[int, int]]]:
-        return coverage_checks.changed_lines(self.scope.context)
+        c = self.scope.context
+        return self._cached(
+            "lines", lambda: coverage_checks.changed_lines(c, self.source_files, self.import_scan)
+        )
 
     @cached_property
     def report(self) -> Coverage | NoReport:
@@ -52,9 +86,8 @@ def _types(session: Session) -> Result:
 
 
 def _deps(session: Session) -> Result:
-    if session.baseline is None:
-        return dep_checks.check(session.scope)
-    return dep_checks.check(session.scope, session.baseline.imports)
+    base = dep_checks.NOT_LOADED if session.baseline is None else session.baseline.imports
+    return dep_checks.check(session.scope, base, session.import_scan)
 
 
 def _coverage(session: Session) -> Result:

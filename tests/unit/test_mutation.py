@@ -1224,3 +1224,368 @@ def test_s5_repo_isolates_heavy_subprocess_tests_under_integration(tmp_path: Pat
     assert fail_fast is not None
     assert fail_fast("pytest {tests}", repo_root) == "pytest {tests} -x"
     assert fail_fast("npx vitest run {tests}", repo_root) == "npx vitest run {tests} --bail=1"
+
+
+def test_recheck_boundary_conditions_and_dynamic_worker_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time as time_mod
+    from collections.abc import Callable
+
+    from gauntlet.gate_checks import Timed
+    from gauntlet.test_reports import Case, Report
+
+    trees, tree = one_tree(tmp_path)
+    t1 = mutation_check.Target("src/a.ts", "a", ("tests/a.spec.ts",), (), ())
+    t2 = mutation_check.Target("src/b.ts", "b", ("tests/b.spec.ts",), (), ())
+    baselines = {
+        "src/a.ts": mutation_check.Baseline(1.0),
+        "src/b.ts": mutation_check.Baseline(1.0),
+    }
+
+    # Exact left == 0.0 must return untested without calling _report (kills left <= 0 -> <).
+    def _must_not_run(*_args: object, **_kwargs: object) -> Ran:
+        raise AssertionError("recheck must not run when left <= 0")
+
+    monkeypatch.setattr(mutation_check, "_report", _must_not_run)
+    monkeypatch.setattr(time_mod, "monotonic", lambda: trees.deadline)
+    at_zero = mutation_check.recheck(trees, tree, [t1, t2], baselines)
+    assert at_zero == {
+        "src/a.ts": mutation_check.Baseline(0.0, "untested"),
+        "src/b.ts": mutation_check.Baseline(0.0, "untested"),
+    }
+
+    def _stub_report(ran: Ran) -> Callable[..., Ran]:
+        def _call(*_args: object, **_kwargs: object) -> Ran:
+            return ran
+
+        return _call
+
+    # Exact left == most on timeout is NOT cut short (kills left < most -> <=).
+    most = mutation_check.limit(baselines["src/a.ts"]) + mutation_check.limit(baselines["src/b.ts"])
+    monkeypatch.setattr(time_mod, "monotonic", lambda: trees.deadline - most)
+    monkeypatch.setattr(mutation_check, "_report", _stub_report(Ran(Timed(None, "", most), None)))
+    at_exact_limit = mutation_check.recheck(trees, tree, [t1, t2], baselines)
+    assert set(at_exact_limit) == {"src/a.ts", "src/b.ts"}
+    assert all(b.problem != mutation_check.UNTESTED for b in at_exact_limit.values())
+
+    # Passing report returns empty dict.
+    ok_report = Report(
+        total=1,
+        passed=1,
+        failed=0,
+        skipped=0,
+        files=("tests/a.spec.ts",),
+        tests=(Case("tests/a.spec.ts", "ok", "ok", "passed"),),
+        load_errors=(),
+    )
+    monkeypatch.setattr(mutation_check, "_report", _stub_report(Ran(Timed(0, "", 0.1), ok_report)))
+    assert mutation_check.recheck(trees, tree, [t1], baselines) == {}
+
+    # Failure with empty filename fails ALL checked targets.
+    anon_fail = Report(
+        total=1,
+        passed=0,
+        failed=1,
+        skipped=0,
+        files=(),
+        tests=(Case("", "anon", "anon", "failed", "err"),),
+        load_errors=(),
+    )
+    monkeypatch.setattr(mutation_check, "_report", _stub_report(Ran(Timed(1, "", 0.1), anon_fail)))
+    assert set(mutation_check.recheck(trees, tree, [t1, t2], baselines)) == {"src/a.ts", "src/b.ts"}
+
+    # Stopped groups return "its tests could not start" without calling _report.
+    trees.groups.stop(0.1)
+    stopped = mutation_check.recheck(trees, tree, [t1], baselines)
+    assert stopped["src/a.ts"].problem == "its tests could not start"
+
+
+def test_recheck_dynamic_worker_cap_and_kill_files_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gauntlet.gate_checks import Timed
+    from gauntlet.test_reports import Case, Report
+
+    # mutate() uses raw_line for dynamic recheck worker cap and falls back to target.tests
+    # when Outcome.kill_files is empty.
+    tree2 = tmp_path / "tree2"
+    tree2.mkdir()
+    trees2, tree1 = one_tree(tmp_path / "run2")
+    raw_trees = mutation_check.Trees(
+        trees2.context,
+        "pytest -n auto {tests} -n 0",
+        {tree1: {}, tree2: {}},
+        trees2.free,
+        trees2.deadline,
+        trees2.groups,
+        raw_line="pytest -n auto {tests}",
+    )
+    trees2.free.put(tree2)
+    seen_calls: list[tuple[str, tuple[str, ...]]] = []
+
+    def spy_report(
+        ts: mutation_check.Trees,
+        _tree: Path,
+        specs: tuple[str, ...],
+        _timeout: float,
+        line: str | None = None,
+    ) -> Ran:
+        seen_calls.append((line or ts.line, tuple(specs)))
+        rep = Report(
+            total=len(specs),
+            passed=len(specs),
+            failed=0,
+            skipped=0,
+            files=tuple(specs),
+            tests=tuple(Case(s, "ok", "ok", "passed") for s in specs),
+            load_errors=(),
+        )
+        return Ran(Timed(0, "", 0.1), rep)
+
+    monkeypatch.setattr(workers, "usable_cpus", lambda: 8)
+    monkeypatch.setattr(mutation_check, "_report", spy_report)
+    mutant = ast_engine.mutants("src/a.ts", "export const f = (n: number) => n >= 1;\n", [1])[0]
+    t1_m = mutation_check.Target("src/a.ts", "a", ("tests/a.spec.ts",), (mutant,), ("m1",))
+    t2_m = mutation_check.Target("src/b.ts", "b", ("tests/b.spec.ts",), (mutant,), ("m2",))
+    by_target = {
+        "src/a.ts": mutation_check.Outcome("src/a.ts", mutant, mutation_check.KILLED, "m1", tree1),
+        "src/b.ts": mutation_check.Outcome(
+            "src/b.ts", mutant, mutation_check.TIMED_OUT, "m2", tree2, ("tests/b.spec.ts",)
+        ),
+    }
+
+    def fake_baseline(*_args: object) -> mutation_check.Baseline:
+        return mutation_check.Baseline(1.0)
+
+    def fake_try(_ts: mutation_check.Trees, job: mutation_check.Job) -> mutation_check.Outcome:
+        return by_target[job.target.file]
+
+    monkeypatch.setattr(mutation_check, "_baseline", fake_baseline)
+    monkeypatch.setattr(mutation_check, "_try", fake_try)
+    findings = mutation_check.mutate(raw_trees, [t1_m, t2_m], {})
+    assert findings.rechecks == {}
+    assert {line for line, _ in seen_calls} == {"pytest -n auto {tests} -n 4"}
+    assert {specs for _, specs in seen_calls} == {("tests/a.spec.ts",), ("tests/b.spec.ts",)}
+
+
+def test_survived_outcome_with_tree_skips_recheck(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trees, tree = one_tree(tmp_path)
+    mutant = ast_engine.mutants("src/a.ts", "export const f = (n: number) => n >= 1;\n", [1])[0]
+    target = mutation_check.Target("src/a.ts", "a", ("tests/a.spec.ts",), (mutant,), ("m1",))
+
+    def _ok_base(*_args: object) -> mutation_check.Baseline:
+        return mutation_check.Baseline(1.0)
+
+    def _no_recheck(*_args: object, **_kwargs: object) -> Ran:
+        raise AssertionError("recheck must not run when no mutant was killed")
+
+    def _survived(_ts: mutation_check.Trees, job: mutation_check.Job) -> mutation_check.Outcome:
+        return mutation_check.Outcome(job.target.file, mutant, mutation_check.SURVIVED, "m1", tree)
+
+    monkeypatch.setattr(mutation_check, "_baseline", _ok_base)
+    monkeypatch.setattr(mutation_check, "_report", _no_recheck)
+    monkeypatch.setattr(mutation_check, "_try", _survived)
+    findings = mutation_check.mutate(trees, [target], {})
+    assert findings.rechecks == {}
+    assert findings.outcomes[0].status == mutation_check.SURVIVED
+
+
+def test_recheck_executed_files_and_false_fail_safeguard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gauntlet import mutation_trees
+    from gauntlet.gate_checks import Timed
+    from gauntlet.test_reports import Case, Report
+
+    def _no_clean(*_args: object) -> None:
+        return None
+
+    monkeypatch.setattr(mutation_trees, "clean", _no_clean)
+    trees, tree = one_tree(tmp_path)
+    (tree / "src").mkdir(parents=True, exist_ok=True)
+    t1 = mutation_check.Target(
+        "src/a.ts",
+        "export const f = (n: number) => n >= 1;\n",
+        ("tests/a_skip.spec.ts", "tests/a_fail.spec.ts"),
+        (),
+        (),
+    )
+    t2 = mutation_check.Target("src/b.ts", "b", ("tests/b.spec.ts",), (), ())
+    baselines = {
+        "src/a.ts": mutation_check.Baseline(1.0),
+        "src/b.ts": mutation_check.Baseline(1.0),
+    }
+    seen_specs: list[tuple[str, ...]] = []
+    stub_ran: list[Ran] = []
+
+    def fake_report(
+        _ts: mutation_check.Trees,
+        _tree: Path,
+        specs: tuple[str, ...],
+        _timeout: float,
+        _line: str | None = None,
+    ) -> Ran:
+        seen_specs.append(tuple(specs))
+        return stub_ran[0]
+
+    monkeypatch.setattr(mutation_check, "_report", fake_report)
+
+    # 1. Empty kill_files=() falls back to all checked target tests.
+    all_pass = Report(
+        total=3,
+        passed=3,
+        failed=0,
+        skipped=0,
+        files=("tests/a_skip.spec.ts", "tests/a_fail.spec.ts", "tests/b.spec.ts"),
+        tests=(
+            Case("tests/a_skip.spec.ts", "s", "s", "passed"),
+            Case("tests/a_fail.spec.ts", "a", "a", "passed"),
+            Case("tests/b.spec.ts", "b", "b", "passed"),
+        ),
+        load_errors=(),
+    )
+    stub_ran[:] = [Ran(Timed(0, "", 0.1), all_pass)]
+    assert mutation_check.recheck(trees, tree, [t1, t2], baselines, kill_files=()) == {}
+    assert seen_specs[-1] == ("tests/a_skip.spec.ts", "tests/a_fail.spec.ts", "tests/b.spec.ts")
+
+    # 2. Platform-skipped companion file in executed stays green when failing file passes,
+    #    but fails if companion file is missing from report.files or failing file is skipped.
+    companion_skipped = Report(
+        total=3,
+        passed=2,
+        failed=0,
+        skipped=1,
+        files=("tests/a_skip.spec.ts", "tests/a_fail.spec.ts", "tests/b.spec.ts"),
+        tests=(
+            Case("tests/a_skip.spec.ts", "s", "s", "skipped"),
+            Case("tests/a_fail.spec.ts", "a", "a", "passed"),
+            Case("tests/b.spec.ts", "b", "b", "passed"),
+        ),
+        load_errors=(),
+    )
+    reqs = {
+        "src/a.ts": ({"tests/a_skip.spec.ts", "tests/a_fail.spec.ts"}, {"tests/a_fail.spec.ts"}),
+        "src/b.ts": ({"tests/b.spec.ts"}, {"tests/b.spec.ts"}),
+    }
+    stub_ran[:] = [Ran(Timed(0, "", 0.1), companion_skipped)]
+    assert mutation_check.recheck(trees, tree, [t1, t2], baselines, reqs=reqs) == {}
+
+    missing_companion = Report(
+        total=2,
+        passed=2,
+        failed=0,
+        skipped=0,
+        files=("tests/a_fail.spec.ts", "tests/b.spec.ts"),
+        tests=(
+            Case("tests/a_fail.spec.ts", "a", "a", "passed"),
+            Case("tests/b.spec.ts", "b", "b", "passed"),
+        ),
+        load_errors=(),
+    )
+    stub_ran[:] = [Ran(Timed(0, "", 0.1), missing_companion)]
+    miss_res = mutation_check.recheck(trees, tree, [t1, t2], baselines, reqs=reqs)
+    assert set(miss_res) == {"src/a.ts"}
+    assert miss_res["src/a.ts"].problem == "its tests ran no test"
+
+    # 3. End-to-end mutate(): executed records both companion and failing file in order,
+    #    failed_files records only the failing file so platform-skipped companion passes recheck,
+    #    and TIMED_OUT with partial report falls back to full target.tests.
+    mutant = ast_engine.mutants("src/a.ts", "export const f = (n: number) => n >= 1;\n", [1])[0]
+    t1_m = mutation_check.Target(
+        "src/a.ts",
+        "export const f = (n: number) => n >= 1;\n",
+        ("tests/a_skip.spec.ts", "tests/a_fail.spec.ts"),
+        (mutant,),
+        ("m1",),
+    )
+    kill_with_companion = Report(
+        total=3,
+        passed=0,
+        failed=2,
+        skipped=1,
+        files=("tests/a_skip.spec.ts", "tests/a_fail.spec.ts", "tests/conftest.py"),
+        tests=(
+            Case("tests/a_skip.spec.ts", "s", "s", "skipped"),
+            Case("tests/a_fail.spec.ts", "a", "a", "failed", "boom"),
+            Case("tests/conftest.py", "c", "c", "failed", "boom"),
+        ),
+        load_errors=(),
+    )
+    outside_only = Report(
+        total=1,
+        passed=0,
+        failed=1,
+        skipped=0,
+        files=("tests/conftest.py",),
+        tests=(Case("tests/conftest.py", "c", "c", "failed", "boom"),),
+        load_errors=(),
+    )
+    recheck_skip_ok = Report(
+        total=2,
+        passed=1,
+        failed=0,
+        skipped=1,
+        files=("tests/a_skip.spec.ts", "tests/a_fail.spec.ts"),
+        tests=(
+            Case("tests/a_skip.spec.ts", "s", "s", "skipped"),
+            Case("tests/a_fail.spec.ts", "a", "a", "passed"),
+        ),
+        load_errors=(),
+    )
+    calls_for_mutate: list[Ran] = []
+
+    def seq_report(
+        _ts: mutation_check.Trees,
+        _tree: Path,
+        specs: tuple[str, ...],
+        _timeout: float,
+        _line: str | None = None,
+    ) -> Ran:
+        seen_specs.append(tuple(specs))
+        return calls_for_mutate.pop(0)
+
+    monkeypatch.setattr(mutation_check, "_report", seq_report)
+    seen_specs.clear()
+    calls_for_mutate[:] = [
+        Ran(Timed(0, "", 0.1), recheck_skip_ok),
+        Ran(Timed(1, "", 0.1), kill_with_companion),
+        Ran(Timed(0, "", 0.1), recheck_skip_ok),
+    ]
+    f1 = mutation_check.mutate(trees, [t1_m], {})
+    assert f1.rechecks == {}
+    assert f1.outcomes[0].kill_files == ("tests/a_skip.spec.ts", "tests/a_fail.spec.ts")
+    assert f1.outcomes[0].failed_files == ("tests/a_fail.spec.ts",)
+    assert seen_specs[-1] == ("tests/a_skip.spec.ts", "tests/a_fail.spec.ts")
+
+    calls_for_mutate[:] = [
+        Ran(Timed(0, "", 0.1), all_pass),
+        Ran(Timed(1, "", 0.1), outside_only),
+        Ran(Timed(0, "", 0.1), all_pass),
+    ]
+    f2 = mutation_check.mutate(trees, [t1_m], {})
+    assert f2.outcomes[0].kill_files == ("tests/a_skip.spec.ts", "tests/a_fail.spec.ts")
+    assert f2.outcomes[0].failed_files == ("tests/a_skip.spec.ts", "tests/a_fail.spec.ts")
+
+    calls_for_mutate[:] = [
+        Ran(Timed(0, "", 0.1), all_pass),
+        Ran(Timed(None, "timeout", 5.0), kill_with_companion),
+        Ran(Timed(0, "", 0.1), all_pass),
+    ]
+    f3 = mutation_check.mutate(trees, [t1_m], {})
+    assert f3.outcomes[0].status == mutation_check.TIMED_OUT
+    assert f3.outcomes[0].kill_files == ("tests/a_skip.spec.ts", "tests/a_fail.spec.ts")
+    assert f3.outcomes[0].failed_files == ("tests/a_skip.spec.ts", "tests/a_fail.spec.ts")
+
+    # Exhausted deadline in _try returns UNTESTED without running the mutant.
+    from dataclasses import replace as dc_replace
+
+    def _ok_base(*_args: object) -> mutation_check.Baseline:
+        return mutation_check.Baseline(1.0)
+
+    expired = dc_replace(trees, deadline=0.0)
+    monkeypatch.setattr(mutation_check, "_baseline", _ok_base)
+    f4 = mutation_check.mutate(expired, [t1_m], {})
+    assert f4.outcomes[0].status == mutation_check.UNTESTED

@@ -21,12 +21,18 @@ def _unit_specs(names: Iterable[str]) -> list[str]:
     return sorted(name for name in names if not related.is_integration(name))
 
 
-def test_files(context: Context) -> list[str]:
+def _importers(ctx: Context, files: Sequence[str], prod: Sequence[str]) -> related.Graph:
+    return related.importers(ctx.root, files) if prod else {}
+
+
+def test_files(
+    context: Context, files: Sequence[str] | None = None, graph: related.Graph | None = None
+) -> list[str]:
     """The changed test files and the test files about the changed product files, sorted."""
-    files = dep_checks.source_files(context)
+    files = list(files) if files is not None else dep_checks.source_files(context)
     is_test = matches_any(context.settings.test_globs)
     product = [name for name in context.files if not is_test(name)]
-    graph: related.Graph = related.importers(context.root, files) if product else {}
+    graph = _importers(context, files, product) if graph is None else graph
     found = set(context.tests)
     for name in product:
         found.update(related.related_specs(context.root, name, files, is_test, graph))
@@ -84,7 +90,9 @@ def verdict(runs: Sequence[Outcomes], tests: Sequence[str]) -> Result:
     return Result(NAME, "pass", detail, facts=facts)
 
 
-def check(context: Context) -> Result:
+def check(
+    context: Context, files: Sequence[str] | None = None, graph: related.Graph | None = None
+) -> Result:
     """Run the changed test files and the tests about the changed product files `repeatCount`
     times through `commands.scenarioTest` and compare the outcome of every test."""
     line = scenario_line(context)
@@ -92,7 +100,7 @@ def check(context: Context) -> Result:
         return Result(NAME, "skip", NO_COMMAND)
     if not context.tests:
         return Result(NAME, "skip", "no changed test file")
-    tests = test_files(context)
+    tests = test_files(context, files, graph)
     if not tests:
         return Result(NAME, "skip", "no changed unit test file")
     runs: list[Outcomes] = []

@@ -262,3 +262,65 @@ def test_integration_and_e2e_tests_are_excluded_from_unit_repeat(
 
     assert passed.code == 0
     assert json.loads(passed.out)["checks"][0]["files"] == ["tests/unit/cart.spec.ts"]
+
+
+def test_unit_repeat_uses_cached_files_and_graph_and_runs_all_passes(
+    python_repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gauntlet import config, dep_checks, gate_checks, related
+    from gauntlet.test_reports import Case, Report
+
+    cmd = "pytest -q --junitxml={out} {tests}"
+    publish(python_repo, settings(commands={"scenarioTest": cmd}, repeatCount=3))
+    story(
+        python_repo,
+        {
+            "src/shop/cart.py": "def total(x: int) -> int:\n    return x + 1\n",
+            "tests/test_cart.py": (
+                "from shop.cart import total\ndef test_ok() -> None:\n    assert total(1) == 2\n"
+            ),
+        },
+    )
+    cfg = config.load(python_repo.root)
+    scratch = tmp_path / "ur"
+    scratch.mkdir()
+    ctx = gate_checks.context(python_repo.root, cfg, "origin/main", scratch)
+    files = tuple(dep_checks.source_files(ctx))
+    graph = related.importers(ctx.root, files)
+    fresh_report = Report(
+        total=1,
+        passed=1,
+        failed=0,
+        skipped=0,
+        files=("tests/test_cart.py",),
+        tests=(Case("tests/test_cart.py", "test_ok", "tests.test_cart::test_ok", "passed"),),
+        load_errors=(),
+    )
+    seen_runs: list[int] = []
+
+    def fake_run(_ctx: object, _line: str, _tests: object, number: int) -> Report:
+        seen_runs.append(number)
+        return fresh_report
+
+    def boom(*_args: object) -> object:
+        raise AssertionError("should reuse cached files and graph")
+
+    monkeypatch.setattr(unit_repeat, "_run", fake_run)
+    monkeypatch.setattr(dep_checks, "source_files", boom)
+    monkeypatch.setattr(related, "importers", boom)
+
+    res = unit_repeat.check(ctx, files=files, graph=graph)
+    assert res.status == "pass"
+    assert seen_runs == [1, 2, 3]
+
+    # Test-only branch with graph=None skips related.importers (returns {}).
+    test_only_ctx = gate_checks.Context(
+        ctx.root,
+        cfg,
+        ctx.base,
+        ("tests/test_cart.py",),
+        ("tests/test_cart.py",),
+        ("tests/test_cart.py",),
+        scratch,
+    )
+    assert unit_repeat.test_files(test_only_ctx, files=files) == ["tests/test_cart.py"]

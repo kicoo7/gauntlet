@@ -6,7 +6,8 @@ line does not test it."""
 import secrets
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -75,6 +76,11 @@ DEPS_NOTE = (
 _ENV = {"PYTHONDONTWRITEBYTECODE": "1"}
 
 type Lines = Mapping[str, Sequence[tuple[int, int]]]
+type _OptFiles = Sequence[str] | None
+type _OptGraph = related.Graph | None
+type _Reqs = Mapping[str, tuple[AbstractSet[str], AbstractSet[str]]] | None
+type _Bases = Mapping[str, Baseline]
+type _OneReqs = dict[str, tuple[dict[str, None], set[str]]]
 
 
 @dataclass(frozen=True)
@@ -99,6 +105,8 @@ class Outcome(NamedTuple):
     status: str
     approval: str
     tree: Path | None = None
+    kill_files: tuple[str, ...] = ()
+    failed_files: tuple[str, ...] = ()
 
 
 class Baseline(NamedTuple):
@@ -134,6 +142,7 @@ class Trees:
     deadline: float
     groups: Groups
     mutant_line: str = ""
+    raw_line: str = ""
 
     def left(self) -> float:
         return self.deadline - time.monotonic()
@@ -203,7 +212,9 @@ def _mutants(context: Context, lines: Lines) -> dict[str, tuple[str, list[Mutant
     return found
 
 
-def targets(context: Context, lines: Lines) -> list[Target]:
+def targets(
+    context: Context, lines: Lines, files: _OptFiles = None, graph: _OptGraph = None
+) -> list[Target]:
     """The files to mutate, each with its mutants and the tests about it: the related test
     files, or every changed test file when none is related. `lines` are the changed lines of
     the product files, as the coverage check takes them. Raises SyntaxEngineError for a file
@@ -211,9 +222,9 @@ def targets(context: Context, lines: Lines) -> list[Target]:
     found = _mutants(context, lines)
     if not found:
         return []
-    files = dep_checks.source_files(context)
+    files = list(files) if files is not None else dep_checks.source_files(context)
     is_test = matches_any(context.settings.test_globs)
-    graph = related.importers(context.root, files)
+    graph = graph if graph is not None else related.importers(context.root, files)
     made: list[Target] = []
     for file, (text, mutants) in found.items():
         tests = (
@@ -355,6 +366,20 @@ def status(ran: Ran) -> str:
     return KILLED if _failed(ran.report) else SURVIVED
 
 
+def _allowed(names: Iterable[str], allowed: set[str], fallback: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(f for f in names if f in allowed)) or fallback
+
+
+def _kill_files(target: Target, ran: Ran, found: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    if found not in _KILLS:
+        return (), ()
+    if found == TIMED_OUT or ran.report is None:
+        return target.tests, target.tests
+    allowed = set(target.tests)
+    executed = _allowed(ran.report.files, allowed, target.tests)
+    return executed, _allowed(test_reports.failed_files(ran.report), allowed, executed)
+
+
 def _try(trees: Trees, job: Job) -> Outcome:
     target, mutant, approval, most = job
     left = trees.left()
@@ -365,7 +390,10 @@ def _try(trees: Trees, job: Job) -> Outcome:
     )
     found = status(ran)
     cut_short = found == TIMED_OUT and left < most
-    return Outcome(target.file, mutant, UNTESTED if cut_short else found, approval, tree)
+    if cut_short:
+        return Outcome(target.file, mutant, UNTESTED, approval, tree)
+    ex, fl = _kill_files(target, ran, found)
+    return Outcome(target.file, mutant, found, approval, tree, ex, fl)
 
 
 def limit(found: Baseline) -> float:
@@ -389,19 +417,68 @@ def _each[T, R](trees: Trees, items: Sequence[T], work: Callable[[T], R]) -> lis
         pool.shutdown(wait=False, cancel_futures=True)
 
 
-def recheck(
-    trees: Trees, tree: Path, checked: Sequence[Target], baselines: Mapping[str, Baseline]
+def _recheck_ran(
+    trees: Trees, tree: Path, checked: Sequence[Target], kill_files: _OptFiles, timeout: float
+) -> Ran:
+    with trees.groups.held() as going:
+        if not going:
+            return Ran(None, None)
+    raw = kill_files if kill_files else (f for t in checked for f in t.tests)
+    return _report(trees, tree, tuple(dict.fromkeys(raw)), timeout)
+
+
+def _bad_files(ran: Ran, found: Baseline) -> set[str] | None:
+    if ran.timed is None or ran.timed.code is None or ran.report is None:
+        return None
+    bad = set(test_reports.failed_files(ran.report))
+    return None if found.problem is not None and not bad else bad
+
+
+def _target_err(
+    t: Target, ran: Ran, bad: set[str], passed: set[str], reqs: _Reqs, found: Baseline
+) -> Baseline | None:
+    tests = set(t.tests)
+    if bad & tests:
+        return found
+    assert ran.report is not None and ran.timed is not None
+    req_e, req_f = reqs.get(t.file, (tests, tests)) if reqs else (tests, tests)
+    if req_e <= set(ran.report.files) and req_f <= passed:
+        return None
+    return Baseline(ran.timed.seconds, "its tests ran no test", _printed(ran))
+
+
+def _per_target(
+    checked: Sequence[Target], ran: Ran, bad: set[str], found: Baseline, reqs: _Reqs
 ) -> dict[str, Baseline]:
-    """Run the tests of each target without a mutant in `tree` once its mutants ran there,
-    and return the runs that do not pass by file."""
-    failed: dict[str, Baseline] = {}
-    for target in checked:
-        most, left = limit(baselines[target.file]), trees.left()
-        ran = run_at(trees, tree, target, target.text, min(most, left)) if left > 0 else None
-        found = _measured(ran, left < most) if ran is not None else Baseline(0.0, UNTESTED)
-        if found.problem is not None:
-            failed[target.file] = found
-    return failed
+    assert ran.report is not None
+    passed = {c.file for c in ran.report.tests if c.status == "passed"}
+    return {t.file: e for t in checked if (e := _target_err(t, ran, bad, passed, reqs, found))}
+
+
+def _recheck_failed(
+    checked: Sequence[Target], ran: Ran, cut: bool, reqs: _Reqs = None
+) -> dict[str, Baseline]:
+    found = _measured(ran, cut)
+    bad = _bad_files(ran, found)
+    if bad is None or (bad - {f for t in checked for f in t.tests}):
+        return {t.file: found for t in checked}
+    return _per_target(checked, ran, bad, found, reqs)
+
+
+def recheck(
+    trees: Trees,
+    tree: Path,
+    checked: Sequence[Target],
+    baselines: _Bases,
+    kill_files: _OptFiles = None,
+    reqs: _Reqs = None,
+) -> dict[str, Baseline]:
+    """Run deduplicated executed killing specs unmutated in `tree`, returning failing runs."""
+    most, left = sum(limit(baselines[t.file]) for t in checked), trees.left()
+    if left <= 0:
+        return {t.file: Baseline(0.0, UNTESTED) for t in checked}
+    ran = _recheck_ran(trees, tree, checked, kill_files, min(most, left))
+    return _recheck_failed(checked, ran, left < most, reqs)
 
 
 def _dropped(outcome: Outcome, failed: Mapping[Path, Mapping[str, Baseline]]) -> Outcome:
@@ -412,20 +489,45 @@ def _dropped(outcome: Outcome, failed: Mapping[Path, Mapping[str, Baseline]]) ->
     return outcome._replace(status=UNTESTED if cut else UNCONFIRMED)
 
 
+def _tree_kills(by_file: Mapping[str, Target], outcomes: Sequence[Outcome]) -> dict[Path, _OneReqs]:
+    per_tree: dict[Path, _OneReqs] = {}
+    for o in outcomes:
+        if o.status in _KILLS and o.tree is not None:
+            ex = o.kill_files or by_file[o.file].tests
+            seen, bad = per_tree.setdefault(o.tree, {}).setdefault(o.file, ({}, set()))
+            seen.update(dict.fromkeys(ex))
+            bad.update(o.failed_files or ex)
+    return per_tree
+
+
+def _recheck_one(
+    sc: Trees, by_f: Mapping[str, Target], base: _Bases, tree: Path, raw: _OneReqs
+) -> tuple[Path, dict[str, Baseline]]:
+    specs = tuple(dict.fromkeys(s for ex, _ in raw.values() for s in ex))
+    reqs = {f: (set(ex), fl) for f, (ex, fl) in raw.items()}
+    return tree, recheck(sc, tree, [by_f[f] for f in raw], base, specs, reqs)
+
+
+def _run_rechecks(
+    trees: Trees, found: Sequence[Target], outcomes: list[Outcome], base: _Bases
+) -> dict[Path, dict[str, Baseline]]:
+    by_f = {t.file: t for t in found}
+    per_tree = _tree_kills(by_f, outcomes)
+    if not per_tree:
+        return {}
+    share = max(1, workers.usable_cpus() // len(per_tree))
+    line, env = workers.capped(trees.raw_line or trees.line, trees.context.root, share)
+    sc = replace(trees, line=line, envs={t: {**e, **env} for t, e in trees.envs.items()})
+    return dict(_each(trees, list(per_tree.items()), lambda p: _recheck_one(sc, by_f, base, *p)))
+
+
 def _confirmed(
     trees: Trees, found: Sequence[Target], outcomes: list[Outcome], baselines: dict[str, Baseline]
 ) -> Findings:
     """Drop the kills of a tree whose tests no longer pass without a mutant once the mutants
     ran there: a test that fails on what earlier runs left behind kills every mutant."""
-    killed: dict[Path, list[Target]] = {}
-    for target in found:
-        for tree in dict.fromkeys(
-            o.tree for o in outcomes if o.file == target.file and o.status in _KILLS
-        ):
-            if tree is not None:
-                killed.setdefault(tree, []).append(target)
-    checks = _each(trees, list(killed.items()), lambda pair: recheck(trees, *pair, baselines))
-    failed = dict(zip(killed, checks, strict=True))
+    failed = _run_rechecks(trees, found, outcomes, baselines)
+    checks = list(failed.values())
     rechecks = {
         file: run for runs in checks for file, run in runs.items() if run.problem != UNTESTED
     }
@@ -471,7 +573,7 @@ def run(context: Context, line: str, found: Sequence[Target]) -> Findings:
         for tree in made:
             free.put(tree)
         envs = {tree: {**env, **_ENV, **_tree_env(context, tree)} for tree in made}
-        trees = Trees(context, capped, envs, free, deadline, Groups(), mutant_capped)
+        trees = Trees(context, capped, envs, free, deadline, Groups(), mutant_capped, line)
         return mutate(trees, found, stale)
     finally:
         mutation_trees.remove_trees(context.root, names, settings.dep_dirs)
@@ -634,7 +736,7 @@ def verdict(scope: Scope, found: Sequence[Target], findings: Findings) -> Result
     return Result(NAME, "pass", detail, approvals=used, facts=facts)
 
 
-def check(scope: Scope, lines: Lines) -> Result:
+def check(scope: Scope, lines: Lines, files: _OptFiles = None, graph: _OptGraph = None) -> Result:
     """Every mutant of the changed lines of the product code is killed by the tests about its
     file, or approved by the user as one no test can catch."""
     context = scope.context
@@ -644,7 +746,7 @@ def check(scope: Scope, lines: Lines) -> Result:
     if not lines:
         return Result(NAME, "skip", "no added line in a changed source file")
     try:
-        found = targets(context, lines)
+        found = targets(context, lines, files, graph)
     except ast_engine.SyntaxEngineError as error:
         return ast_engine.failed_check(NAME, error)
     if not found:

@@ -11,14 +11,7 @@ from gauntlet.anticheat import Scope, many
 from gauntlet.ast_engine import Function
 from gauntlet.ast_engine.syntax import Parsed, first_line, last_line, parse
 from gauntlet.coverage_reports import Coverage
-from gauntlet.errors import UsageError
-from gauntlet.gate_checks import (
-    Context,
-    Result,
-    is_test_support,
-    matches_any,
-    product_support_files,
-)
+from gauntlet.gate_checks import Context, Result, is_test_support, matches_any
 from gauntlet.test_runs import Run
 
 COVERAGE = "coverage"
@@ -76,47 +69,44 @@ def read_report(context: Context, run: Callable[[], Run | str]) -> Coverage | No
         return NoReport(f"{name} cannot be read as a coverage report: {error}")
 
 
+def _importers(src: Sequence[str], is_test: Callable[[str], bool], prom: set[str]) -> set[str]:
+    return {n for n in src if not is_test(n) and (not is_test_support(n) or n in prom)}
+
+
+def _edge_tests(edges: Sequence[ast_engine.Edge], imp: set[str], want: set[str]) -> set[str]:
+    return {e.target for e in edges if not e.type_only and e.source in imp and e.target in want}
+
+
 def _product_imported(
-    context: Context, is_test: Callable[[str], bool]
+    ctx: Context,
+    is_test: Callable[[str], bool],
+    files: Sequence[str] | None,
+    scan: dep_checks.ImportScan | None,
 ) -> tuple[set[str], set[str]]:
     """(changed test-glob files, changed test-support files) reachable via runtime imports from
     any non-test, non-support, non-story source file in the checkout (changed or unchanged)."""
-    changed_special = {name for name in context.files if is_test(name) or is_test_support(name)}
-    if not changed_special:
+    if not any(is_test(n) or is_test_support(n) for n in ctx.files):
         return set(), set()
-    all_sources = dep_checks.source_files(context)
-    promoted = set(product_support_files(context.root, context.settings, all_sources))
-    importers = [
-        name
-        for name in all_sources
-        if not is_test(name)
-        and (not is_test_support(name) or name in promoted)
-        and ast_engine.supported(name)
-    ]
-    imported_tests: set[str] = set()
-    for path in importers:
-        try:
-            edges = ast_engine.resolve_imports(context.root, [path])
-        except (ast_engine.SyntaxEngineError, UsageError):
-            continue
-        for edge in edges:
-            if not edge.type_only and is_test(edge.target) and edge.target in changed_special:
-                imported_tests.add(edge.target)
-    return imported_tests, promoted
+    sources = dep_checks.source_files(ctx) if files is None else files
+    resolved = dep_checks.scan_imports(ctx.root, sources) if scan is None else scan
+    promoted = set(dep_checks.promoted_from_edges(ctx.root, ctx.settings, sources, resolved))
+    wanted = set(filter(is_test, ctx.files))
+    return _edge_tests(resolved.edges, _importers(sources, is_test, promoted), wanted), promoted
 
 
-def changed_lines(context: Context) -> dict[str, list[tuple[int, int]]]:
+def _is_product(n: str, test: Callable[[str], bool], tests: set[str], prom: set[str]) -> bool:
+    return (not test(n) or n in tests) and (not is_test_support(n) or n in prom)
+
+
+def changed_lines(
+    context: Context, files: Sequence[str] | None = None, scan: dep_checks.ImportScan | None = None
+) -> dict[str, list[tuple[int, int]]]:
     """{file: [(first, last), ...]} of the lines the branch added to the changed source files
     that are product code (excluding test-support files not imported by product, and including
     test-glob files imported at runtime by product code)."""
     is_test = matches_any(context.settings.test_globs)
-    imported_tests, promoted = _product_imported(context, is_test)
-    files = [
-        name
-        for name in context.files
-        if (not is_test(name) or name in imported_tests)
-        and (not is_test_support(name) or name in promoted)
-    ]
+    imported_tests, promoted = _product_imported(context, is_test, files, scan)
+    files = [n for n in context.files if _is_product(n, is_test, imported_tests, promoted)]
     if not files:
         return {}
     ranges = git_ops.changed_lines(context.root, context.base)

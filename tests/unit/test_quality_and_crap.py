@@ -1048,3 +1048,171 @@ def test_aa4_runtime_code_in_dts_file_fails_coverage_when_absent_from_report(
     res = only(run_cli, js_repo, "coverage")
     assert res.code == 1
     assert "src/rate.d.ts" in res.out
+
+
+def test_promoted_from_edges_session_cache_and_bridge_fallback(
+    js_repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from gauntlet import config, coverage_checks, dep_checks, gate_checks, quality
+    from gauntlet.anticheat import Scope
+    from gauntlet.ast_engine import Edge
+    from gauntlet.baseline import BaseImports, Baseline, BaseTests, BaseTypes
+
+    # 1. promoted_from_edges skips tests, support, and story seeds; BFS stops at tests and cycles.
+    edges = (
+        Edge("src/app.ts", "tests/support/h1.ts", "./h1", 1),
+        Edge("tests/support/h1.ts", "tests/support/h2.ts", "./h2", 1),
+        Edge("tests/support/h2.ts", "tests/support/h1.ts", "./h1", 1),
+        Edge("tests/support/h1.ts", "tests/a.spec.ts", "./a", 1),
+        Edge("tests/a.spec.ts", "tests/support/from_test.ts", "./ft", 1),
+        Edge("src/btn.stories.ts", "src/__mocks__/btn.ts", "./btn", 1),
+        Edge("tests/support/orphan.ts", "tests/support/from_orphan.ts", "./fo", 1),
+    )
+    cfg0 = config.load(js_repo.root)
+    seeds = (
+        "src/app.ts",
+        "tests/a.spec.ts",
+        "src/btn.stories.ts",
+        "tests/support/orphan.ts",
+    )
+    scan0 = dep_checks.ImportScan(
+        edges,
+        {},
+        frozenset(
+            {
+                "src/app.ts",
+                "tests/support/h1.ts",
+                "tests/support/h2.ts",
+                "tests/a.spec.ts",
+                "src/btn.stories.ts",
+                "tests/support/orphan.ts",
+            }
+        ),
+    )
+    promoted = dep_checks.promoted_from_edges(js_repo.root, cfg0, seeds, scan0)
+    assert promoted == frozenset({"tests/support/h1.ts", "tests/support/h2.ts"})
+
+    # 2. Session.importers excludes type-only and self-imports; bridge.js outside sourceExts
+    #    still resolves on demand; unsupported/missing/broken bridges are skipped cleanly;
+    #    dep_checks(scan=None) and coverage_checks(files=None, scan=None) both work.
+    publish(js_repo, settings(sourceExts=[".ts"]))
+    story(
+        js_repo,
+        {
+            "src/a.ts": (
+                'import type { OnlyT } from "./types_only";\n'
+                'import { selfRef } from "./a";\n'
+                'import { run } from "./b";\n'
+                'import { bridge } from "./bridge.js";\n'
+                "export const selfRef = (x: OnlyT) => run(x) + bridge();\n"
+            ),
+            "src/types_only.ts": "export type OnlyT = number;\n",
+            "src/b.ts": "export const run = (x: number) => x + 1;\n",
+            "src/bridge.js": (
+                'import { secret } from "../tests/support/hidden.ts";\n'
+                "export const bridge = () => secret();\n"
+            ),
+            "src/data.json": '{"ok": true}\n',
+            "src/bad_bridge.js": "export const = ;\n",
+            "tests/support/hidden.ts": "export const secret = () => 42;\n",
+            "tests/support/only_support.ts": "export const helper = () => 1;\n",
+        },
+    )
+    cfg = config.load(js_repo.root)
+    scratch = tmp_path / "q"
+    scratch.mkdir()
+    ctx = gate_checks.context(js_repo.root, cfg, "origin/main", scratch)
+    session = quality.Session(Scope(ctx, frozenset(), None))
+    assert "src/bridge.js" not in session.source_files
+    assert session.importers.get("src/b.ts") == frozenset({"src/a.ts"})
+    assert "src/types_only.ts" not in session.importers
+    assert "src/a.ts" not in session.importers
+    # dep_checks(scan=None) catches the self-import cycle in src/a.ts while using the non-scan path.
+    assert dep_checks.check(Scope(ctx, frozenset(), None)).status == "fail"
+
+    lines_default = coverage_checks.changed_lines(ctx)
+    assert "src/a.ts" in lines_default
+    assert "tests/support/hidden.ts" in lines_default
+    assert "tests/support/only_support.ts" not in lines_default
+
+    extra_scan = dep_checks.ImportScan(
+        (
+            Edge("src/a.ts", "src/data.json", "./data.json", 1),
+            Edge("src/a.ts", "src/missing.js", "./missing.js", 2),
+            Edge("src/a.ts", "src/bad_bridge.js", "./bad_bridge.js", 3),
+        ),
+        {},
+        frozenset({"src/a.ts"}),
+    )
+    assert dep_checks.promoted_from_edges(ctx.root, cfg, ("src/a.ts",), extra_scan) == frozenset()
+
+    # 3. Co-located test files imported only via `import type` or only by another test file
+    #    must NOT be promoted to product code (kills _importers and _edge_tests mutants).
+    js_repo.write("src/only_type.spec.ts", "export type SpecT = string;\n")
+    js_repo.write("src/peer_b.spec.ts", "export const peerVal = 1;\n")
+    js_repo.write(
+        "src/peer_a.spec.ts",
+        'import { peerVal } from "./peer_b.spec";\nexport const checkPeer = () => peerVal;\n',
+    )
+    js_repo.write(
+        "src/b.ts",
+        'import type { SpecT } from "./only_type.spec";\n'
+        "export const run = (x: number, _s?: SpecT) => x + 1;\n",
+    )
+    js_repo.commit("Add type-only and test-to-test imports of co-located specs")
+    ctx2 = gate_checks.context(js_repo.root, cfg, "origin/main", scratch)
+    lines2 = coverage_checks.changed_lines(ctx2)
+    assert "src/only_type.spec.ts" not in lines2
+    assert "src/peer_b.spec.ts" not in lines2
+
+    # 4. Concurrent access computes Session RLock caches exactly once.
+    conc_session = quality.Session(Scope(ctx2, frozenset(), None))
+    counts = {"sources": 0, "scan": 0, "lines": 0}
+    orig_sources = dep_checks.source_files
+    orig_scan = dep_checks.scan_imports
+    orig_lines = coverage_checks.changed_lines
+
+    def count_sources(c: gate_checks.Context) -> list[str]:
+        counts["sources"] += 1
+        return orig_sources(c)
+
+    def count_scan(root: Path, fs: list[str] | tuple[str, ...]) -> dep_checks.ImportScan:
+        counts["scan"] += 1
+        return orig_scan(root, fs)
+
+    def count_lines(
+        c: gate_checks.Context,
+        fs: list[str] | tuple[str, ...] | None = None,
+        sc: dep_checks.ImportScan | None = None,
+    ) -> dict[str, list[tuple[int, int]]]:
+        counts["lines"] += 1
+        return orig_lines(c, fs, sc)
+
+    monkeypatch.setattr(dep_checks, "source_files", count_sources)
+    monkeypatch.setattr(dep_checks, "scan_imports", count_scan)
+    monkeypatch.setattr(coverage_checks, "changed_lines", count_lines)
+    barrier = threading.Barrier(4)
+
+    def worker(_i: int) -> tuple[object, object, object]:
+        barrier.wait()
+        return conc_session.source_files, conc_session.importers, conc_session.lines
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(worker, range(4)))
+    assert counts == {"sources": 1, "scan": 1, "lines": 1}
+
+    # 5. Changed broken file is NOT excused even if listed in base.unparsed.
+    js_repo.write("src/broken.ts", "export const = ;\n")
+    js_repo.commit("Add broken file")
+    ctx3 = gate_checks.context(js_repo.root, cfg, "origin/main", scratch)
+    base_with_broken = Baseline(
+        "0" * 40, True, 0.0, BaseTests(), BaseTypes(), BaseImports(unparsed=("src/broken.ts",))
+    )
+    broken_session = quality.Session(Scope(ctx3, frozenset(), None), base_with_broken)
+    assert "src/broken.ts" in broken_session.import_scan.errors
+    deps_res = quality.check(quality.DEPS, broken_session)
+    assert deps_res.status == "fail"
+    assert "src/broken.ts" in deps_res.detail
