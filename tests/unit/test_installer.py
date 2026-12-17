@@ -135,6 +135,7 @@ def test_s6_installing_keeps_other_settings_and_adds_the_hooks_once(
 def test_s6_an_empty_settings_file_takes_the_hooks(js_repo: Repo) -> None:
     merged = json.loads(installer.merge_settings(" ", "gauntlet-next guard"))
     assert list(merged["hooks"]) == [event for event, _ in installer.EVENTS]
+    assert merged["hooks"]["PreToolUse"][0]["matcher"] == ".*"
 
 
 @pytest.mark.parametrize("text", ["not json", "[]", '{"hooks": []}', '{"hooks": {"Stop": {}}}'])
