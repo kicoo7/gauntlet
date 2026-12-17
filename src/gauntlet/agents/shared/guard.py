@@ -10,9 +10,9 @@ from typing import NamedTuple, cast
 
 from gauntlet import approvals, config, git_ops, state
 from gauntlet import plan as plan_file
-from gauntlet.agents.shared import commands, records, roles
+from gauntlet.agents.shared import commands, contracts, records, roles
 from gauntlet.errors import EXIT_OK, UsageError
-from gauntlet.memory import story
+from gauntlet.memory import episodes, story
 
 PREFIX = "gauntlet-next guard: "
 BLOCK, MAX_PAYLOAD, GO_ON = 2, 1 << 20, "go on"
@@ -20,6 +20,7 @@ _HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")
 _SETTINGS = ("user_settings", "project_settings", "local_settings")
 _VERBS: dict[str | None, str] = {"Bash": "run a command that names"}
 _POST = ("PostToolUse", "PostToolUseFailure")
+_REVIEWERS = ("gauntlet-plan-reviewer", "gauntlet-code-reviewer")
 _OFF = " turns Gauntlet's hooks off"
 _LEAVE = "only gauntlet-next commands change Gauntlet's records, approvals and hook settings"
 
@@ -169,9 +170,41 @@ def never_by_agent(call: Call) -> str | None:
     return f"{call.who} may not {denial}" if denial else None
 
 
+def _is_push_or_pr(cmd: commands.Command, root: Path) -> bool:
+    if commands.is_push(cmd, root):
+        return True
+    return cmd.program == "gh" and cmd.args[:2] in (("pr", "create"), ("pr", "ready"))
+
+
+def push_rule(call: Call) -> str | None:
+    if call.tool != "Bash" or not story_active(call.root):
+        return None
+    if not any(_is_push_or_pr(cmd, call.root) for cmd in commands.split(call.command)):
+        return None
+    reason = contracts.before_push(call.root)
+    return f"{call.who} may not push or open a pull request: {reason}" if reason else None
+
+
+def _is_reviewer_target(root: Path, target: str) -> bool:
+    if target.startswith(_REVIEWERS):
+        return True
+    return any(e.agent_type in _REVIEWERS and e.agent_id == target for e in records.events(root))
+
+
+def resume_rule(call: Call) -> str | None:
+    if call.tool != "SendMessage":
+        return None
+    target = call.input.get("to")
+    if isinstance(target, str) and target and _is_reviewer_target(call.root, target):
+        return f"{call.who} may not resume reviewer {target}: start a fresh reviewer subagent"
+    return None
+
+
 PRE_TOOL_RULES: tuple[Callable[[Call], str | None], ...] = (
     protected_paths,
     never_by_agent,
+    push_rule,
+    resume_rule,
 )
 
 
@@ -180,13 +213,41 @@ def _head(root: Path) -> str | None:
     return out.strip() if out else None
 
 
-def _event(call: Call, kind: str, plan_hash: str | None = None, commits: object = ()) -> None:
+def _event(
+    call: Call,
+    kind: str,
+    plan_hash: str | None = None,
+    commits: object = (),
+    role: str | None = None,
+    verdict: str | None = None,
+) -> None:
     branch, head = git_ops.current_branch(call.root), _head(call.root)
     who = (call.session, call.agent_id, call.agent_type)
     found = cast(tuple[tuple[str, str], ...], commits)
     records.append(
-        call.root, records.Event(state.now(), kind, *who, branch, head, plan_hash, found)
+        call.root,
+        records.Event(state.now(), kind, *who, branch, head, plan_hash, found, role, verdict),
     )
+
+
+def _receipt_verdict(role: roles.Role, line: str) -> str | None:
+    cmd = commands.one_command(line)
+    if (
+        cmd is None
+        or cmd.unknown
+        or (cmd.program, *cmd.args[:2]) != ("gauntlet-next", "receipt", "record")
+    ):
+        return None
+    verdict = commands.flag(cmd.args, "verdict")
+    allowed = episodes.VERDICTS.get(role.key, ())
+    return verdict if commands.flag(cmd.args, "role") == role.key and verdict in allowed else None
+
+
+def record_receipt(call: Call) -> None:
+    if (role := roles.by_agent_type(call.agent_type)) is None:
+        return
+    if verdict := _receipt_verdict(role, call.command):
+        _event(call, "receipt", role=role.key, verdict=verdict)
 
 
 def _plan_hash(root: Path) -> str | None:
@@ -308,9 +369,15 @@ def _config(call: Call) -> tuple[int, str, str]:
     return BLOCK, refused, f"undo the change in {refused.removesuffix(_OFF)}, or ask the user"
 
 
+def _post_bash(call: Call) -> None:
+    record_commits(call)
+    if call.event == "PostToolUse":
+        record_receipt(call)
+
+
 def _record(call: Call) -> tuple[int, str, str]:
     if call.event in _POST and call.tool == "Bash":
-        record_commits(call)
+        _post_bash(call)
     elif call.event == "SubagentStart":
         record_subagent(call, "start")
     elif call.event == "SubagentStop" and roles.by_agent_type(call.agent_type):

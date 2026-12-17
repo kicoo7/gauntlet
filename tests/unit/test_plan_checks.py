@@ -3,6 +3,9 @@ import json
 import pytest
 
 from gauntlet import gate, plan_checks
+from gauntlet.config import Memory
+from gauntlet.memory import episodes
+from gauntlet.memory.episodes import Handoff
 from gauntlet.plan import parse
 from tests.conftest import JS_FILES, Repo, Result, RunCli, check_lines
 from tests.stories import (
@@ -132,7 +135,19 @@ def test_a_story_that_keeps_to_its_plan_passes_every_plan_check_in_gate_order(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     discount_story(js_repo, **{"src/cart.ts": CART + "// uses the discount\n"})
-    approve(js_repo, planHash=parse(SKILL_PLAN).content_hash)
+    plan_hash = parse(SKILL_PLAN).content_hash
+    head = js_repo.head()
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(1.0, BRANCH, 1, "planner", "done", "p1", "plan", head, plan_hash, None),
+        Memory(),
+    )
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(2.0, BRANCH, 1, "plan-reviewer", "approved", "r1", "ok", head, plan_hash, None),
+        Memory(),
+    )
+    approve(js_repo, planHash=plan_hash)
 
     result = run_cli("gate", cwd=js_repo.root)
 
@@ -151,8 +166,8 @@ def test_a_story_that_keeps_to_its_plan_passes_every_plan_check_in_gate_order(
 def test_the_plan_checks_are_named_in_the_order_the_gate_runs_them() -> None:
     assert plan_checks.NAMES == ("plan", "plan-unchanged", "plan-drift", "part-size")
     assert gate.CHECKS[8:13] == tuple(NAMES)
-    assert gate.ONLY[:-1] == gate.CHECKS
-    assert gate.ONLY[-1] == "review-quotes"
+    assert gate.ONLY[:-2] == gate.CHECKS
+    assert gate.ONLY[-2:] == ("review-quotes", "review-receipt")
 
 
 @pytest.mark.parametrize("name", NAMES)

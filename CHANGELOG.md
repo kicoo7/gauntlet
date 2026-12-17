@@ -27,6 +27,7 @@ This document tracks what has been implemented in `gauntlet-next`, what changed 
 | **Wave 1 Part 1a** | — | Added episodic memory (`episode add\|list`), handoff receipts (`receipt record`), shared story key (`memory/story.py`), and `memory` config caps. |
 | **Wave 1 Part 1b** | — | Added passing full gate-run recording (`memory/gate_runs.py` + `gate.py`) and shared shell command-line parser (`agents/shared/commands.py`). |
 | **Wave 1 Part 2** | — | Added shared role table (`roles.py`), hook records store (`records.py`), and `gauntlet-next guard` (`guard.py`) to record role subagent starts/stops and commit patch-ids, refuse edits/commands touching Gauntlet state, refuse agent `approve`/`guard`/`--no-verify`/`gh pr merge`, and block settings reloads that disable hooks. |
+| **Wave 2 Part 3** | — | Added `protocol.receipts` config, `role-receipts` and `--only review-receipt` gate checks (`contracts.py`), `unattributed-commit:<sha12>` approvals, host receipt binding, push/PR and reviewer-resume guard rules, and Planner / Plan Reviewer prompts. |
 
 ---
 

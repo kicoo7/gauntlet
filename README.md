@@ -68,6 +68,7 @@ Gauntlet reads `.gauntlet.json` from the root of the repository it runs in. Ever
 | `coderTokenCap` | `1000000` | Tokens of the Coder in one part beyond which the story stops |
 | `memory` | `{"maxRepeats": 2, "maxPlanRounds": 2, "digestChars": 3200, "handoffChars": 3200}` | Loop, plan-round, digest, and handoff-summary caps read from the base commit. See [Episodes and receipts](#episodes-and-receipts) |
 | `setupMaxAgeDays` | `3` | Days since setup ran after which changed source files make setup stale. See [The freshness check](#the-freshness-check) |
+| `protocol` | `{"receipts": "agent"}` | Role-receipt mode (`agent` or `hooks`) read from the base commit; an install record always activates `hooks`. See [The role checks](#the-role-checks) |
 
 Keys Gauntlet does not know are kept. A value of the wrong type stops the command with a message that names the key. A key named `model` or `models` is refused: a repository never pins a model.
 
@@ -454,6 +455,12 @@ The check fails when the file is missing or is no such object, and for each bug 
 PASS review-quotes: 3 bugs, all quote a changed line
 FAIL review-quotes: 1 of 3 bugs without a quote of a changed line: src/cart.ts:12: "return total * rate;" is not a line the branch added to src/cart.ts
 ```
+
+### The role checks
+
+`role-receipts` runs on every full gate pass after the plan checks (skipping while the plan is unapproved, and never skipping `scenarios` or slow checks). In `hooks` mode (whenever `install-agents` recorded an install or `protocol.receipts` is `"hooks"` on the base commit), it verifies the installed hook/agent digests, `disableAllHooks`, a `gauntlet-planner` stop for the approved plan hash, a separate `gauntlet-plan-reviewer` stop + host-recorded `approved` receipt after it, and every non-merge commit attributed to `gauntlet-coder` by SHA or patch-id (approvable via `unattributed-commit:<sha12>`). In `agent` mode it checks distinct-session agent receipts and notes they are not host-verified.
+
+`gauntlet-next gate --only review-receipt` runs after a full (non-`--fast`) gate pass on `HEAD` and verifies a fresh `gauntlet-code-reviewer` (or distinct-session receipt in `agent` mode) started after that pass, stopped on `HEAD`, and recorded `approved`, with all `role-receipts` rules and no open `plan-blocker` receipt. The guard runs this check before `git push` and `gh pr create|ready` on active stories and blocks `SendMessage` resumes of recorded reviewers.
 
 ### Commands
 

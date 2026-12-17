@@ -38,7 +38,7 @@ PREFIXED = [f"feat/item-{n}" for n in range(6)] + ["fix/round", "fix/tax", "chor
 
 
 def test_the_convention_checks_run_after_the_plan_checks_and_before_lint() -> None:
-    at = gate.CHECKS.index("scenario-tests-locked")
+    at = gate.CHECKS.index("role-receipts")
 
     assert gate.CHECKS[at + 1 : at + 4] == conventions.NAMES
     assert gate.CHECKS[at + 4] == "lint"

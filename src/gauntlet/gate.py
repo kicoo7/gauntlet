@@ -24,6 +24,7 @@ from gauntlet import (
     tiers,
 )
 from gauntlet import plan as plan_file
+from gauntlet.agents.shared import contracts
 from gauntlet.anticheat import Scope
 from gauntlet.approvals import Approvals, Given
 from gauntlet.baseline import Baseline
@@ -42,6 +43,7 @@ CHECKS = (
     "clean-tree",
     *anticheat.NAMES,
     *_PLAN,
+    contracts.ROLE_RECEIPTS,
     *conventions.NAMES,
     LINT,
     linters.NAME,
@@ -49,13 +51,14 @@ CHECKS = (
     scenarios.NAME,
     *harden.NAMES,
 )
-ONLY = (*CHECKS, review_quotes.NAME)
-# A broken convention says nothing about whether the code works, so it skips no later check.
+ONLY = (*CHECKS, review_quotes.NAME, contracts.REVIEW_RECEIPT)
+# A broken convention or role check says nothing about whether the code works, so it skips nothing.
+_NON_BLOCKING = (*conventions.NAMES, contracts.ROLE_RECEIPTS)
 _STOP_SCENARIOS = tuple(
-    name for name in CHECKS[1 : CHECKS.index(scenarios.NAME)] if name not in conventions.NAMES
+    name for name in CHECKS[1 : CHECKS.index(scenarios.NAME)] if name not in _NON_BLOCKING
 )
 _BEFORE_SLOW = tuple(
-    name for name in CHECKS[: CHECKS.index(harden.NAMES[0])] if name not in conventions.NAMES
+    name for name in CHECKS[: CHECKS.index(harden.NAMES[0])] if name not in _NON_BLOCKING
 )
 _AGAIN = "gauntlet-next gate"
 
@@ -99,11 +102,27 @@ def _lint(name: str, run: _Run) -> Result:
     return gate_checks.command(context, name, context.settings.commands.lint)
 
 
+def _role_receipts(name: str, run: _Run) -> Result:
+    ctx = run.story.scope.context
+    return contracts.role_receipts(
+        contracts.evidence(ctx.root, run.story.part, ctx.base), run.story.scope
+    )
+
+
+def _review_receipt(name: str, run: _Run) -> Result:
+    ctx, part = run.story.scope.context, run.story.part
+    if part is None and (head := git_ops.try_git("rev-parse", "HEAD", cwd=ctx.root)):
+        part = contracts.pushed_part(ctx.root, head.strip())
+    return contracts.review_receipt(contracts.evidence(ctx.root, part, ctx.base))
+
+
 _RUNNERS: tuple[tuple[tuple[str, ...], Callable[[str, _Run], Result]], ...] = (
     (("clean-tree",), lambda name, run: gate_checks.clean_tree(run.story.scope.context)),
     (anticheat.NAMES, lambda name, run: anticheat.check(name, run.story.scope)),
     (plan_checks.NAMES, lambda name, run: plan_checks.check(name, run.story)),
     ((locks.NAME,), lambda name, run: locks.check(run.story)),
+    ((contracts.ROLE_RECEIPTS,), _role_receipts),
+    ((contracts.REVIEW_RECEIPT,), _review_receipt),
     ((review_quotes.NAME,), lambda name, run: review_quotes.check(run.story.scope)),
     ((linters.NAME,), lambda name, run: linters.check(run.story.scope.context)),
     ((LINT,), _lint),
@@ -241,8 +260,19 @@ _FIXES = {
         "drop each bug the failing '{name}' check names, or have its reviewer quote the line as "
         "the branch wrote it"
     ),
+    contracts.ROLE_RECEIPTS: (
+        "run the missing role as its own gauntlet subagent, as the failing 'role-receipts' check "
+        "names, or stop and ask the user to approve an unattributed commit in their own terminal"
+    ),
+    contracts.REVIEW_RECEIPT: (
+        "start a fresh gauntlet-code-reviewer on HEAD after a full gate passed"
+    ),
 }
 _PRODUCT = "fix the cause of the failing '{name}' check in product code"
+_PLAN_BLOCKER_FIX = (
+    "stop and ask the user: a reviewer found that the plan cannot be followed; send its receipt "
+    "to a fresh Planner, have the Plan Reviewer review it and the user approve it"
+)
 _DETAIL_FIXES: tuple[tuple[str, Callable[[str], bool], str], ...] = (
     (
         "clean-tree",
@@ -255,7 +285,33 @@ _DETAIL_FIXES: tuple[tuple[str, Callable[[str], bool], str], ...] = (
         "make the tests the failing '{name}' check could not use pass on their own in a "
         "throwaway tree of HEAD, as its detail says, or stop and ask the user to set that up",
     ),
+    (
+        contracts.ROLE_RECEIPTS,
+        lambda detail: contracts.PLAN_BLOCKER_MSG in detail,
+        _PLAN_BLOCKER_FIX,
+    ),
+    (
+        contracts.REVIEW_RECEIPT,
+        lambda detail: contracts.PLAN_BLOCKER_MSG in detail,
+        _PLAN_BLOCKER_FIX,
+    ),
+    (
+        contracts.ROLE_RECEIPTS,
+        lambda detail: contracts.AGENT_NOTE in detail,
+        "record the missing role receipt as the failing 'role-receipts' check names "
+        "(on Claude Code, run gauntlet-next install-agents)",
+    ),
+    (
+        contracts.REVIEW_RECEIPT,
+        lambda detail: contracts.AGENT_NOTE in detail,
+        "record a code-reviewer approved receipt on HEAD after a full gate passed "
+        "(on Claude Code, run gauntlet-next install-agents)",
+    ),
 )
+_ONLY_PASS = {
+    review_quotes.NAME: "work on the bugs of the review, each one quotes a changed line",
+    contracts.REVIEW_RECEIPT: "push the branch and open the draft pull request",
+}
 
 
 def _fix(result: Result) -> str:
@@ -266,20 +322,19 @@ def _fix(result: Result) -> str:
 
 
 def _again(only: str | None) -> str:
-    return f"{_AGAIN} --only {only}" if only == review_quotes.NAME else _AGAIN
+    if only in (review_quotes.NAME, contracts.REVIEW_RECEIPT):
+        return f"{_AGAIN} --only {only}"
+    return _AGAIN
 
 
 def _verdict(done: Sequence[Result], only: str | None, stop: Sequence[str], part: int) -> Verdict:
-    failed = [result for result in done if result.status == "fail"]
     if stop:
         return Verdict(False, caps.stop_step(part), stop=True)
-    if failed:
+    if failed := [r for r in done if r.status == "fail"]:
         return Verdict(False, f"{_fix(failed[0])}, then run {_again(only)} again")
-    if only == review_quotes.NAME:
-        return Verdict(True, "work on the bugs of the review, each one quotes a changed line")
     if only:
-        step = f"run {_AGAIN} without --only, the '{only}' check alone is not the whole gate"
-        return Verdict(True, step)
+        fallback = f"run {_AGAIN} without --only, the '{only}' check alone is not the whole gate"
+        return Verdict(True, _ONLY_PASS.get(only, fallback))
     return Verdict(True, "the gate passed, continue to review")
 
 
