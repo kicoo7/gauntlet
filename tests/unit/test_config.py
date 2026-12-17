@@ -554,9 +554,12 @@ def test_retro_thresholds_have_defaults_and_accept_overrides(repo: Repo) -> None
         max_subagent_sec=1800.0,
         max_role_respawns=3,
     )
-    repo.write(".gauntlet.json", '{"retro": {"maxCheckSec": 90, "maxRoleRespawns": 5}}')
+    repo.write(
+        ".gauntlet.json",
+        '{"retro": {"maxCheckSec": 90, "sizeRatioMax": 0.5, "maxRoleRespawns": 5}}',
+    )
     loaded = config.load(repo.root)
-    assert loaded.retro == config.Retro(max_check_sec=90.0, max_role_respawns=5)
+    assert loaded.retro == config.Retro(max_check_sec=90.0, size_ratio_max=0.5, max_role_respawns=5)
     assert loaded.extra == {}
 
 
