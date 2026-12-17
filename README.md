@@ -208,7 +208,7 @@ The user approves such an id with `gauntlet-next approve <id>`, see [Approvals](
 
 ### Approvals
 
-Some findings are exceptions the user may allow: a protected file the story must change, a new dependency, a mutant no test can tell from the code. A failure the user may approve ends with its approval id in square brackets, and only the user decides. The agent stops, shows the finding and, when the user agrees, runs:
+Some findings are exceptions the user may allow: a protected file the story must change, a new dependency, a mutant no test can tell from the code. A failure the user may approve ends with its approval id in square brackets, and only the user decides. The agent stops, shows the finding and asks the user to type the command in their own terminal:
 
 ```sh
 gauntlet-next approve protected-path:package.json
@@ -977,6 +977,8 @@ Gauntlet's roles run as Claude Code subagents named `gauntlet-planner`, `gauntle
 - refuses to reload a settings file that sets `"disableAllHooks": true`, or the installed settings file once Gauntlet's hook entries in it changed.
 
 A refusal exits with 2 and one line, `gauntlet-next guard: <who> may not <what>: <instead>`. The guard's own failure, such as a payload that is not JSON or a home folder it cannot write, never blocks a tool call: it exits with 0 and a warning, and the record it could not write is missing later. It is a guard against shortcuts, not a sandbox: a process of the same user can write any file, and a Bash command that builds a path at run time is not recognised.
+
+The guard also holds each role to its tools. The Planner edits only `.gauntlet/plan.md`, the Code Reviewer only `.gauntlet/review.json`, the Plan Reviewer nothing, and the three of them run one listed read-only command per call (`git diff`, `log`, `show`, `status`, `rev-parse`, `merge-base`, `gauntlet-next episode`, a receipt for their own role, and the gate checks of their role), with no shell operator, no git option before the subcommand and no git option that writes or runs a program. The Coder edits anything but the plan, the review and the PR text, and may not push, run `gh` or record a receipt for another role. On a story whose plan the user approved, the main agent edits only `.gauntlet/pr.md` and `.gauntlet/review.json` and records no receipt.
 
 ## Models for each role
 

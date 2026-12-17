@@ -99,7 +99,7 @@ def test_a_link_to_the_approvals_file_is_refused(
 def test_other_files_are_left_to_the_role_rules(
     js_repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch, tool: str, target: str
 ) -> None:
-    result = _run(run_cli, monkeypatch, js_repo, tool, "gauntlet-coder", file_path=target)
+    result = _run(run_cli, monkeypatch, js_repo, tool, file_path=target)
     assert (result.code, result.err) == (0, "next: go on\n")
 
 
@@ -234,7 +234,7 @@ def test_merging_and_skipping_git_hooks_are_refused(
 def test_other_commands_pass(
     js_repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
-    result = _run(run_cli, monkeypatch, js_repo, "Bash", "gauntlet-coder", command=command)
+    result = _run(run_cli, monkeypatch, js_repo, "Bash", command=command)
     assert (result.code, result.err) == (0, "next: go on\n")
 
 

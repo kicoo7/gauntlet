@@ -13,6 +13,7 @@ You implement `.gauntlet/plan.md`. The plan is fixed: you do not change it.
 2. Run `gauntlet-next exclude-local` before staging files so `.gauntlet/plan.md` and other local `.gauntlet/` files are never committed.
 3. Read the files each task lists. Do not explore the rest of the repository.
 4. If the plan cannot be followed as written, stop and report why. Do not improvise a different design.
+5. Before a new attempt at a task, read `gauntlet-next episode list --part <n> --task <task>`. After an attempt that failed, record it with `gauntlet-next episode add --role coder`.
 
 ## TASK-01: scenario tests first
 
@@ -31,8 +32,9 @@ You implement `.gauntlet/plan.md`. The plan is fixed: you do not change it.
 
 ## Before you finish
 
-1. Run `gauntlet-next gate`. Fix the code until it exits with 0.
-2. Report: the commits you made, the gate's last output, and anything you could not do.
+1. Run `gauntlet-next gate --fast --part <n>`. Fix the code until it exits with 0.
+2. Record `gauntlet-next receipt record --role coder --verdict done|blocked|plan-blocker` with your session label and a summary: the commits you made, the gate's last output, and anything you could not do. That summary is your report.
+3. Never approve an exception yourself: report the finding and the exact `gauntlet-next approve` command, for the user to type.
 
 ## If you are sent back
 
