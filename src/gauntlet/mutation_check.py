@@ -133,6 +133,7 @@ class Trees:
     free: Queue[Path]
     deadline: float
     groups: Groups
+    mutant_line: str = ""
 
     def left(self) -> float:
         return self.deadline - time.monotonic()
@@ -215,16 +216,20 @@ def targets(context: Context, lines: Lines) -> list[Target]:
     graph = related.importers(context.root, files)
     made: list[Target] = []
     for file, (text, mutants) in found.items():
-        tests = related.related_specs(context.root, file, files, is_test, graph) or context.tests
+        tests = (
+            related.prioritized_specs(context.root, file, files, is_test, graph) or context.tests
+        )
         ids = tuple(approvals(file, mutants))
         made.append(Target(file, text, tuple(tests), tuple(mutants), ids))
     return made
 
 
-def _report(trees: Trees, tree: Path, tests: Sequence[str], timeout: float) -> Ran:
+def _report(
+    trees: Trees, tree: Path, tests: Sequence[str], timeout: float, line: str | None = None
+) -> Ran:
     context = trees.context
     out = context.scratch / f"{NAME}-{secrets.token_hex(4)}.json"
-    expanded = expand(trees.line, replace(context, tests=tuple(tests)), out)
+    expanded = expand(line or trees.line, replace(context, tests=tuple(tests)), out)
     keep = context.settings.env_keep
     try:
         timed = run_shell_timed(expanded, tree, keep, timeout, trees.envs[tree], trees.groups)
@@ -243,7 +248,14 @@ def _reset(trees: Trees, tree: Path, target: Target) -> None:
             mutation_trees.clean(tree, trees.context.settings)
 
 
-def run_at(trees: Trees, tree: Path, target: Target, text: str, timeout: float) -> Ran:
+def run_at(
+    trees: Trees,
+    tree: Path,
+    target: Target,
+    text: str,
+    timeout: float,
+    line: str | None = None,
+) -> Ran:
     """Run the target's tests in `tree` with the target file holding `text`, and leave the
     tree with the file as it was and nothing git does not track that the run made. Once the
     runs are stopped, the tree is no longer touched: it is being removed."""
@@ -252,15 +264,21 @@ def run_at(trees: Trees, tree: Path, target: Target, text: str, timeout: float) 
             return Ran(None, None)
         mutation_trees.write(tree, target.file, text)
     try:
-        return _report(trees, tree, target.tests, timeout)
+        return _report(trees, tree, target.tests, timeout, line)
     finally:
         _reset(trees, tree, target)
 
 
-def _run_in(trees: Trees, target: Target, text: str, timeout: float) -> tuple[Ran, Path]:
+def _run_in(
+    trees: Trees,
+    target: Target,
+    text: str,
+    timeout: float,
+    line: str | None = None,
+) -> tuple[Ran, Path]:
     tree = trees.free.get()
     try:
-        return run_at(trees, tree, target, text, timeout), tree
+        return run_at(trees, tree, target, text, timeout, line), tree
     finally:
         trees.free.put(tree)
 
@@ -342,7 +360,9 @@ def _try(trees: Trees, job: Job) -> Outcome:
     left = trees.left()
     if left <= 0:
         return Outcome(target.file, mutant, UNTESTED, approval)
-    ran, tree = _run_in(trees, target, mutant.apply(), min(most, left))
+    ran, tree = _run_in(
+        trees, target, mutant.apply(), min(most, left), trees.mutant_line or trees.line
+    )
     found = status(ran)
     cut_short = found == TIMED_OUT and left < most
     return Outcome(target.file, mutant, UNTESTED if cut_short else found, approval, tree)
@@ -438,7 +458,9 @@ def run(context: Context, line: str, found: Sequence[Target]) -> Findings:
     total = sum(len(target.mutants) for target in found)
     cpus = workers.usable_cpus()
     count = max(1, min(cpus, settings.mutation.workers, total))
-    capped, env = workers.capped(line, context.root, max(1, cpus // count))
+    share = max(1, cpus // count)
+    capped, env = workers.capped(line, context.root, share)
+    mutant_capped, _ = workers.capped(workers.fail_fast(line, context.root), context.root, share)
     deadline = time.monotonic() + settings.mutation.timeout_sec
     texts = {target.file: target.text for target in found}
     names: list[str] = []
@@ -449,7 +471,7 @@ def run(context: Context, line: str, found: Sequence[Target]) -> Findings:
         for tree in made:
             free.put(tree)
         envs = {tree: {**env, **_ENV, **_tree_env(context, tree)} for tree in made}
-        trees = Trees(context, capped, envs, free, deadline, Groups())
+        trees = Trees(context, capped, envs, free, deadline, Groups(), mutant_capped)
         return mutate(trees, found, stale)
     finally:
         mutation_trees.remove_trees(context.root, names, settings.dep_dirs)

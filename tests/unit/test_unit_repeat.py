@@ -237,3 +237,28 @@ def test_a_failure_names_at_most_10_tests() -> None:
     assert result.detail.count('"t') == 10
     assert result.detail.endswith('"t09": passed, failed, and 2 more')
     assert len(cast(list[str], result.facts["differ"])) == 12
+
+
+def test_integration_and_e2e_tests_are_excluded_from_unit_repeat(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, settings(commands={"scenarioTest": ALONE}))
+    story(
+        js_repo,
+        {
+            "tests/integration/flow.spec.ts": "// test passes | src/cart.ts | cart\n",
+            "e2e/checkout.spec.ts": "// test passes | src/cart.ts | cart\n",
+        },
+    )
+
+    skipped = only(run_cli, js_repo, "unit-repeat")
+
+    assert (skipped.code, skipped.out) == (0, "SKIP unit-repeat: no changed unit test file\n")
+
+    js_repo.write("tests/unit/cart.spec.ts", "// test passes | src/cart.ts | cart\n")
+    js_repo.commit("Add unit spec")
+
+    passed = only(run_cli, js_repo, "unit-repeat", "--json")
+
+    assert passed.code == 0
+    assert json.loads(passed.out)["checks"][0]["files"] == ["tests/unit/cart.spec.ts"]

@@ -2,7 +2,7 @@
 about the changed product files, several times in a row, and fails when a test does not give
 the same outcome every time: a test that passes by chance proves nothing."""
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 
 from gauntlet import dep_checks, related, test_reports
@@ -17,6 +17,10 @@ SHOWN = 10
 type Outcomes = dict[tuple[str, str], str]
 
 
+def _unit_specs(names: Iterable[str]) -> list[str]:
+    return sorted(name for name in names if not related.is_integration(name))
+
+
 def test_files(context: Context) -> list[str]:
     """The changed test files and the test files about the changed product files, sorted."""
     files = dep_checks.source_files(context)
@@ -26,7 +30,7 @@ def test_files(context: Context) -> list[str]:
     found = set(context.tests)
     for name in product:
         found.update(related.related_specs(context.root, name, files, is_test, graph))
-    return sorted(found)
+    return _unit_specs(found)
 
 
 def outcomes(report: Report) -> Outcomes:
@@ -89,6 +93,8 @@ def check(context: Context) -> Result:
     if not context.tests:
         return Result(NAME, "skip", "no changed test file")
     tests = test_files(context)
+    if not tests:
+        return Result(NAME, "skip", "no changed unit test file")
     runs: list[Outcomes] = []
     for number in range(1, context.settings.repeat_count + 1):
         found = _run(context, line, tests, number)

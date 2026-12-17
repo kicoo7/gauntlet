@@ -13,6 +13,7 @@ from gauntlet.gate_checks import is_test_support
 
 _FOLDER_NAMED = frozenset({"index", "__init__", "mod", "main"})
 _TEST_AFFIX = re.compile(r"^test_|_test$|_spec$")
+_INTEGRATION_DIRS = frozenset({"integration", "e2e"})
 
 type Graph = Mapping[str, frozenset[str]]
 
@@ -149,3 +150,60 @@ def related_specs(
     sources = [name for name in files if not is_test(name)]
     found = _by_graph(graph, source, is_test) | _by_name(source, tests, sources, _reader(root))
     return sorted(found & set(tests))
+
+
+def is_integration(path: str) -> bool:
+    """Whether `path` lies inside an `integration` or `e2e` directory."""
+    return any(part.lower() in _INTEGRATION_DIRS for part in PurePosixPath(path).parts[:-1])
+
+
+def _unit_only(specs: Sequence[str]) -> list[str]:
+    return [spec for spec in specs if not is_integration(spec)]
+
+
+def prefer_unit(specs: Sequence[str]) -> list[str]:
+    """Non-integration specs in `specs` when any exist, else `list(specs)`."""
+    return _unit_only(specs) or list(specs)
+
+
+def _direct_specs(
+    source: str,
+    tests: Iterable[str],
+    graph: Graph,
+    read: Callable[[str], str],
+) -> set[str]:
+    stem = _stem(source)
+    direct_graph = graph.get(source, frozenset())
+    return {
+        test
+        for test in tests
+        if test in direct_graph
+        or _named_after(source, test)
+        or _imports_stem(read(test), stem, test.endswith(".py"))
+    }
+
+
+def _choose_priority(direct: Sequence[str], indirect: Sequence[str]) -> list[str]:
+    direct_unit = _unit_only(direct)
+    indirect_unit = _unit_only(indirect)
+    if direct_unit:
+        return [*direct_unit, *indirect_unit]
+    if direct:
+        return [*direct, *indirect_unit]
+    return prefer_unit(indirect)
+
+
+def prioritized_specs(
+    root: Path,
+    source: str,
+    files: Collection[str],
+    is_test: Callable[[str], bool],
+    graph: Graph,
+) -> list[str]:
+    """Related specs for `source` ordered direct-first, preferring unit tests without blinding
+    modules whose direct tests are all integration tests."""
+    found = related_specs(root, source, files, is_test, graph)
+    direct_set = _direct_specs(source, found, graph, _reader(root))
+    direct = [spec for spec in found if spec in direct_set]
+    indirect = [spec for spec in found if spec not in direct_set]
+    return _choose_priority(direct, indirect)

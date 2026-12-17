@@ -8,10 +8,10 @@ import time
 from pathlib import Path
 
 import pytest
+from tests.conftest import Repo, RunCli, trees
 
 from gauntlet import anticheat, cli, git_ops, sabotage
 from gauntlet.gate_checks import Result
-from tests.conftest import Repo, RunCli, trees
 
 
 def test_sabotage_proves_core_checks_without_touching_checkout_and_leaves_no_trees(
