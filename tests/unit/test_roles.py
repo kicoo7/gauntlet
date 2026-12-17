@@ -79,3 +79,14 @@ def test_gauntlets_state_and_hook_settings_are_protected() -> None:
         "<main-checkout>/.claude/settings.local.json",
         ".claude/agents/gauntlet-*.md",
     }
+
+
+def test_roles_assembles_the_four_colocated_tool_definitions() -> None:
+    from gauntlet.agents.code_reviewer.tools import ROLE as code_reviewer
+    from gauntlet.agents.coder.tools import ROLE as coder
+    from gauntlet.agents.plan_reviewer.tools import ROLE as plan_reviewer
+    from gauntlet.agents.planner.tools import ROLE as planner
+
+    assert (planner, plan_reviewer, coder, code_reviewer) == roles.ROLES
+    for role in roles.ROLES:
+        assert roles.by_agent_type(role.agent_name) is role

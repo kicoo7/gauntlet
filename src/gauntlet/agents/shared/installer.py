@@ -22,7 +22,7 @@ EVENTS = (
     ("SubagentStop", "^gauntlet-"),
     ("PostToolUse", "Bash"),
     ("PostToolUseFailure", "Bash"),
-    ("PreToolUse", "Bash|Edit|Write|NotebookEdit|Read|SendMessage"),
+    ("PreToolUse", ".*"),
     ("ConfigChange", "user_settings|project_settings|local_settings"),
 )
 EXCLUDED = ("/.claude/agents/gauntlet-*.md", "/.claude/settings.local.json")

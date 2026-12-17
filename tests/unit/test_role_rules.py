@@ -232,3 +232,25 @@ def test_s4_an_unreadable_approvals_file_counts_as_an_active_story(js_repo: Repo
     approve(js_repo)
     js_repo.write(".gauntlet/approvals.json", "not json")
     assert _rule(js_repo, "Write", None, file_path="src/cart.ts") is not None
+
+
+@pytest.mark.parametrize(
+    "agent",
+    ["gauntlet-planner", "gauntlet-plan-reviewer", "gauntlet-coder", "gauntlet-code-reviewer"],
+)
+def test_roles_cannot_use_tools_outside_their_allowlist(js_repo: Repo, agent: str) -> None:
+    for tool in ("Agent", "WebFetch", "WebSearch", "SendMessage", "mcp__tool"):
+        denial = _rule(js_repo, tool, agent)
+        assert denial is not None
+        assert denial.startswith(f"{agent} may not use {tool}: this role may use ")
+    empty = Call(js_repo.root, "PreToolUse", None, {}, agent, "a1", "s", js_repo.root)
+    denial = role_rules.role_rule(empty)
+    assert denial is not None and "use an unnamed tool:" in denial
+
+
+def test_main_agent_and_other_subagents_are_not_restricted_by_role_allowlists(
+    js_repo: Repo,
+) -> None:
+    for agent in (None, "Explore"):
+        for tool in ("Agent", "WebFetch", "SendMessage"):
+            assert _rule(js_repo, tool, agent) is None
