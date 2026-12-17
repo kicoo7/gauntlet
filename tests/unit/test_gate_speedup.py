@@ -65,7 +65,7 @@ def test_s2_mutation_runs_fail_fast_only_on_mutants(
         f"PYTHONPATH=src {shlex.quote(sys.executable)} -m pytest -q -p no:cacheprovider "
         "--junitxml={out} {tests}"
     )
-    publish(python_repo, settings(commands={"scenarioTest": cmd}))
+    publish(python_repo, settings(commands={"scenarioTest": cmd}, mutation={"workers": 1}))
     product = "def big(total: int) -> bool:\n    return total >= 100\n"
     test_src = (
         "from pathlib import Path\n"
@@ -89,10 +89,10 @@ def test_s2_mutation_runs_fail_fast_only_on_mutants(
     mutated = only(run_cli, python_repo, "mutation")
 
     assert mutated.code == 0, mutated.out + mutated.err
-    assert mutated.out == "PASS mutation: 1 mutant in 1 file: 1 killed\n"
+    assert mutated.out == "PASS mutation: 2 mutants in 1 file: 2 killed\n"
     marks = log.read_text(encoding="utf-8").splitlines()
-    # Baseline (first+second), mutant with -x (first only), recheck (first+second).
-    assert marks.count("first") == 3
+    # Baseline (first+second), 2 mutants with -x (first only each), recheck (first+second).
+    assert marks.count("first") == 4
     assert marks.count("second") == 2
 
     log.unlink()

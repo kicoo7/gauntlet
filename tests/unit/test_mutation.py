@@ -1202,7 +1202,7 @@ def test_s5_repo_isolates_heavy_subprocess_tests_under_integration(tmp_path: Pat
             ctx,
             {
                 "src/gauntlet/linters.py": [(1, 120)],
-                "src/gauntlet/mutation_check.py": [(1, 120)],
+                "src/gauntlet/mutation_check.py": [(1, 260)],
                 "src/gauntlet/sabotage.py": [(1, 120)],
             },
         )
