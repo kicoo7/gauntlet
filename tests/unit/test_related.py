@@ -292,3 +292,18 @@ def test_prioritized_specs_orders_direct_first_and_keeps_direct_integration_when
         "tests/integration/mid_flow.spec.ts"
     ]
     assert related.prioritized_specs(tmp_path, "src/unused.ts", names, IS_TEST, graph) == []
+    # Same-stem without graph and direct import-line without graph or matching stem.
+    no_graph = {
+        "src/named.ts": "",
+        "src/wrap.ts": 'import { x } from "./named";\n',
+        "tests/unit/aaa_wrap.spec.ts": 'import { y } from "../../src/wrap";\n',
+        "tests/unit/named.spec.ts": "",
+        "tests/unit/other.spec.ts": 'import { x } from "../../src/named";\n',
+    }
+    sub = tmp_path / "no_graph"
+    checkout(sub, no_graph)
+    assert related.prioritized_specs(sub, "src/named.ts", sorted(no_graph), IS_TEST, {}) == [
+        "tests/unit/named.spec.ts",
+        "tests/unit/other.spec.ts",
+        "tests/unit/aaa_wrap.spec.ts",
+    ]

@@ -298,6 +298,7 @@ def test_a_vitest_command_is_capped_through_its_environment_too() -> None:
         ("npx jest --bail=2 {tests}", "npx jest --bail=2 {tests}"),
         ("npx vitest run {tests}", "npx vitest run {tests} --bail=1"),
         ("npx vitest run --bail=1 {tests}", "npx vitest run --bail=1 {tests}"),
+        ("bun test", "bun test --bail=1"),
         ("bun test {tests}", "bun test {tests} --bail=1"),
         ("/opt/bin/bun.exe test {tests}", "/opt/bin/bun.exe test {tests} --bail=1"),
         ("bun test --bail=1 {tests}", "bun test --bail=1 {tests}"),

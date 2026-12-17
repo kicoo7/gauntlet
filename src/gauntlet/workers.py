@@ -215,7 +215,7 @@ def cap(runner: str, count: int) -> tuple[list[str], dict[str, str]]:
 
 
 def _unreadable(line: str, tokens: Sequence[str]) -> bool:
-    return "`" in line or "$(" in line or any(set(token) <= _OPERATORS for token in tokens)
+    return "`" in line or "$(" in line or any(set(token).issubset(_OPERATORS) for token in tokens)
 
 
 def _is_npm_run(tokens: Sequence[str]) -> bool:
@@ -252,9 +252,7 @@ def _fail_fast_args(runner: str, tokens: Sequence[str]) -> list[str]:
 
 def _has_runner_sep(tokens: Sequence[str]) -> bool:
     count = tokens.count("--")
-    if count == 0:
-        return False
-    return count > 1 or not _is_npm_run(tokens)
+    return count > 1 or (count == 1 and not _is_npm_run(tokens))
 
 
 def _runner_tokens(line: str, root: Path) -> tuple[str, tuple[str, ...]] | None:
