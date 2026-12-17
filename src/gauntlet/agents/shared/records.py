@@ -11,7 +11,7 @@ from gauntlet import atomic, git_ops
 from gauntlet.errors import UsageError
 
 HOOKS_KEY = "hooks"
-KINDS = ("start", "stop", "commits", "receipt")
+KINDS = ("start", "stop", "commits", "receipt", "denial", "failure")
 _FIX = "stop and ask the user: Gauntlet's hook records cannot be read"
 
 
@@ -56,13 +56,23 @@ class Event:
     commits: tuple[tuple[str, str], ...] = ()
     role: str | None = None
     verdict: str | None = None
+    tool: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {**asdict(self), "commits": [list(pair) for pair in self.commits]}
 
     @classmethod
     def from_dict(cls, raw: Any, where: str) -> "Event":
-        optional = ("agent_id", "agent_type", "branch", "head", "plan_hash", "role", "verdict")
+        optional = (
+            "agent_id",
+            "agent_type",
+            "branch",
+            "head",
+            "plan_hash",
+            "role",
+            "verdict",
+            "tool",
+        )
         known = _checked(raw, where, ("kind", "session"), optional)
         commits = _dict(raw).get("commits", [])
         pairs: list[Any] = _list(commits) if isinstance(commits, list) else [None]

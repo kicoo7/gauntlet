@@ -21,7 +21,7 @@ EVENTS = (
     ("SubagentStart", "^gauntlet-"),
     ("SubagentStop", "^gauntlet-"),
     ("PostToolUse", "Bash"),
-    ("PostToolUseFailure", "Bash"),
+    ("PostToolUseFailure", ".*"),
     ("PreToolUse", ".*"),
     ("ConfigChange", "user_settings|project_settings|local_settings"),
 )

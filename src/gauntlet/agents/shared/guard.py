@@ -5,6 +5,7 @@ import re
 import shlex
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import NamedTuple, cast
 
@@ -20,7 +21,6 @@ BLOCK, MAX_PAYLOAD, GO_ON = 2, 1 << 20, "go on"
 _HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")
 _SETTINGS = ("user_settings", "project_settings", "local_settings")
 _VERBS: dict[str | None, str] = {"Bash": "run a command that names"}
-_POST = ("PostToolUse", "PostToolUseFailure")
 _REVIEWERS = ("gauntlet-plan-reviewer", "gauntlet-code-reviewer")
 _OFF = " turns Gauntlet's hooks off"
 _LEAVE = "only gauntlet-next commands change Gauntlet's records, approvals and hook settings"
@@ -222,13 +222,14 @@ def _event(
     commits: object = (),
     role: str | None = None,
     verdict: str | None = None,
+    tool: str | None = None,
 ) -> None:
     branch, head = git_ops.current_branch(call.root), _head(call.root)
     who = (call.session, call.agent_id, call.agent_type)
     found = cast(tuple[tuple[str, str], ...], commits)
     records.append(
         call.root,
-        records.Event(state.now(), kind, *who, branch, head, plan_hash, found, role, verdict),
+        records.Event(state.now(), kind, *who, branch, head, plan_hash, found, role, verdict, tool),
     )
 
 
@@ -359,9 +360,18 @@ def _call(payload: Mapping[str, object]) -> Call:
     return Call(root, text["hook_event_name"], text.get("tool_name"), found, *who, cwd)
 
 
+def _log_tool_event(call: Call, kind: str) -> None:
+    role = roles.by_agent_type(call.agent_type)
+    with suppress(OSError, UsageError):
+        _event(call, kind, role=role.key if role else None, tool=call.tool)
+
+
 def _pre_tool(call: Call) -> tuple[int, str, str]:
     denial = next((found for rule in PRE_TOOL_RULES if (found := rule(call))), None)
-    return (BLOCK, denial, denial.rpartition(": ")[2]) if denial else (EXIT_OK, "", GO_ON)
+    if not denial:
+        return EXIT_OK, "", GO_ON
+    _log_tool_event(call, "denial")
+    return BLOCK, denial, denial.rpartition(": ")[2]
 
 
 def _config(call: Call) -> tuple[int, str, str]:
@@ -373,12 +383,18 @@ def _config(call: Call) -> tuple[int, str, str]:
 
 def _post_bash(call: Call) -> None:
     record_commits(call)
-    if call.event == "PostToolUse":
-        record_receipt(call)
+    record_receipt(call)
+
+
+def _post_tool_failure(call: Call) -> tuple[int, str, str]:
+    if call.tool == "Bash":
+        record_commits(call)
+    _log_tool_event(call, "failure")
+    return EXIT_OK, "", GO_ON
 
 
 def _record(call: Call) -> tuple[int, str, str]:
-    if call.event in _POST and call.tool == "Bash":
+    if call.event == "PostToolUse" and call.tool == "Bash":
         _post_bash(call)
     elif call.event == "SubagentStart":
         record_subagent(call, "start")
@@ -391,6 +407,7 @@ def _record(call: Call) -> tuple[int, str, str]:
 _ANSWERS: dict[str, Callable[[Call], tuple[int, str, str]]] = {
     "PreToolUse": _pre_tool,
     "ConfigChange": _config,
+    "PostToolUseFailure": _post_tool_failure,
 }
 
 
