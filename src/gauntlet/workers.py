@@ -20,6 +20,14 @@ PYTEST_CONFIGS = ("pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini")
 NPM_RUNS = frozenset({"run", "run-script", "rum", "urn", "test", "t", "tst", "start"})
 _XDIST = re.compile(r"(?:^|[\s\"'\[,])(?:-n\s*(?:\d+|auto|logical)\b|--numprocesses\b)")
 _OPERATORS = frozenset("();<>|&")
+_BUN_BINS = frozenset({"bun", "bun.exe"})
+_PYTEST_SHORT_X = re.compile(r"^-[^-\s_kmopWcn]*x[a-zA-Z]*$")
+_BAIL_ARGS: dict[str, tuple[str, ...]] = {
+    "pytest": ("-x",),
+    "jest": ("--bail",),
+    "vitest": ("--bail=1",),
+    "bun": ("--bail=1",),
+}
 
 
 class Runner(NamedTuple):
@@ -206,17 +214,73 @@ def cap(runner: str, count: int) -> tuple[list[str], dict[str, str]]:
     return ["-n", str(count)], {}
 
 
+def _unreadable(line: str, tokens: Sequence[str]) -> bool:
+    return "`" in line or "$(" in line or any(set(token) <= _OPERATORS for token in tokens)
+
+
+def _is_npm_run(tokens: Sequence[str]) -> bool:
+    return (
+        len(tokens) > 1
+        and os.path.basename(tokens[0]) in ("npm", "npm.cmd")
+        and tokens[1] in NPM_RUNS
+    )
+
+
+def _bun_test(line: str) -> tuple[str, tuple[str, ...]] | None:
+    tokens = _words(line)
+    if tokens is None or len(tokens) < 2 or _unreadable(line, tokens):
+        return None
+    if os.path.basename(tokens[0]) in _BUN_BINS and tokens[1] == "test":
+        return "bun", tuple(tokens)
+    return None
+
+
+def _pytest_has_bail(tokens: Sequence[str]) -> bool:
+    return (
+        "--exitfirst" in tokens
+        or _flag(tokens, ("--maxfail",)) is not None
+        or any(_PYTEST_SHORT_X.fullmatch(token) for token in tokens)
+    )
+
+
+def _fail_fast_args(runner: str, tokens: Sequence[str]) -> list[str]:
+    if runner == "pytest":
+        return [] if _pytest_has_bail(tokens) else list(_BAIL_ARGS["pytest"])
+    names = ("-b", "--bail") if runner == "jest" else ("--bail",)
+    return [] if _flag(tokens, names) is not None else list(_BAIL_ARGS[runner])
+
+
+def _has_runner_sep(tokens: Sequence[str]) -> bool:
+    count = tokens.count("--")
+    if count == 0:
+        return False
+    return count > 1 or not _is_npm_run(tokens)
+
+
+def _runner_tokens(line: str, root: Path) -> tuple[str, tuple[str, ...]] | None:
+    found = read(line, root)
+    if found.name and found.tokens:
+        return found.name, found.tokens
+    return _bun_test(line)
+
+
+def fail_fast(line: str, root: Path) -> str:
+    """The command `line` with its runner's fail-fast flag appended, or `line` unchanged when
+    the runner is unknown, the command is compound, it already sets fail-fast, or it has a
+    runner-level `--` separator."""
+    pair = _runner_tokens(line, root)
+    if pair is None or _has_runner_sep(pair[1]):
+        return line
+    args = _fail_fast_args(pair[0], pair[1])
+    return f"{line} {shlex.join(after(pair[1], args))}" if args else line
+
+
 def after(tokens: Sequence[str], args: Sequence[str]) -> list[str]:
     """`args` as they go after a command's own arguments to reach its runner: npm keeps flags
     it is given after a script's name for itself and passes on what follows `--`, so a command
     run through npm with no `--` of its own gets one first. pnpm, yarn and bun pass them on as
     they are."""
-    through_npm = (
-        len(tokens) > 1
-        and os.path.basename(tokens[0]) in ("npm", "npm.cmd")
-        and tokens[1] in NPM_RUNS
-        and "--" not in tokens
-    )
+    through_npm = _is_npm_run(tokens) and "--" not in tokens
     return ["--", *args] if args and through_npm else list(args)
 
 

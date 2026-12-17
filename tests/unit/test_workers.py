@@ -278,3 +278,40 @@ def test_a_vitest_command_is_capped_through_its_environment_too() -> None:
 
     assert line == "npx vitest run {tests} --maxWorkers=3"
     assert env["VITEST_MAX_THREADS"] == "3"
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("pytest {tests}", "pytest {tests} -x"),
+        ("uv run pytest -q {tests}", "uv run pytest -q {tests} -x"),
+        ("pytest -kfoo_x {tests}", "pytest -kfoo_x {tests} -x"),
+        ("pytest -x {tests}", "pytest -x {tests}"),
+        ("pytest -qx {tests}", "pytest -qx {tests}"),
+        ("pytest --exitfirst {tests}", "pytest --exitfirst {tests}"),
+        ("pytest --maxfail=1 {tests}", "pytest --maxfail=1 {tests}"),
+        ("npx jest {tests}", "npx jest {tests} --bail"),
+        ("npm run jest {tests}", "npm run jest {tests} -- --bail"),
+        ("npm run jest -- {tests}", "npm run jest -- {tests} --bail"),
+        ("npm run jest -- -- {tests}", "npm run jest -- -- {tests}"),
+        ("npx jest -b {tests}", "npx jest -b {tests}"),
+        ("npx jest --bail=2 {tests}", "npx jest --bail=2 {tests}"),
+        ("npx vitest run {tests}", "npx vitest run {tests} --bail=1"),
+        ("npx vitest run --bail=1 {tests}", "npx vitest run --bail=1 {tests}"),
+        ("bun test {tests}", "bun test {tests} --bail=1"),
+        ("/opt/bin/bun.exe test {tests}", "/opt/bin/bun.exe test {tests} --bail=1"),
+        ("bun test --bail=1 {tests}", "bun test --bail=1 {tests}"),
+        ("bun", "bun"),
+        ("bun run vitest {tests}", "bun run vitest {tests} --bail=1"),
+        ("bun run build {tests}", "bun run build {tests}"),
+        ("bun test 'unclosed", "bun test 'unclosed"),
+        ("bun test `ls`", "bun test `ls`"),
+        ("bun test {tests} | tee out", "bun test {tests} | tee out"),
+        ("pytest -- {tests}", "pytest -- {tests}"),
+        ("python run.py {tests}", "python run.py {tests}"),
+    ],
+)
+def test_fail_fast_rewrites_known_runners_and_leaves_unsafe_lines_alone(
+    line: str, expected: str
+) -> None:
+    assert workers.fail_fast(line, ROOT) == expected
