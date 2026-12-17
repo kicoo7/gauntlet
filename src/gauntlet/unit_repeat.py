@@ -26,7 +26,7 @@ def test_files(context: Context) -> list[str]:
     found = set(context.tests)
     for name in product:
         found.update(related.related_specs(context.root, name, files, is_test, graph))
-    return sorted(found)
+    return sorted(name for name in found if not related.is_integration(name))
 
 
 def outcomes(report: Report) -> Outcomes:
@@ -89,6 +89,8 @@ def check(context: Context) -> Result:
     if not context.tests:
         return Result(NAME, "skip", "no changed test file")
     tests = test_files(context)
+    if not tests:
+        return Result(NAME, "skip", "no changed unit test file")
     runs: list[Outcomes] = []
     for number in range(1, context.settings.repeat_count + 1):
         found = _run(context, line, tests, number)
