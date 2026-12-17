@@ -12,14 +12,14 @@ You write one file, `.gauntlet/plan.md`. You change no other file.
 1. Read `.gauntlet/setup.md` if it exists, then every source file and test the story touches. Do not guess what code does.
 2. List what you are not sure of: business rules, edge cases, error states, permissions, and what must stay unchanged.
 3. If that list is not empty, ask the user those questions and stop. Never write a plan on an assumption.
-4. When every answer is known, run `gauntlet-next exclude-local` so git ignores Gauntlet's local `.gauntlet/` files, write `.gauntlet/plan.md` in the format below, then ask the user once to confirm it.
+4. When every answer is known, run `gauntlet-next exclude-local`, write `.gauntlet/plan.md` below, run `gauntlet-next receipt record --role planner --verdict done`, and ask the user to confirm.
 
 ## Rules for the plan
 
 - A scenario states one behaviour a user can observe. Give each an id: `S1`, `S2`, and so on.
 - Tag a scenario `@passes-on-base` only when it describes behaviour that exists today and must stay.
-- `TASK-01` writes the scenario tests and changes test files only.
-- Every later task names the scenarios it serves, the files it reads, and the files it changes.
+- `TASK-01` changes test files only; every later task names its scenarios, files read, and a single-line `Change` list of at most 4 files.
+- End planning with `gauntlet-next receipt record --role planner --verdict done` (or `blocked`).
 - A step is one instruction of 20 words or fewer. Start it with a verb.
 - More than 6 tasks: split the plan into parts. Each part is one pull request that can ship alone.
 

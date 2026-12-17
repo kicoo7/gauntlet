@@ -24,8 +24,11 @@ ANTI_CHEAT = [
     "PASS assertions-kept: no test file has fewer assertions than on the base commit",
 ]
 PLAN_CHECKS = [
-    f"SKIP {name}: no .gauntlet/plan.md"
-    for name in ("plan", "plan-unchanged", "plan-drift", "part-size", "scenario-tests-locked")
+    *(
+        f"SKIP {name}: no .gauntlet/plan.md"
+        for name in ("plan", "plan-unchanged", "plan-drift", "part-size", "scenario-tests-locked")
+    ),
+    "SKIP role-receipts: plan not approved yet",
 ]
 CONVENTIONS = [
     "SKIP branch-name: 0 other branch names known, 10 needed",
@@ -372,9 +375,9 @@ def test_only_refuses_an_unknown_check(js_repo: Repo, run_cli: RunCli) -> None:
     assert (
         "clean-tree, secrets, no-skip-only, no-suppressions, checks-unchanged, protected-files, "
         "test-count, assertions-kept, plan, plan-unchanged, plan-drift, part-size, "
-        "scenario-tests-locked, branch-name, commit-format, pr-template, lint, rules, types, "
-        "deps, deps-audit, test, coverage, crap, scenarios, mutation, unit-repeat, bench, "
-        "review-quotes"
+        "scenario-tests-locked, role-receipts, branch-name, commit-format, pr-template, lint, "
+        "rules, types, deps, deps-audit, test, coverage, crap, scenarios, mutation, unit-repeat, "
+        "bench, review-quotes, review-receipt"
     ) in result.err.replace("'", "")
     assert result.out == ""
 
