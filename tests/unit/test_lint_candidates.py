@@ -813,7 +813,6 @@ def test_candidates_say_whether_their_tool_is_enabled(tmp_path: Path) -> None:
     assert {c.rule_id: c.tool_enabled for c in found} == {"E722": False, "eslint/no-console": True}
 
 
-_HITS = lint_candidates._hits  # pyright: ignore[reportPrivateUsage]
 TAGS = (
     ("ratchet: ruff:BLE001", "ruff", "BLE001"),
     ("ratchet: oxlint:unicorn/filename-case", "oxlint", "unicorn/filename-case"),
@@ -824,9 +823,13 @@ TAGS = (
 @pytest.mark.parametrize(("tag", "tool", "rule_id"), TAGS)
 @pytest.mark.parametrize("form", ["the pager drops a page; {}.", "{}; and more", "(see {})", "{}"])
 def test_a_ratchet_tag_is_read_at_a_sentence_end_before_a_semicolon_or_a_parenthesis(
-    tag: str, tool: str, rule_id: str, form: str
+    tmp_path: Path, tag: str, tool: str, rule_id: str, form: str
 ) -> None:
-    assert _HITS(form.format(tag)) == {(tool, rule_id, lint_candidates.TAG_SUMMARY)}
+    found, _ = lint_candidates.rank(tmp_path, SETTINGS, _twice(form.format(tag)))
+
+    assert [(c.tool, c.rule_id, c.summary) for c in found] == [
+        (tool, rule_id, lint_candidates.TAG_SUMMARY)
+    ]
 
 
 @pytest.mark.parametrize(
@@ -847,22 +850,27 @@ def test_a_ratchet_tag_is_read_at_a_sentence_end_before_a_semicolon_or_a_parenth
         "ratchet: ast-grep:gauntlet-x_y",
     ],
 )
-def test_text_that_only_looks_like_a_ratchet_tag_is_no_hit(text: str) -> None:
-    assert _HITS(text) == set()
+def test_text_that_only_looks_like_a_ratchet_tag_is_no_hit(tmp_path: Path, text: str) -> None:
+    assert _found(tmp_path, text) == []
 
 
-def test_a_pattern_row_and_the_tag_of_its_rule_in_one_item_count_once() -> None:
+def _counted(root: Path, text: str) -> list[tuple[str, int, str]]:
+    found, _ = lint_candidates.rank(root, SETTINGS, _twice(text))
+    return [(c.rule_id, c.evidence.count, c.summary) for c in found]
+
+
+def test_a_pattern_row_and_the_tag_of_its_rule_in_one_item_count_once(tmp_path: Path) -> None:
     text = "the poller waits with time.sleep(5); ratchet: ast-grep:gauntlet-no-sleep-in-tests"
 
-    assert _HITS(text) == {
-        ("ast-grep", "gauntlet-no-sleep-in-tests", "`time.sleep($SECONDS)` in a test file")
-    }
+    assert _counted(tmp_path, text) == [
+        ("gauntlet-no-sleep-in-tests", 2, "`time.sleep($SECONDS)` in a test file")
+    ]
 
 
-def test_a_ruff_code_and_the_tag_of_that_code_in_one_item_count_once() -> None:
-    assert _HITS("E722 swallows the error; ratchet: ruff:E722") == {
-        ("ruff", "E722", "bare `except:`")
-    }
+def test_a_ruff_code_and_the_tag_of_that_code_in_one_item_count_once(tmp_path: Path) -> None:
+    assert _counted(tmp_path, "E722 swallows the error; ratchet: ruff:E722") == [
+        ("E722", 2, "bare `except:`")
+    ]
 
 
 def test_a_tagged_ast_grep_id_that_a_rule_file_holds_is_skipped(tmp_path: Path) -> None:
