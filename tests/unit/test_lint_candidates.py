@@ -811,3 +811,68 @@ def test_candidates_say_whether_their_tool_is_enabled(tmp_path: Path) -> None:
     found, _ = lint_candidates.rank(tmp_path, settings, _twice("ruff E722", "console.log"))
 
     assert {c.rule_id: c.tool_enabled for c in found} == {"E722": False, "eslint/no-console": True}
+
+
+_HITS = lint_candidates._hits  # pyright: ignore[reportPrivateUsage]
+TAGS = (
+    ("ratchet: ruff:BLE001", "ruff", "BLE001"),
+    ("ratchet: oxlint:unicorn/filename-case", "oxlint", "unicorn/filename-case"),
+    ("ratchet: ast-grep:gauntlet-no-raw-fetch", "ast-grep", "gauntlet-no-raw-fetch"),
+)
+
+
+@pytest.mark.parametrize(("tag", "tool", "rule_id"), TAGS)
+@pytest.mark.parametrize("form", ["the pager drops a page; {}.", "{}; and more", "(see {})", "{}"])
+def test_a_ratchet_tag_is_read_at_a_sentence_end_before_a_semicolon_or_a_parenthesis(
+    tag: str, tool: str, rule_id: str, form: str
+) -> None:
+    assert _HITS(form.format(tag)) == {(tool, rule_id, lint_candidates.TAG_SUMMARY)}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "pratchet: ruff:BLE001",
+        "ratchet:ruff:BLE001",
+        "ratchet: ruff:ble001",
+        "ratchet: ruff:BLE001x",
+        "ruff:BLE001",
+        "ratchet: oxlint:src/foo.py",
+        "ratchet: oxlint:eslint/eqeqeq/x",
+        "ratchet: oxlint:Eslint/eqeqeq",
+        "ast-grep:gauntlet-x",
+        "ratchet: ast-grep:other-x",
+        "ratchet: ast-grep:Gauntlet-x",
+        "ratchet: ast-grep: gauntlet-x",
+        "ratchet: ast-grep:gauntlet-x_y",
+    ],
+)
+def test_text_that_only_looks_like_a_ratchet_tag_is_no_hit(text: str) -> None:
+    assert _HITS(text) == set()
+
+
+def test_a_pattern_row_and_the_tag_of_its_rule_in_one_item_count_once() -> None:
+    text = "the poller waits with time.sleep(5); ratchet: ast-grep:gauntlet-no-sleep-in-tests"
+
+    assert _HITS(text) == {
+        ("ast-grep", "gauntlet-no-sleep-in-tests", "`time.sleep($SECONDS)` in a test file")
+    }
+
+
+def test_a_ruff_code_and_the_tag_of_that_code_in_one_item_count_once() -> None:
+    assert _HITS("E722 swallows the error; ratchet: ruff:E722") == {
+        ("ruff", "E722", "bare `except:`")
+    }
+
+
+def test_a_tagged_ast_grep_id_that_a_rule_file_holds_is_skipped(tmp_path: Path) -> None:
+    (tmp_path / "rules").mkdir()
+    (tmp_path / "rules" / "fetch.yml").write_text("id: gauntlet-no-raw-fetch\n", encoding="utf-8")
+
+    assert _found(tmp_path, "ratchet: ast-grep:gauntlet-no-raw-fetch") == []
+
+
+def test_a_tagged_ruff_code_that_ruff_toml_selects_is_skipped(tmp_path: Path) -> None:
+    (tmp_path / "ruff.toml").write_text('[lint]\nselect = ["BLE"]\n', encoding="utf-8")
+
+    assert _found(tmp_path, "ratchet: ruff:BLE001") == []
