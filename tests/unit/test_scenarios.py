@@ -1178,10 +1178,13 @@ def test_promoted_support_is_worked_out_once_per_context_and_never_shared_with_a
 
     monkeypatch.setattr(gate_checks, "product_support_files", counting)
     context = _gate_context(js_repo, tmp_path / "scratch")
+    shown = repr(context)
 
     first = gate_checks.promoted_support(context)
 
     assert first == frozenset({"tests/support/rate.ts"})
+    assert "_memo" not in shown
+    assert repr(context) == shown
     assert gate_checks.promoted_support(context) is first
     assert len(calls) == 1
     assert gate_checks.promoted_support(replace(context, tests=())) == first

@@ -533,6 +533,12 @@ def test_stderr_can_be_kept_apart_from_stdout(tmp_path: Path) -> None:
     assert ran == (3, "out\n", "err\n")
 
 
+def test_stdin_bytes_reach_the_command_and_both_streams_come_back(tmp_path: Path) -> None:
+    ran = gate_checks.run_shell_apart("cat; printf err >&2", tmp_path, (), stdin_bytes=b"in\n")
+
+    assert ran == (0, "in\n", "err")
+
+
 def test_exclude_local_command_keeps_plan_out_of_git_status(js_repo: Repo, run_cli: RunCli) -> None:
     result = run_cli("exclude-local", cwd=js_repo.root)
 
@@ -987,3 +993,60 @@ def test_an_interruption_stops_every_registered_group_and_joins_the_lanes(
     assert ("lint", "end") in [(name, what) for name, what, _ in stamps.rows]
     assert "types" not in stamps.started()
     assert "deps-audit" not in stamps.started()
+
+
+class _HeldLanes:
+    """A stand-in for `_lane` whose first two lanes wait until released, and a stand-in for
+    `_results` that raises an interruption once both have begun."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.began: list[tuple[str, ...]] = []
+        self.ended = 0
+        self.release = threading.Event()
+
+    def lane(self, names: Sequence[str], _run: object, _groups: object) -> dict[str, object]:
+        with self.lock:
+            self.began.append(tuple(names))
+        try:
+            if tuple(names) in _LANES[:2]:
+                self.release.wait(5)
+            return {}
+        finally:
+            with self.lock:
+                self.ended += 1
+
+    def results(self, _jobs: object) -> dict[str, object]:
+        ends = time.monotonic() + 5
+        while len(self.began) < 2 and time.monotonic() < ends:
+            time.sleep(0.01)
+        raise _Interrupt
+
+    def settle(self) -> None:
+        self.release.set()
+        ends = time.monotonic() + 5
+        while self.ended < len(self.began) and time.monotonic() < ends:
+            time.sleep(0.01)
+        time.sleep(0.2)
+
+
+def test_an_interruption_neither_waits_past_the_grace_nor_starts_a_queued_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(workers, "usable_cpus", lambda: 2)
+    monkeypatch.setattr(gate, "_GRACE", 0.1)
+    held = _HeldLanes()
+    monkeypatch.setattr(gate, "_lane", held.lane)
+    monkeypatch.setattr(gate, "_results", held.results)
+    lanes: Callable[[object], object] = _GATE["_lanes"]
+    started = time.monotonic()
+
+    try:
+        with pytest.raises(_Interrupt):
+            lanes(None)
+        took = time.monotonic() - started
+    finally:
+        held.settle()
+
+    assert took < 2
+    assert sorted(held.began) == sorted(_LANES[:2])
