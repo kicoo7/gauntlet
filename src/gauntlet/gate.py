@@ -485,17 +485,21 @@ def _lanes(run: _Run) -> dict[str, _Timed]:
     try:
         for lane in lanes:
             jobs.append(pool.submit(contextvars.copy_context().run, _lane, lane, run, groups))
-        ended, _ = wait(jobs, return_when=FIRST_EXCEPTION)
-        for job in ended:
-            job.result()
-        found = [job.result() for job in jobs]
+        return _results(jobs)
     except BaseException:
         groups.stop(_GRACE)
         raise
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
         wait(jobs, timeout=_GRACE)
-    return {name: timed for part in found for name, timed in part.items()}
+
+
+def _results(jobs: Sequence[Future[dict[str, _Timed]]]) -> dict[str, _Timed]:
+    """What every lane found, raising at once what the first lane to fail raised."""
+    ended, _ = wait(jobs, return_when=FIRST_EXCEPTION)
+    for job in ended:
+        job.result()
+    return {name: timed for job in jobs for name, timed in job.result().items()}
 
 
 type _State = dict[str, tuple[str, tuple[int, int] | None]]

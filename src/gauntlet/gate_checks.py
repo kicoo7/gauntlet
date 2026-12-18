@@ -388,23 +388,32 @@ def _shell(
     groups: "Groups | None" = None,
 ) -> subprocess.CompletedProcess[bytes]:
     held = groups or _GROUPS.get()
-    begin = partial(_popen, line, cwd, keep, stderr, env, stdin_bytes is not None)
-    proc = held.launch(begin) if held is not None else begin()
+    proc = _started(held, partial(_popen, line, cwd, keep, stderr, env, stdin_bytes is not None))
     with proc:
         try:
-            if stdin_bytes is not None:
-                raw_out, raw_err = proc.communicate(stdin_bytes)
-                stdout = raw_out or b""
-                err = raw_err or b""
-            else:
-                stdout, err = _drain_pipes(proc)
+            stdout, err = _collect(proc, stdin_bytes)
         except BaseException:
             _stop_group(proc)
             raise
         finally:
-            if held is not None:
-                held.forget(proc.pid)
+            _release(held, proc)
     return subprocess.CompletedProcess(line, proc.returncode, stdout, err)
+
+
+def _started(held: "Groups | None", begin: Callable[[], Popen[bytes]]) -> Popen[bytes]:
+    return held.launch(begin) if held is not None else begin()
+
+
+def _collect(proc: Popen[bytes], stdin_bytes: bytes | None) -> tuple[bytes, bytes]:
+    if stdin_bytes is None:
+        return _drain_pipes(proc)
+    raw_out, raw_err = proc.communicate(stdin_bytes)
+    return raw_out or b"", raw_err or b""
+
+
+def _release(held: "Groups | None", proc: Popen[bytes]) -> None:
+    if held is not None:
+        held.forget(proc.pid)
 
 
 def run_shell(
