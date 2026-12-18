@@ -307,3 +307,75 @@ def test_prioritized_specs_orders_direct_first_and_keeps_direct_integration_when
         "tests/unit/other.spec.ts",
         "tests/unit/aaa_wrap.spec.ts",
     ]
+
+
+def test_a_test_glob_file_product_code_imports_is_product_code_not_a_spec(tmp_path: Path) -> None:
+    files = {
+        "src/pkg/core.py": "def f() -> int:\n    return 1\n",
+        "src/pkg/test_reports.py": "from pkg.core import f\n",
+        "src/pkg/runner.py": "from pkg.test_reports import f\n",
+        "tests/conftest.py": "from tests.test_kept import f\n",
+        "tests/test_kept.py": "from pkg.core import f\n",
+        "tests/test_core.py": "from pkg.core import f\n",
+    }
+    checkout(tmp_path, files)
+    names = sorted(files)
+    graph: related.Graph = {
+        "src/pkg/core.py": frozenset(
+            {"src/pkg/test_reports.py", "tests/test_kept.py", "tests/test_core.py"}
+        ),
+        "src/pkg/test_reports.py": frozenset({"src/pkg/runner.py"}),
+        "tests/test_kept.py": frozenset({"tests/conftest.py"}),
+    }
+    every = ["src/pkg/test_reports.py", "tests/test_core.py", "tests/test_kept.py"]
+
+    # Without the promoted files no file is left out, as before.
+    assert related.related_specs(tmp_path, "src/pkg/core.py", names, IS_TEST, graph) == every
+    # Imported by product code: left out. Imported only by conftest.py: kept.
+    assert related.related_specs(
+        tmp_path, "src/pkg/core.py", names, IS_TEST, graph, frozenset()
+    ) == ["tests/test_core.py", "tests/test_kept.py"]
+    # A conftest.py product code imports is product code too.
+    assert related.prioritized_specs(
+        tmp_path, "src/pkg/core.py", names, IS_TEST, graph, frozenset({"tests/conftest.py"})
+    ) == ["tests/test_core.py"]
+
+
+def test_staged_specs_split_named_direct_and_indirect_with_unit_preference(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "src/tax.ts": "export const tax = 1;\n",
+        "src/checkout.ts": 'import { tax } from "./tax";\nexport const ok = tax;\n',
+        "tests/unit/tax.spec.ts": 'import { tax } from "../../src/tax";\n',
+        "tests/unit/rates.spec.ts": 'import { tax } from "../../src/tax";\n',
+        "tests/unit/aaa_flow.spec.ts": 'import { ok } from "../../src/checkout";\n',
+        "tests/integration/tax_flow.spec.ts": 'import { tax } from "../../src/tax";\n',
+        "src/only_int.ts": "export const flag = 1;\n",
+        "tests/integration/only_int.spec.ts": 'import { flag } from "../../src/only_int";\n',
+        "src/plain.ts": "export const plain = 1;\n",
+        "tests/unit/uses_plain.spec.ts": 'import { plain } from "../../src/plain";\n',
+    }
+    checkout(tmp_path, files)
+    names = sorted(files)
+    graph = related.importers(tmp_path, names)
+
+    tax = related.staged_specs(tmp_path, "src/tax.ts", names, IS_TEST, graph)
+    assert tax == (
+        ("tests/unit/tax.spec.ts",),
+        ("tests/unit/rates.spec.ts",),
+        ("tests/unit/aaa_flow.spec.ts",),
+    )
+    flat = [spec for stage in tax for spec in stage]
+    assert sorted(flat) == sorted(
+        related.prioritized_specs(tmp_path, "src/tax.ts", names, IS_TEST, graph)
+    )
+    # A module whose only direct test is an integration test keeps it, named after it.
+    assert related.staged_specs(tmp_path, "src/only_int.ts", names, IS_TEST, graph) == (
+        ("tests/integration/only_int.spec.ts",),
+    )
+    # No test named after the module: its direct tests are the first stage.
+    assert related.staged_specs(tmp_path, "src/plain.ts", names, IS_TEST, graph) == (
+        ("tests/unit/uses_plain.spec.ts",),
+    )
+    assert related.staged_specs(tmp_path, "src/unused.ts", names, IS_TEST, graph) == ()

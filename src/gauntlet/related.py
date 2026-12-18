@@ -4,6 +4,7 @@ change to one file."""
 
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from pathlib import Path, PurePosixPath
 
 from gauntlet import ast_engine
@@ -16,6 +17,8 @@ _TEST_AFFIX = re.compile(r"^test_|_test$|_spec$")
 _INTEGRATION_DIRS = frozenset({"integration", "e2e"})
 
 type Graph = Mapping[str, frozenset[str]]
+type Promoted = AbstractSet[str] | None
+type Stages = tuple[tuple[str, ...], ...]
 
 
 def _stem(path: str) -> str:
@@ -135,21 +138,37 @@ def _reader(root: Path) -> Callable[[str], str]:
     return read
 
 
+def _product(test: str, is_test: Callable[[str], bool], graph: Graph, promoted: Promoted) -> bool:
+    """Whether product code imports the test-glob file `test` at run time, so it is product
+    code itself: an importer that is no test and no test-support file unless `promoted`, as
+    the coverage check takes product code. None for `promoted` excludes no file."""
+    if promoted is None:
+        return False
+    return any(
+        not is_test(name) and (not is_test_support(name) or name in promoted)
+        for name in graph.get(test, ())
+    )
+
+
 def related_specs(
     root: Path,
     source: str,
     files: Collection[str],
     is_test: Callable[[str], bool],
     graph: Graph,
+    promoted: Promoted = None,
 ) -> list[str]:
     """The test files among `files` that are about `source`, sorted: the ones the import
     `graph` (from `importers`) shows importing it directly or through one other file, the ones
     named after it, and the ones whose import lines name it or a file whose import lines name
-    it, for the imports the syntax engine cannot resolve."""
+    it, for the imports the syntax engine cannot resolve. Given the test-support files product
+    code imports (`promoted`), a test-glob file product code imports is left out."""
     tests = [name for name in files if is_test(name)]
     sources = [name for name in files if not is_test(name)]
     found = _by_graph(graph, source, is_test) | _by_name(source, tests, sources, _reader(root))
-    return sorted(found & set(tests))
+    return sorted(
+        name for name in found & set(tests) if not _product(name, is_test, graph, promoted)
+    )
 
 
 def is_integration(path: str) -> bool:
@@ -193,17 +212,49 @@ def _choose_priority(direct: Sequence[str], indirect: Sequence[str]) -> list[str
     return prefer_unit(indirect)
 
 
+def _ordered(
+    root: Path,
+    source: str,
+    files: Collection[str],
+    is_test: Callable[[str], bool],
+    graph: Graph,
+    promoted: Promoted,
+) -> tuple[list[str], set[str]]:
+    found = related_specs(root, source, files, is_test, graph, promoted)
+    direct_set = _direct_specs(source, found, graph, _reader(root))
+    direct = [spec for spec in found if spec in direct_set]
+    indirect = [spec for spec in found if spec not in direct_set]
+    return _choose_priority(direct, indirect), direct_set
+
+
 def prioritized_specs(
     root: Path,
     source: str,
     files: Collection[str],
     is_test: Callable[[str], bool],
     graph: Graph,
+    promoted: Promoted = None,
 ) -> list[str]:
     """Related specs for `source` ordered direct-first, preferring unit tests without blinding
     modules whose direct tests are all integration tests."""
-    found = related_specs(root, source, files, is_test, graph)
-    direct_set = _direct_specs(source, found, graph, _reader(root))
-    direct = [spec for spec in found if spec in direct_set]
-    indirect = [spec for spec in found if spec not in direct_set]
-    return _choose_priority(direct, indirect)
+    return _ordered(root, source, files, is_test, graph, promoted)[0]
+
+
+def staged_specs(
+    root: Path,
+    source: str,
+    files: Collection[str],
+    is_test: Callable[[str], bool],
+    graph: Graph,
+    promoted: Promoted = None,
+) -> Stages:
+    """The specs of `prioritized_specs` in the stages a mutant meets them, each left out when
+    empty: the ones named after `source`, then the other direct ones, then the indirect ones."""
+    chosen, direct = _ordered(root, source, files, is_test, graph, promoted)
+    named = {spec for spec in chosen if _named_after(source, spec)}
+    tiers = (
+        tuple(spec for spec in chosen if spec in named),
+        tuple(spec for spec in chosen if spec in direct and spec not in named),
+        tuple(spec for spec in chosen if spec not in direct),
+    )
+    return tuple(tier for tier in tiers if tier)
