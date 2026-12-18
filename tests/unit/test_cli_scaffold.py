@@ -134,6 +134,16 @@ def test_a_command_of_a_later_version_exits_2_with_one_line(
     assert result.err.splitlines()[:-1] == [f"gauntlet-next: '{command}' is not built yet"]
 
 
+def test_retro_is_built_and_listed_in_the_help(tmp_path: Path, run_cli: RunCli) -> None:
+    listed = run_cli("--help", cwd=tmp_path)
+    page = run_cli("retro", "--help", cwd=tmp_path)
+
+    assert "retro" not in cli.NOT_BUILT
+    assert any(line.split()[:1] == ["retro"] for line in listed.out.splitlines())
+    assert page.code == 0
+    assert "--part" in page.out and "--json" in page.out
+
+
 def test_hook_api_prints_2(tmp_path: Path, run_cli: RunCli) -> None:
     result = run_cli("hook-api", cwd=tmp_path)
 
@@ -161,6 +171,7 @@ def test_version_prints_the_package_version(tmp_path: Path, run_cli: RunCli) -> 
         ["rule", "verify", "no-raw-fetch"],
         ["rule", "retire", "no-raw-fetch"],
         ["stats"],
+        ["retro"],
         ["--help"],
         ["no-such-command"],
         ["version", "--loud"],
