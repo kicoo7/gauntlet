@@ -22,11 +22,22 @@ def test_events_read_back_as_written(js_repo: Repo) -> None:
         1.5, "commits", "s", "a1", "gauntlet-coder", "feat/cart", "abc", commits=(("abc", "p"),)
     )
     receipt = Event(2.0, "receipt", "s", "a2", None, None, None, role="coder", verdict="done")
-    records.append(js_repo.root, event)
-    records.append(js_repo.root, receipt)
-    assert records.events(js_repo.root) == [event, receipt]
-    assert Event.from_dict(event.to_dict(), "events.jsonl") == event
-    assert Event.from_dict(receipt.to_dict(), "events.jsonl") == receipt
+    denial = Event(
+        3.0, "denial", "s", "a1", "gauntlet-coder", "feat/cart", "abc", role="coder", tool="Write"
+    )
+    failure = Event(4.0, "failure", "s", "a2", None, "feat/cart", "abc", tool="Edit")
+    for item in (event, receipt, denial, failure):
+        records.append(js_repo.root, item)
+    assert records.events(js_repo.root) == [event, receipt, denial, failure]
+    for item in (event, receipt, denial, failure):
+        assert Event.from_dict(item.to_dict(), "events.jsonl") == item
+
+
+def test_legacy_event_without_tool_deserializes_and_bad_tool_is_refused() -> None:
+    legacy = Event.from_dict({"at": 1.0, "kind": "start", "session": "s"}, "events.jsonl")
+    assert legacy.tool is None
+    with pytest.raises(UsageError, match="tool missing"):
+        Event.from_dict({"at": 1.0, "kind": "failure", "session": "s", "tool": 123}, "events.jsonl")
 
 
 @pytest.mark.parametrize(

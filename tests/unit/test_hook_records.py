@@ -232,7 +232,7 @@ def test_a_recording_event_answers_go_on(js_repo: Repo) -> None:
     js_repo.story_branch()
     for sample in ("subagent-start", "subagent-stop", "post-tool-use", "post-tool-use-failure"):
         assert guard_module.handle(payload(sample, js_repo.root)) == (0, "", "go on")
-    assert [event.kind for event in records.events(js_repo.root)] == ["start", "stop"]
+    assert [event.kind for event in records.events(js_repo.root)] == ["start", "stop", "failure"]
 
 
 def test_without_origin_head_commits_count_from_main(

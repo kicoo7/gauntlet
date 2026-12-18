@@ -7,6 +7,58 @@ from gauntlet.errors import UsageError
 from tests.conftest import Repo
 
 
+def test_retro_thresholds_have_defaults_and_accept_overrides(repo: Repo) -> None:
+    assert config.load(repo.root).retro == config.Retro(
+        max_check_sec=300.0,
+        max_attempts=1,
+        max_plan_rounds=2,
+        max_tokens_per_line=5000,
+        max_repeats=2,
+        max_guard_denials=2,
+        size_ratio_max=1.5,
+        max_tool_failures=5,
+        max_subagent_sec=1800.0,
+        max_role_respawns=3,
+    )
+    repo.write(
+        ".gauntlet.json",
+        '{"retro": {"maxCheckSec": 90, "sizeRatioMax": 0.5, "maxRoleRespawns": 5}}',
+    )
+    loaded = config.load(repo.root)
+    assert loaded.retro == config.Retro(max_check_sec=90.0, size_ratio_max=0.5, max_role_respawns=5)
+    assert loaded.extra == {}
+
+
+@pytest.mark.parametrize(
+    ("key", "text"),
+    [
+        ("retro", '{"retro": 5}'),
+        ("retro.maxCheckSec", '{"retro": {"maxCheckSec": 0}}'),
+        ("retro.maxCheckSec", '{"retro": {"maxCheckSec": -1.5}}'),
+        ("retro.maxCheckSec", '{"retro": {"maxCheckSec": true}}'),
+        ("retro.maxCheckSec", '{"retro": {"maxCheckSec": "300"}}'),
+        ("retro.sizeRatioMax", '{"retro": {"sizeRatioMax": NaN}}'),
+        ("retro.maxSubagentSec", '{"retro": {"maxSubagentSec": Infinity}}'),
+        ("retro.maxAttempts", '{"retro": {"maxAttempts": 0}}'),
+        ("retro.maxAttempts", '{"retro": {"maxAttempts": 1.5}}'),
+        ("retro.maxToolFailures", '{"retro": {"maxToolFailures": false}}'),
+        ("retro.maxRoleRespawns", '{"retro": {"maxRoleRespawns": "3"}}'),
+    ],
+)
+def test_a_wrong_retro_setting_fails_and_names_its_key(repo: Repo, key: str, text: str) -> None:
+    repo.write(".gauntlet.json", text)
+
+    with pytest.raises(UsageError, match=f"'{key}' must be"):
+        config.load(repo.root)
+
+
+def test_an_unknown_retro_setting_is_refused(repo: Repo) -> None:
+    repo.write(".gauntlet.json", '{"retro": {"bogus": 1}}')
+
+    with pytest.raises(UsageError, match="'retro.bogus' is not a setting"):
+        config.load(repo.root)
+
+
 def test_a_missing_file_gives_every_default(repo: Repo) -> None:
     assert config.load(repo.root) == config.Config(
         default_branch="main",

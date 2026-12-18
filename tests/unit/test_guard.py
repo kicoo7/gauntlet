@@ -36,6 +36,70 @@ def _run(
     return guard(run_cli, monkeypatch, pre_tool(repo.root, tool, agent, **tool_input), repo.root)
 
 
+def test_denials_and_tool_failures_are_logged_without_affecting_passing_calls(
+    js_repo: Repo, home: Path, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    js_repo.story_branch()
+    ok = _run(run_cli, monkeypatch, js_repo, "Read", "gauntlet-coder", file_path="README.md")
+    assert ok.code == 0
+    assert records.events(js_repo.root) == []
+
+    denied_role = _run(
+        run_cli,
+        monkeypatch,
+        js_repo,
+        "Write",
+        "gauntlet-coder",
+        file_path=".gauntlet/approvals.json",
+    )
+    denied_main = _run(
+        run_cli, monkeypatch, js_repo, "Bash", None, command="gauntlet-next approve plan"
+    )
+    assert (denied_role.code, denied_main.code) == (2, 2)
+
+    edit_fail = payload(
+        "post-tool-use-failure",
+        js_repo.root,
+        tool_name="Edit",
+        tool_input={"file_path": "src/cart.ts"},
+    )
+    assert guard(run_cli, monkeypatch, edit_fail, js_repo.root).code == 0
+
+    bash_fail = payload(
+        "post-tool-use-failure",
+        js_repo.root,
+        tool_name="Bash",
+        tool_input={"command": "gauntlet-next receipt record --role coder --verdict done"},
+    )
+    assert guard(run_cli, monkeypatch, bash_fail, js_repo.root).code == 0
+
+    logged = [(e.kind, e.role, e.tool) for e in records.events(js_repo.root)]
+    assert logged == [
+        ("denial", "coder", "Write"),
+        ("denial", None, "Bash"),
+        ("failure", "coder", "Edit"),
+        ("failure", "coder", "Bash"),
+    ]
+
+    unwritable = home / "ro"
+    unwritable.mkdir()
+    monkeypatch.setenv("HOME", str(unwritable))
+    unwritable.chmod(0o500)
+    try:
+        blocked = _run(
+            run_cli,
+            monkeypatch,
+            js_repo,
+            "Write",
+            "gauntlet-coder",
+            file_path=".gauntlet/approvals.json",
+        )
+        assert blocked.code == 2
+        assert guard(run_cli, monkeypatch, edit_fail, js_repo.root).code == 0
+    finally:
+        unwritable.chmod(0o700)
+
+
 @pytest.mark.parametrize("agent", [None, "gauntlet-coder", "gauntlet-planner"])
 @pytest.mark.parametrize(
     ("tool", "field", "target"),
