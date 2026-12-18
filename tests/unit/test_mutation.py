@@ -1704,3 +1704,113 @@ def test_a_stage_that_cannot_judge_a_mutant_mid_target_fails_it_unapprovably(
     assert f"1 mutant of {_ST_FILE} not tested: its tests wrote no readable report" in result.detail
     assert result.facts["mutants"] == []
     assert result.facts["untested"] == 0
+
+
+def _left(seconds: float) -> object:
+    def left(_self: mutation_check.Trees) -> float:
+        return seconds
+
+    return left
+
+
+def test_trees_that_differ_only_in_their_shared_baselines_are_equal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    trees = _st_trees(tmp_path, monkeypatch)
+    assert replace(trees, lazy=mutation_check.Lazy()) == trees
+
+
+def test_a_baseline_with_no_time_left_at_all_measures_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trees = _st_trees(tmp_path, monkeypatch)
+    target = _st_target((("t/a.spec",),), count=0)
+    calls = _st_spy(monkeypatch, {})
+    monkeypatch.setattr(mutation_check.Trees, "left", _left(0.0))
+
+    found = mutation_check.stage_baseline(trees, target, ("t/a.spec",), "solo {tests}")
+
+    assert found == mutation_check.Baseline(0.0, mutation_check.UNTESTED)
+    assert calls == []
+
+
+def test_a_wait_for_a_baseline_ends_once_no_time_at_all_is_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trees = _st_trees(tmp_path, monkeypatch)
+    target = _st_target((("t/a.spec",),), count=0)
+    key = (("t/a.spec",), "solo {tests}")
+    event = threading.Event()
+    trees.lazy.going[key] = event
+    monkeypatch.setattr(mutation_check.Trees, "left", _left(0.0))
+
+    def measured_late() -> None:
+        with trees.lazy.lock:
+            trees.lazy.found[key] = mutation_check.Baseline(0.5)
+        event.set()
+
+    late = threading.Timer(0.5, measured_late)
+    late.start()
+    try:
+        found = mutation_check.stage_baseline(trees, target, *key)
+    finally:
+        late.cancel()
+
+    assert found == mutation_check.Baseline(0.0, mutation_check.UNTESTED)
+
+
+def test_a_kill_with_less_time_left_than_its_limit_still_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trees = _st_trees(tmp_path, monkeypatch, deadline=20.0)
+    target = _st_target((("t/a.spec",),), count=1)
+    _st_spy(
+        monkeypatch,
+        {("solo -x {tests}", "K0", ("t/a.spec",)): _st_report(("t/a.spec",), ("t/a.spec",))},
+    )
+
+    findings = mutation_check.mutate(trees, [target], {})
+
+    assert [o.status for o in findings.outcomes] == [mutation_check.KILLED]
+
+
+def test_a_hang_with_exactly_its_limit_left_kills_the_mutant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trees = _st_trees(tmp_path, monkeypatch)
+    target = _st_target((("t/a.spec",),), count=1)
+    _st_spy(
+        monkeypatch,
+        {
+            ("solo -x {tests}", "K0", ("t/a.spec",)): Ran(
+                Timed(None, "", mutation_check.MIN_TIMEOUT), None
+            )
+        },
+    )
+    monkeypatch.setattr(mutation_check.Trees, "left", _left(mutation_check.MIN_TIMEOUT))
+
+    findings = mutation_check.mutate(trees, [target], {})
+
+    assert [o.status for o in findings.outcomes] == [mutation_check.TIMED_OUT]
+
+
+def test_only_the_unjudged_mutants_of_a_target_count_as_not_tested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gauntlet.anticheat import Scope
+
+    trees = _st_trees(tmp_path, monkeypatch)
+    target = _st_target((("t/a.spec",),), count=3)
+    blind = mutation_check.Baseline(0.1, "its tests wrote no readable report")
+    statuses = (mutation_check.UNJUDGED, mutation_check.KILLED, mutation_check.KILLED)
+    outcomes = [
+        mutation_check.Outcome(_ST_FILE, mutant, found, approval)
+        for mutant, approval, found in zip(target.mutants, target.ids, statuses, strict=True)
+    ]
+    findings = mutation_check.Findings(outcomes, {_ST_FILE: blind}, {})
+
+    result = mutation_check.verdict(Scope(trees.context, frozenset()), [target], findings)
+
+    assert f"1 mutant of {_ST_FILE} not tested: {blind.problem}" in result.detail

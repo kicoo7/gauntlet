@@ -142,9 +142,7 @@ def _product(test: str, is_test: Callable[[str], bool], graph: Graph, promoted: 
     """Whether product code imports the test-glob file `test` at run time, so it is product
     code itself: an importer that is no test and no test-support file unless `promoted`, as
     the coverage check takes product code. None for `promoted` excludes no file."""
-    if promoted is None:
-        return False
-    return any(
+    return promoted is not None and any(
         not is_test(name) and (not is_test_support(name) or name in promoted)
         for name in graph.get(test, ())
     )
