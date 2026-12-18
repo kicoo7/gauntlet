@@ -873,6 +873,19 @@ def test_a_ruff_code_and_the_tag_of_that_code_in_one_item_count_once(tmp_path: P
     ]
 
 
+def test_a_tagged_ruff_code_with_no_pattern_row_counts_once_per_rejection(tmp_path: Path) -> None:
+    # PLR0912 has no `_PATTERNS` row, so the code and its tag would carry different summaries
+    # and a set alone would not merge them: each rejection must still count once.
+    text = "the parser branches too much; ratchet: ruff:PLR0912"
+    rank = lint_candidates.rank
+
+    assert rank(tmp_path, SETTINGS, [_rejected(text)]) == ((), ())
+    found, _ = rank(tmp_path, SETTINGS, [_rejected(text), _rejected(text, "b#p1")])
+    assert [(c.rule_id, c.evidence.count, c.summary) for c in found] == [
+        ("PLR0912", 2, "ruff rule PLR0912")
+    ]
+
+
 def test_a_tagged_ast_grep_id_that_a_rule_file_holds_is_skipped(tmp_path: Path) -> None:
     (tmp_path / "rules").mkdir()
     (tmp_path / "rules" / "fetch.yml").write_text("id: gauntlet-no-raw-fetch\n", encoding="utf-8")
