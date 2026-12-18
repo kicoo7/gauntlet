@@ -1,4 +1,7 @@
+import io
 import json
+import sys
+from argparse import Namespace
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -572,3 +575,43 @@ def test_one_run_proposes_each_signature_once(
     assert "metric 10 subagent-crash: coder a-1 started and never stopped" in again.out
     assert again.next_lines == ["next: go on with the delivery; retro has no new issue to propose"]
     assert len(_retro_signatures(root)) == 1
+
+
+def test_an_episode_of_another_role_with_a_retro_signature_text_is_not_a_proposal(
+    python_repo: Repo, home: Path, fake_time: FakeTime, run_cli: RunCli
+) -> None:
+    root = python_repo.root
+    _story(python_repo, 10)
+    t = fake_time.at
+    _event(root, t, "start", ("a-1", "gauntlet-coder"))
+    _try(root, "retro 10:subagent-crash coder", "fail")
+
+    found = json.loads(run_cli("retro", "--json", cwd=root).out)
+
+    assert found["newAnomalies"] == ["retro 10:subagent-crash coder"]
+    assert [ep.tried for ep in _retro_signatures(root)] == ["retro 10:subagent-crash coder"]
+
+
+class _Flushes(io.StringIO):
+    """A stream that keeps what it held each time it was flushed."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.flushed: list[str] = []
+
+    def flush(self) -> None:
+        self.flushed.append(self.getvalue())
+
+
+def test_the_retro_report_reaches_a_pipe_before_the_command_returns(
+    python_repo: Repo, home: Path, fake_time: FakeTime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _story(python_repo, 10)
+    monkeypatch.chdir(python_repo.root)
+    out = _Flushes()
+    monkeypatch.setattr(sys, "stdout", out)
+
+    retro.run(Namespace(part=None, json=False))
+
+    assert out.getvalue().startswith("PASS retro: no anomalies")
+    assert out.flushed[-1] == out.getvalue()

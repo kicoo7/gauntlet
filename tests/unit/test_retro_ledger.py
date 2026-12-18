@@ -190,6 +190,16 @@ def test_record_replaces_the_row_of_the_same_commit_and_appends_other_commits(re
         ("feat/a", 1, "c", 4),
         ("feat/a", 2, "c", 5),
     ]
+    lines = _ledger(root).read_text(encoding="utf-8").splitlines()
+    assert all(list(json.loads(ln)) == sorted(json.loads(ln)) for ln in lines)
+
+
+def test_metrics_refuse_a_metric_name_without_a_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    entry = _entry("feat/a", 1, "a" * 40, 1)
+    monkeypatch.setattr(retro_ledger, "METRICS", (*retro_ledger.METRICS, "unknown"))
+
+    with pytest.raises(ValueError, match="zip"):
+        entry.metrics()
 
 
 def test_trend_compares_with_the_latest_row_of_every_other_story_part() -> None:
