@@ -24,7 +24,6 @@ LOCAL_PATHS = (
     "/.gauntlet/approvals.json",
     "/.gauntlet/review.json",
     "/.gauntlet/pr.md",
-    "/.gauntlet/cache/",
     "/.gauntlet/qa/",
 )
 SCRUBBED_GIT_ENV = (
@@ -680,8 +679,23 @@ def _merge_dir(source: Path, target: Path) -> bool:
     return changed
 
 
-def _copy_one(source: Path, target: Path, home: Path, inside: Path) -> bool:
-    if not source.exists() or not source.resolve().is_relative_to(home):
+def main_worktree(root: Path) -> Path:
+    """The main worktree of the clone the checkout at `root` belongs to, or `root` itself when
+    the clone has none (a bare clone) or git cannot say."""
+    listed = try_git("worktree", "list", "--porcelain", cwd=root) or ""
+    first = listed.split("\n\n", 1)[0].splitlines()
+    if not first or "bare" in first or not first[0].startswith("worktree "):
+        return root.resolve()
+    return Path(first[0].removeprefix("worktree ")).resolve()
+
+
+def _stays_inside(name: str, home: Path) -> bool:
+    # Read without following links, so a "../" in a path of `linkPaths` never leaves `root`.
+    return Path(os.path.normpath(home / name)).is_relative_to(home)
+
+
+def _copy_one(source: Path, target: Path, homes: Sequence[Path], inside: Path) -> bool:
+    if not source.exists() or not any(source.resolve().is_relative_to(home) for home in homes):
         return False
     if not existing_parent(target.parent).resolve().is_relative_to(inside):
         return False
@@ -700,9 +714,16 @@ def _copy_one(source: Path, target: Path, home: Path, inside: Path) -> bool:
 def copy_local(root: Path, tree: Path, link_paths: Sequence[str]) -> list[str]:
     """Copy each local file or folder of `link_paths` that the checkout at `root` has into the
     throwaway tree, and return the ones copied. Existing folders are merge-copied without
-    overwriting tracked files, and nothing is read or written through a link outside the tree."""
+    overwriting tracked files. A path must lie inside the checkout, and a link there is
+    followed only into the checkout or the clone's main worktree (where a linked worktree
+    often links its local files from); nothing is written through a link outside the tree."""
     home, inside = root.resolve(), tree.resolve()
-    return [name for name in link_paths if _copy_one(root / name, tree / name, home, inside)]
+    homes = (home, main_worktree(root))
+    return [
+        name
+        for name in link_paths
+        if _stays_inside(name, home) and _copy_one(root / name, tree / name, homes, inside)
+    ]
 
 
 def create_tree(
