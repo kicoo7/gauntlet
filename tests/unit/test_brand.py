@@ -12,7 +12,7 @@ from tests.stories import plan_text, write_plan
 BRANCH = "feat/x"
 SCENARIO = "  Scenario: S1 — adds discount\n    Given a cart\n    When total runs\n    Then 2\n"
 ESC = "\x1b["
-GREEN_PASS = "\x1b[32mPASS\x1b[0m"
+PASS_IN_GREEN = "\x1b[32mPASS\x1b[0m"
 GATE_STRIP = "[GAUNTLET | CLI | feat/x · Part 1/1 · Gate: plan]"
 MEMORY_STRIP = "[GAUNTLET | CLI | feat/x · Part 1/1 · Memory]"
 AGENTS = importlib.resources.files("gauntlet.agents")
@@ -199,8 +199,8 @@ def test_s5_on_a_tty_the_cli_prints_a_phase_strip_and_a_coloured_result_strip(
     passed = run_cli("gate", "--only", "plan", cwd=js_repo.root)
     assert passed.code == 0
     assert passed.err.startswith(GATE_STRIP + "\n")
-    assert _before_next(passed) == f"{GATE_STRIP} {GREEN_PASS}"
-    assert passed.out == plain.out.replace("PASS", GREEN_PASS, 1)
+    assert _before_next(passed) == f"{GATE_STRIP} {PASS_IN_GREEN}"
+    assert passed.out == plain.out.replace("PASS", PASS_IN_GREEN, 1)
 
     write_plan(js_repo, "# Plan: broken\n\n- **Branch:** `feat/x` · **Base:** `origin/main`\n")
     failed = run_cli("gate", "--only", "plan", cwd=js_repo.root)
@@ -249,8 +249,8 @@ def test_s6_an_empty_no_color_keeps_the_colour_on(
     result = run_cli("gate", "--only", "plan", cwd=js_repo.root)
 
     assert result.code == 0
-    assert _before_next(result) == f"{GATE_STRIP} {GREEN_PASS}"
-    assert result.out.startswith(GREEN_PASS)
+    assert _before_next(result) == f"{GATE_STRIP} {PASS_IN_GREEN}"
+    assert result.out.startswith(PASS_IN_GREEN)
 
 
 def test_s7_json_and_hook_switch_the_strip_off_on_a_tty(
