@@ -154,11 +154,15 @@ def _dep_dir_state(root: Path, name: str) -> dict[str, object] | None:
     return {"path": str(target), "markers": markers}
 
 
+def _lockfiles(root: Path) -> dict[str, str]:
+    return {name: found for name in LOCKFILES if (found := _file_digest(root / name))}
+
+
 def dep_digest(root: Path, dep_dirs: Sequence[str]) -> str:
     """A hash of the dependency state of the checkout at `root`: the content of its root
     lockfiles and, for each folder of `dep_dirs` it has, the folder it resolves to and the
     content of the markers a package manager left there. Empty for a checkout with none."""
-    locks = {name: found for name in LOCKFILES if (found := _file_digest(root / name))}
+    locks = _lockfiles(root)
     folders = {name: state for name in dep_dirs if (state := _dep_dir_state(root, name))}
     if not (locks or folders):
         return ""
@@ -518,17 +522,22 @@ def _sealed(path: Path, baseline: Baseline, config: str) -> bool:
     return stored == _digest(baseline, config)
 
 
+def _touched_tests_match(
+    root: Path, settings: Config, files: Mapping[str, str], cached: BaseTests, touched: set[str]
+) -> bool:
+    kept = tuple(file for file in cached.files if file.path in touched)
+    if not kept:
+        return True
+    live = _tests(root, settings, {file.path: files[file.path] for file in kept})
+    return live.files == kept
+
+
 def _touched_match(
     root: Path, settings: Config, files: Mapping[str, str], cached: BaseTests, touched: set[str]
 ) -> bool:
-    paths = _test_paths(settings, files)
-    if paths != [file.path for file in cached.files]:
+    if _test_paths(settings, files) != [file.path for file in cached.files]:
         return False
-    wanted = {path: files[path] for path in paths if path in touched}
-    if not wanted:
-        return True
-    live = _tests(root, settings, wanted)
-    return live.files == tuple(file for file in cached.files if file.path in wanted)
+    return _touched_tests_match(root, settings, files, cached, touched)
 
 
 def _tests_match(

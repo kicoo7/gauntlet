@@ -1424,3 +1424,23 @@ def test_s11_cache_retention_scales_with_active_linked_worktrees(repo: Repo) -> 
     assert cache(repo) == sorted(
         [entry(repo, base, config.Config()).name, *[other.name for other in others[:10]]]
     )
+
+
+def test_cached_tests_that_could_not_be_read_are_used_until_they_can_be_read(
+    js_repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_blobs(root: Path, blobs: Sequence[str]) -> list[bytes]:
+        raise UsageError("no blobs")
+
+    base = publish(js_repo, JS_BASE)
+    chosen = settings(js_repo)
+    with monkeypatch.context() as patched:
+        patched.setattr(git_ops, "read_blobs", no_blobs)
+        unread = baseline.load(js_repo.root, chosen, base)
+        still_unread = baseline.load(js_repo.root, chosen, base, touched=["src/tax.spec.tsx"])
+
+    readable = baseline.load(js_repo.root, chosen, base)
+
+    assert unread.tests == BaseTests(unmeasured="no blobs")
+    assert (unread.cached, still_unread.cached, readable.cached) == (False, True, False)
+    assert readable.tests.unmeasured is None

@@ -689,14 +689,16 @@ def main_worktree(root: Path) -> Path:
     return Path(first[0].removeprefix("worktree ")).resolve()
 
 
-def _stays_inside(name: str, home: Path) -> bool:
-    # Read without following links, so a "../" in a path of `linkPaths` never leaves `root`.
-    return Path(os.path.normpath(home / name)).is_relative_to(home)
-
-
-def _copy_one(source: Path, target: Path, homes: Sequence[Path], inside: Path) -> bool:
-    if not source.exists() or not any(source.resolve().is_relative_to(home) for home in homes):
+def _readable(root: Path, name: str, homes: Sequence[Path]) -> bool:
+    """Whether the local path `name` exists and lies inside the checkout, read without
+    following links so a "../" never leaves it, and any link on the way leads into `homes`."""
+    home = homes[0]
+    if not Path(os.path.normpath(home / name)).is_relative_to(home) or not (root / name).exists():
         return False
+    return any((root / name).resolve().is_relative_to(folder) for folder in homes)
+
+
+def _copy_one(source: Path, target: Path, inside: Path) -> bool:
     if not existing_parent(target.parent).resolve().is_relative_to(inside):
         return False
     if os.path.lexists(target):
@@ -717,12 +719,11 @@ def copy_local(root: Path, tree: Path, link_paths: Sequence[str]) -> list[str]:
     overwriting tracked files. A path must lie inside the checkout, and a link there is
     followed only into the checkout or the clone's main worktree (where a linked worktree
     often links its local files from); nothing is written through a link outside the tree."""
-    home, inside = root.resolve(), tree.resolve()
-    homes = (home, main_worktree(root))
+    homes, inside = (root.resolve(), main_worktree(root)), tree.resolve()
     return [
         name
         for name in link_paths
-        if _stays_inside(name, home) and _copy_one(root / name, tree / name, homes, inside)
+        if _readable(root, name, homes) and _copy_one(root / name, tree / name, inside)
     ]
 
 

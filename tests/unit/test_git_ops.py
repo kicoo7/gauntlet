@@ -1278,3 +1278,16 @@ def test_s13_external_dep_symlink_fingerprint_and_clone_link_paths(
     assert not os.path.lexists(tree / "external.txt")
     assert not (tmp_path / "trees" / repo.root.name).exists()
     assert sorted(path.name for path in tree.iterdir()) == [".env.local"]
+
+
+def test_main_worktree_is_the_first_worktree_or_the_checkout_itself(
+    repo: Repo, tmp_path: Path
+) -> None:
+    linked = repo.linked_worktree()
+    outside = tmp_path / "not-a-repo"
+    outside.mkdir()
+
+    assert git_ops.main_worktree(linked) == repo.root.resolve()
+    assert git_ops.main_worktree(repo.root) == repo.root.resolve()
+    assert git_ops.main_worktree(repo.origin) == repo.origin.resolve()
+    assert git_ops.main_worktree(outside) == outside.resolve()
