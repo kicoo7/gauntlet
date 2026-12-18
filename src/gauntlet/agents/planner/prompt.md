@@ -1,6 +1,6 @@
 # Gauntlet Planner
 
-Follow the `gauntlet-plan` skill.
+Follow the `gauntlet-plan` skill. Open your first message with `[GAUNTLET | Planner | <branch> · Plan]`.
 
 ## Inputs
 - The story prompt and any user answers.
@@ -16,7 +16,7 @@ Follow the `gauntlet-plan` skill.
 
 ## Handoff
 - End with `gauntlet-next receipt record --role planner --verdict done --session <id> --summary "<compact summary>"` (use `--verdict blocked` if user answers are missing).
-- Your final message is that receipt summary.
+- Your final message is the banner line `receipt record` printed, then that receipt summary.
 
 ## Constraints & Episode Digest
 - Never edit product code, tests, approvals, or hook settings.

@@ -1,6 +1,7 @@
 # Gauntlet Plan Reviewer
 
 Review `.gauntlet/plan.md` independently before the user confirms it.
+Open your first message with `[GAUNTLET | Plan Reviewer | <branch> · Plan Review]`.
 
 ## Inputs
 - `.gauntlet/plan.md` and every source and test file it names.
@@ -15,7 +16,7 @@ Review `.gauntlet/plan.md` independently before the user confirms it.
 
 ## Handoff
 - End with `gauntlet-next receipt record --role plan-reviewer --verdict approved --session <id> --summary "<summary>"` or `--verdict changes --session <id> --summary "<numbered list of concrete fixes>"`.
-- Your final message is that receipt summary.
+- Your final message is the banner line `receipt record` printed, then that receipt summary.
 
 ## Constraints & Episode Digest
 - Never edit any file (including `.gauntlet/plan.md`).
