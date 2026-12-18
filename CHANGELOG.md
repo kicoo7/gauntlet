@@ -31,6 +31,7 @@ This document tracks what has been implemented in `gauntlet-next`, what changed 
 | **Wave 2 Part 3** | — | Added `protocol.receipts` config, `role-receipts` and `--only review-receipt` gate checks (`contracts.py`), `unattributed-commit:<sha12>` approvals, host receipt binding, push/PR and reviewer-resume guard rules, and Planner / Plan Reviewer prompts. |
 | **Wave 2 Part 4a** | — | Added per-role guard rules (`role_rules.py`: Planner and reviewers on their own files and one listed read-only command, the Coder without push, `gh` or other roles' files and receipts, the main agent limited to the PR text and review file on an active story) and the Coder and Code Reviewer prompts, plus the episode, receipt and ask-the-user steps of the `gauntlet-code` skill. |
 | **Wave 2 Part 4b** | — | Added `gauntlet-next install-agents` (four Claude Code agent files with tools, model and effort from `models.resolve`, `agents.maxTurns` caps, merged guard hook entries in the local settings file, `info/exclude` entries and an install record, exit 3 on edited agent files without `--force`) and the role-subagent protocol of the `gauntlet-run` skill. |
+| **Retro reviewer skill** | — | Added the `gauntlet-retro` skill (preloaded for the Code Reviewer by `install-agents` and followed at step 6 of `gauntlet-run`), the optional `"ratchet"` key of a review bug and the Verifier-only `ratchet: <tool>:<rule>` receipt tag, and Metric 11 reading every valid `ruff`, `oxlint` and `ast-grep` tag with a summary that no history order can change. |
 
 ---
 
