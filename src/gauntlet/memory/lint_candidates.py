@@ -1,0 +1,273 @@
+"""Metric 11 of the retro, advisory: the lint rules that would have caught what kept failing.
+It reads the failed or blocked episodes and the code reviewer's rejections of every branch,
+finds the `ruff` codes, `oxlint` rule ids and known patterns they name, and ranks the rules no
+linter config of the repository lists yet. It reads those configs and writes nothing, starts no
+program and asks no model: only the user decides which rule, if any, to add."""
+
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import NamedTuple
+
+from gauntlet import rules
+from gauntlet.config import Config
+from gauntlet.errors import UsageError
+from gauntlet.memory.episodes import Episode, Handoff
+
+TOOL_ORDER = ("ruff", "oxlint", "ast-grep")
+MIN_EVIDENCE, MAX_CANDIDATES = 2, 10
+REVIEW_WEIGHT, CHECK_WEIGHT, FAIL_WEIGHT = 3, 2, 1
+_CHECK_WORDS = ("lint", "rules", "types")
+_CHECK = re.compile(rf"\b({'|'.join(_CHECK_WORDS)})\b", re.IGNORECASE)
+_RUFF = re.compile(
+    r"(?<![A-Za-z0-9_./-])(?:E|W|F|B|S|N|D|I|C|T|UP|PT|SIM|RUF|TRY|DTZ|PTH|RET|ARG|ERA|ANN|PLC"
+    r"|PLE|PLR|PLW|PERF|FURB)[0-9]{3,4}(?![A-Za-z0-9_])"
+)
+_OX_PAREN = re.compile(
+    r"(?<![A-Za-z0-9_./-])(eslint|typescript-eslint|oxc|eslint-plugin-(?:unicorn|react"
+    r"|react-hooks|import|jest|vitest|jsx-a11y|promise|node|next))\(([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\)"
+)
+_OX_SLASH = re.compile(
+    r"(?<![A-Za-z0-9_./@-])(eslint|typescript|unicorn|react|react-hooks|import|jest|vitest"
+    r"|jsx-a11y|promise|node|nextjs|oxc)/((?:no|prefer|require|consistent|jsx|ban|valid|expect"
+    r"|rules-of|exhaustive)-[a-z0-9]+(?:-[a-z0-9]+)*)(?![A-Za-z0-9_/-]|\.[A-Za-z0-9])"
+)
+# The plugin of a diagnostic as `oxlint` configs name it: `eslint-plugin-next` is `nextjs`.
+_PLUGINS = {"typescript-eslint": "typescript", "eslint-plugin-next": "nextjs"}
+_PATTERNS: tuple[tuple[re.Pattern[str], str, str, str], ...] = tuple(
+    (re.compile(pattern, re.IGNORECASE), tool, rule_id, summary)
+    for pattern, tool, rule_id, summary in (
+        (r"\bbare except\b|\bexcept\s*:", "ruff", "E722", "bare `except:`"),
+        (r"\bmutable default\b", "ruff", "B006", "mutable default argument"),
+        (r"\bunused imports?\b", "ruff", "F401", "unused import"),
+        (r"\bprint\(|\bprint statements?\b", "ruff", "T201", "`print` left in code"),
+        (r"\bshell=True\b", "ruff", "S602", "subprocess with `shell=True`"),
+        (r"\bdatetime\.now\(\)", "ruff", "DTZ005", "`datetime.now()` without a timezone"),
+        (r"\bconsole\.log\b", "oxlint", "eslint/no-console", "`console.log` left in code"),
+        (r"\bdebugger\b", "oxlint", "eslint/no-debugger", "`debugger` statement"),
+        (r"\bexplicit any\b|\bas any\b", "oxlint", "typescript/no-explicit-any", "explicit `any`"),
+        (
+            r"\b(?:it|test|describe)\.only\b",
+            "oxlint",
+            "jest/no-focused-tests",
+            "focused test left in",
+        ),
+        (
+            r"\btime\.sleep\b",
+            "ast-grep",
+            "gauntlet-no-sleep-in-tests",
+            "`time.sleep($SECONDS)` in a test file",
+        ),
+        (
+            r"\bpytest\.mark\.skip\b|\bunittest\.skip\b",
+            "ast-grep",
+            "gauntlet-no-skipped-tests",
+            "`@pytest.mark.skip` / `@unittest.skip` left on a test",
+        ),
+    )
+)
+_SUMMARIES = {(tool, rule_id): summary for _, tool, rule_id, summary in _PATTERNS}
+_RUFF_FILES = ("ruff.toml", ".ruff.toml", "pyproject.toml")
+_SELECTOR = re.compile(r"[\"']([A-Z]+[0-9]*)[\"']")
+_RULE_ID = re.compile(r"^[ \t]*id:[ \t]*[\"']?([^\s\"']+)[\"']?[ \t]*$", re.MULTILINE)
+
+
+@dataclass(frozen=True)
+class Evidence:
+    count: int
+    stories: tuple[str, ...]
+    checks: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """A lint rule for the user to approve or decline, with the evidence that points at it."""
+
+    rank: int
+    tool: str
+    rule_id: str
+    summary: str
+    score: int
+    evidence: Evidence
+    rationale: str
+    tool_enabled: bool
+
+    def to_dict(self) -> dict[str, object]:
+        e = self.evidence
+        return {
+            "rank": self.rank,
+            "tool": self.tool,
+            "ruleId": self.rule_id,
+            "summary": self.summary,
+            "score": self.score,
+            "evidence": {"count": e.count, "stories": list(e.stories), "checks": list(e.checks)},
+            "rationale": self.rationale,
+            "toolEnabled": self.tool_enabled,
+        }
+
+
+class _Item(NamedTuple):
+    text: str
+    weight: int
+    story: str
+    checks: frozenset[str]
+
+
+def _item(x: Episode | Handoff) -> _Item | None:
+    """A code-reviewer rejection or a failed or blocked episode, as evidence; else None."""
+    if isinstance(x, Handoff):
+        if (x.role, x.verdict) != ("code-reviewer", "changes"):
+            return None
+        text, weight = x.summary, REVIEW_WEIGHT
+    elif x.outcome in ("fail", "blocked"):
+        text = f"{x.tried}\n{x.reason}"
+        weight = CHECK_WEIGHT if _CHECK.search(text) else FAIL_WEIGHT
+    else:
+        return None
+    checks = frozenset(word.lower() for word in _CHECK.findall(text))
+    return _Item(text, weight, f"{x.branch}#p{x.part}", checks)
+
+
+def _summary(tool: str, rule_id: str) -> str:
+    return _SUMMARIES.get((tool, rule_id), f"{tool} rule {rule_id}")
+
+
+def _hits(text: str) -> set[tuple[str, str, str]]:
+    """(tool, rule id, summary) of each rule the text names, once per (tool, rule id)."""
+    found = {("ruff", m[0]) for m in _RUFF.finditer(text)}
+    for m in _OX_PAREN.finditer(text):
+        found.add(("oxlint", f"{_PLUGINS.get(m[1], m[1].removeprefix('eslint-plugin-'))}/{m[2]}"))
+    found |= {("oxlint", f"{m[1]}/{m[2]}") for m in _OX_SLASH.finditer(text)}
+    found |= {(tool, rule_id) for pattern, tool, rule_id, _ in _PATTERNS if pattern.search(text)}
+    return {(tool, rule_id, _summary(tool, rule_id)) for tool, rule_id in found}
+
+
+class _Unreadable(Exception):
+    """A config or rule file that could not be read; its name is the message."""
+
+
+def _text(root: Path, names: Iterable[str]) -> str:
+    """The text of each of the files that exists, read only."""
+    texts: list[str] = []
+    for name in (n for n in names if (root / n).exists()):
+        try:
+            texts.append((root / name).read_text(encoding="utf-8", errors="replace"))
+        except OSError as error:
+            raise _Unreadable(name) from error
+    return "\n".join(texts)
+
+
+def _ruff_has(text: str) -> Callable[[str], bool]:
+    """A code is configured when a quoted selector is it, a prefix of it or `ALL`."""
+    selectors = set(_SELECTOR.findall(text))
+    return lambda code: any(code.startswith(s) or s == "ALL" for s in selectors)
+
+
+def _oxlint_has(text: str, rule_id: str) -> bool:
+    plugin, rule = rule_id.split("/", 1)
+    names = (rule_id, rule) if plugin == "eslint" else (rule_id,)
+    return any(f"{q}{name}{q}" in text for name in names for q in "\"'")
+
+
+def _ruff(root: Path) -> Callable[[str], bool]:
+    return _ruff_has(_text(root, _RUFF_FILES))
+
+
+def _oxlint(root: Path) -> Callable[[str], bool]:
+    names = [
+        ".oxlintrc.json",
+        ".oxlintrc.jsonc",
+        *sorted(p.name for p in root.glob("oxlint.config.*")),
+    ]
+    text = _text(root, names)
+    return lambda rule_id: _oxlint_has(text, rule_id)
+
+
+def _ast_grep(root: Path) -> Callable[[str], bool]:
+    """A rule is configured when a YAML file of a rule folder is named after it or holds the
+    line `id: <rule id>`."""
+    try:
+        folders = rules.folders(root)
+    except UsageError as error:
+        raise _Unreadable(rules.CONFIG_FILE) from error
+    found = (p for f in folders if (root / f).is_dir() for p in (root / f).rglob("*.y*ml"))
+    files = sorted(p for p in found if p.suffix in (".yml", ".yaml") and p.is_file())
+    text = _text(root, (p.relative_to(root).as_posix() for p in files))
+    return frozenset({p.stem for p in files} | set(_RULE_ID.findall(text))).__contains__
+
+
+_READERS: Mapping[str, Callable[[Path], Callable[[str], bool]]] = {
+    "ruff": _ruff,
+    "oxlint": _oxlint,
+    "ast-grep": _ast_grep,
+}
+
+
+@dataclass(frozen=True)
+class _Configured:
+    """`has[tool](rule id)` for each tool whose configs could be read, and one note per tool
+    left out because they could not."""
+
+    has: Mapping[str, Callable[[str], bool]]
+    notes: tuple[str, ...]
+
+    def proposes(self, tool: str, rule_id: str) -> bool:
+        return tool in self.has and not self.has[tool](rule_id)
+
+
+def _configured(root: Path) -> _Configured:
+    has: dict[str, Callable[[str], bool]] = {}
+    notes: list[str] = []
+    for tool, read in _READERS.items():
+        try:
+            has[tool] = read(root)
+        except _Unreadable as stop:
+            notes.append(f"{stop} could not be read; {tool} candidates left out")
+    return _Configured(has, tuple(notes))
+
+
+def _candidate(tool: str, rule_id: str, items: Sequence[_Item], settings: Config) -> Candidate:
+    stories = tuple(sorted({i.story for i in items}))
+    checks = tuple(sorted(frozenset[str]().union(*(i.checks for i in items))))
+    count, n = len(items), len(stories)
+    rationale = (
+        f"{count} failed episodes or review rejections across {n} stories point at {rule_id}; "
+        f"a {tool} rule would catch it before review"
+    )
+    score = count * max(i.weight for i in items)
+    evidence = Evidence(count, stories, checks)
+    summary, enabled = _summary(tool, rule_id), tool in settings.linters
+    return Candidate(0, tool, rule_id, summary, score, evidence, rationale, enabled)
+
+
+def _order(c: Candidate) -> tuple[int, int, int, int, str]:
+    return (
+        -c.score,
+        -len(c.evidence.stories),
+        -c.evidence.count,
+        TOOL_ORDER.index(c.tool),
+        c.rule_id,
+    )
+
+
+def rank(
+    root: Path, settings: Config, history: Iterable[Episode | Handoff]
+) -> tuple[tuple[Candidate, ...], tuple[str, ...]]:
+    """(the ranked candidates, the notes on configs that could not be read). A rule needs
+    `MIN_EVIDENCE` items and must be listed in no config of its tool."""
+    groups: dict[tuple[str, str], list[_Item]] = {}
+    for item in filter(None, map(_item, history)):
+        for tool, rule_id, _ in _hits(item.text):
+            groups.setdefault((tool, rule_id), []).append(item)
+    kept = {key: items for key, items in groups.items() if len(items) >= MIN_EVIDENCE}
+    if not kept:
+        return (), ()
+    configured = _configured(root)
+    found = [
+        _candidate(*key, items, settings)
+        for key, items in kept.items()
+        if configured.proposes(*key)
+    ]
+    top = sorted(found, key=_order)[:MAX_CANDIDATES]
+    return tuple(replace(c, rank=i) for i, c in enumerate(top, 1)), configured.notes
