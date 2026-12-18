@@ -414,3 +414,24 @@ def test_weakening_a_delivered_part1_scenario_test_during_part2_still_fails(
 
     assert result.code == 1, result.out
     assert f"FAIL {check}" in result.out
+
+
+def test_part2_keeps_a_part1_lock_whose_commit_was_rebased_onto_a_grown_main(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    configured(js_repo)
+    js_repo.story_branch(BRANCH)
+    write_plan(js_repo, TWO_PARTS)
+    sha1 = commit(js_repo, "Add Part 1 scenario tests", **{PART1_TEST: PART1_TESTS})
+    assert gate(run_cli, js_repo, NAME).code == 0
+    js_repo.git("switch", "main")
+    publish(js_repo, {"README.md": "# Shop\n\nA small shop, grown on main.\n"})
+    js_repo.git("switch", BRANCH)
+    js_repo.git("rebase", "origin/main")
+
+    second = gate(run_cli, js_repo, NAME, "--part", "2")
+    first = gate(run_cli, js_repo, NAME, "--part", "1")
+
+    assert second.code == 0, second.out
+    assert locked_scenarios(js_repo) == {"S1": sha1, "S2": sha1}
+    assert (first.code, first.out) == (0, f"PASS {NAME}: 2 scenario tests as locked\n")
