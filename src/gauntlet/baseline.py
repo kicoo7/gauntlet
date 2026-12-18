@@ -535,9 +535,8 @@ def _touched_tests_match(
 def _touched_match(
     root: Path, settings: Config, files: Mapping[str, str], cached: BaseTests, touched: set[str]
 ) -> bool:
-    if _test_paths(settings, files) != [file.path for file in cached.files]:
-        return False
-    return _touched_tests_match(root, settings, files, cached, touched)
+    same_files = _test_paths(settings, files) == [file.path for file in cached.files]
+    return same_files and _touched_tests_match(root, settings, files, cached, touched)
 
 
 def _tests_match(

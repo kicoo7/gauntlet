@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import gate_checks, git_ops
+from gauntlet import baseline, gate_checks, git_ops
+from gauntlet.config import Config
 from gauntlet.errors import UsageError
 from tests.conftest import Repo, Result, RunCli, check_lines
 from tests.stories import caps_line
@@ -732,3 +733,33 @@ def test_s12_unmeasured_baseline_parts_are_shown_and_dead_cache_path_removed(
     }
     assert "/.gauntlet/cache/" not in git_ops.LOCAL_PATHS
     assert not git_ops.is_local_path(".gauntlet/cache/baseline.json")
+
+
+def test_the_gate_loads_the_baseline_with_each_path_changed_deleted_or_renamed_away(
+    repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("docs/kept.md", "docs/old.md", "docs/gone.md"):
+        repo.write(name, f"# {name}\n\nA page long enough for git to see it renamed.\n")
+    story(repo)
+    repo.write("docs/kept.md", "# Kept\n")
+    repo.git("mv", "docs/old.md", "docs/new.md")
+    repo.git("rm", "--quiet", "docs/gone.md")
+    repo.commit("Touch the docs")
+    asked: list[Sequence[str] | None] = []
+    real = baseline.load
+
+    def spy(
+        root: Path,
+        chosen: Config,
+        base_sha: str,
+        fresh: bool = False,
+        touched: Sequence[str] | None = None,
+    ) -> baseline.Baseline:
+        asked.append(touched)
+        return real(root, chosen, base_sha, fresh, touched=touched)
+
+    monkeypatch.setattr(baseline, "load", spy)
+
+    run_cli("gate", "--only", "test-count", cwd=repo.root)
+
+    assert asked == [("docs/gone.md", "docs/kept.md", "docs/new.md", "docs/old.md", repo.source)]

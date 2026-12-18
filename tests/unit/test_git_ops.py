@@ -1291,3 +1291,36 @@ def test_main_worktree_is_the_first_worktree_or_the_checkout_itself(
     assert git_ops.main_worktree(repo.root) == repo.root.resolve()
     assert git_ops.main_worktree(repo.origin) == repo.origin.resolve()
     assert git_ops.main_worktree(outside) == outside.resolve()
+
+
+def test_main_worktree_of_a_worktree_of_a_bare_clone_is_that_worktree(
+    repo: Repo, tmp_path: Path
+) -> None:
+    linked = tmp_path / "from-bare"
+    run_git(repo.origin, "worktree", "add", str(linked), "main")
+
+    assert git_ops.main_worktree(linked) == linked.resolve()
+
+
+def test_copy_local_names_a_folder_it_merged_into_and_never_mixes_a_file_with_a_folder(
+    repo: Repo, tmp_path: Path
+) -> None:
+    tree = tmp_path / "tree"
+    for name in ("merged/tracked.txt", "full/a.txt", "file-here"):
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text("of the commit\n", encoding="utf-8")
+    (tree / "folder-here").mkdir()
+    repo.write("merged/tracked.txt", "local\n")
+    repo.write("merged/new.txt", "new\n")
+    repo.write("full/a.txt", "local\n")
+    repo.write("folder-here", "a local file\n")
+    repo.write("file-here/inner.txt", "a local folder\n")
+
+    copied = git_ops.copy_local(repo.root, tree, ["merged", "full", "folder-here", "file-here"])
+
+    assert copied == ["merged"]
+    assert (tree / "merged/tracked.txt").read_text(encoding="utf-8") == "of the commit\n"
+    assert (tree / "merged/new.txt").read_text(encoding="utf-8") == "new\n"
+    assert (tree / "full/a.txt").read_text(encoding="utf-8") == "of the commit\n"
+    assert list((tree / "folder-here").iterdir()) == []
+    assert (tree / "file-here").read_text(encoding="utf-8") == "of the commit\n"

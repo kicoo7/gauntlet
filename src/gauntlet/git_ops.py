@@ -700,9 +700,8 @@ def _readable(root: Path, name: str, homes: Sequence[Path]) -> bool:
 
 def _into_existing(source: Path, target: Path) -> bool:
     # Only a folder merges into a folder the tree already has; anything else is kept as it is.
-    if source.is_dir() and target.is_dir() and not target.is_symlink():
-        return _merge_dir(source, target)
-    return False
+    merges = source.is_dir() and target.is_dir() and not target.is_symlink()
+    return merges and _merge_dir(source, target)
 
 
 def _copy_one(source: Path, target: Path, inside: Path) -> bool:

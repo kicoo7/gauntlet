@@ -1444,3 +1444,23 @@ def test_cached_tests_that_could_not_be_read_are_used_until_they_can_be_read(
     assert unread.tests == BaseTests(unmeasured="no blobs")
     assert (unread.cached, still_unread.cached, readable.cached) == (False, True, False)
     assert readable.tests.unmeasured is None
+
+
+def test_dep_digest_is_empty_for_a_checkout_without_lockfiles_or_dependency_folders(
+    tmp_path: Path,
+) -> None:
+    assert baseline.dep_digest(tmp_path, ("node_modules", ".venv")) == ""
+
+
+def test_dep_digest_does_not_depend_on_the_order_of_the_dependency_folders(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / ".venv").mkdir()
+    (tmp_path / ".venv" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+
+    forward = baseline.dep_digest(tmp_path, ("node_modules", ".venv"))
+    backward = baseline.dep_digest(tmp_path, (".venv", "node_modules"))
+
+    assert forward == backward
+    assert forward != baseline.dep_digest(tmp_path, ("node_modules",))
