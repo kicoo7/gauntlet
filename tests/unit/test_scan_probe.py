@@ -1,5 +1,7 @@
 import json
 import os
+import shlex
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -472,13 +474,17 @@ def test_a_tool_that_does_not_finish_in_time_is_stopped_and_unavailable(
     python_repo: Repo,
     run_cli: RunCli,
     bin_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
-    install(bin_dir, "ruff")
     pid_file = tmp_path_factory.mktemp("pid") / "pid"
-    monkeypatch.setenv("FAKE_PROBE_PID", str(pid_file))
-    publish(python_repo, {"src/shop/slow.py": "# HANG\n"})
+    add_script(
+        bin_dir,
+        "ruff",
+        f'if [ "$1" = --warm ]; then exit 0; fi\n'
+        f"echo $$ > {shlex.quote(str(pid_file))}\n"
+        "exec /bin/sleep 60",
+    )
+    subprocess.run([str(bin_dir / "ruff"), "--warm"], check=True)
 
     result = run_cli("init-scan", "--json", "--probe-timeout", "1", cwd=python_repo.root)
 

@@ -348,3 +348,48 @@ def test_s3_session_caches_import_scan_under_rlock_and_preserves_parse_errors_an
     failed_deps = quality.check(quality.DEPS, session_broken)
     assert failed_deps.status == "fail"
     assert "src/broken.ts" in failed_deps.detail
+
+
+@pytest.mark.parametrize("round_num", [1, 2])
+def test_s5_repo_fixtures_stay_isolated_and_integration_tests_excluded_from_unit_repeat(
+    repo: Repo, tmp_path: Path, round_num: int
+) -> None:
+    # 1. Consecutive tests requesting js_repo / python_repo each receive a clean isolated repo
+    #    with untouched history, refs, and dependencies despite prior mutations.
+    assert repo.root.is_relative_to(tmp_path.resolve())
+    assert repo.origin.is_relative_to(tmp_path.resolve())
+    assert repo.git("status", "--porcelain") == ""
+    assert repo.git("branch", "--show-current") == "main"
+    assert repo.git("rev-parse", "HEAD") == repo.git("rev-parse", "origin/main")
+    assert "feat/mutated" not in repo.git("branch", "-a")
+    assert (repo.root / repo.dep_file).is_file()
+
+    # Mutate commits, remote refs, and working tree so round 2 proves isolation.
+    repo.story_branch("feat/mutated")
+    ext = ".py" if repo.source.endswith(".py") else ".ts"
+    repo.write(f"mutated_{round_num}{ext}", "x = 1\n" if ext == ".py" else "export const x = 1;\n")
+    repo.commit(f"Mutate round {round_num}")
+    repo.git("push", "origin", "feat/mutated")
+
+    # 2. unit-repeat excludes tests/integration/* specs while retaining tests/unit/* specs.
+    int_spec = (
+        "tests/integration/test_slow_integration.py"
+        if ext == ".py"
+        else "tests/integration/slow.spec.ts"
+    )
+    unit_spec = "tests/unit/test_fast_unit.py" if ext == ".py" else "tests/unit/fast.spec.ts"
+    body = "def test_ok() -> None:\n    assert True\n" if ext == ".py" else "export const ok = 1;\n"
+    repo.write(int_spec, body)
+    repo.write(unit_spec, body)
+    repo.commit("Add unit and integration specs")
+    repo.write("dirty.txt", "untracked\n")
+
+    cfg = config.load(repo.root)
+    scratch = tmp_path / f"s5-{round_num}"
+    scratch.mkdir()
+    ctx = gate_checks.context(repo.root, cfg, "origin/main", scratch)
+    assert int_spec in ctx.tests
+    assert unit_spec in ctx.tests
+    selected = unit_repeat.test_files(ctx)
+    assert unit_spec in selected
+    assert int_spec not in selected

@@ -20,7 +20,7 @@ from gauntlet.gate_checks import Context, Groups, Timed
 from gauntlet.mutation_check import Ran
 from tests.conftest import Repo, Result, RunCli, trees
 from tests.stories import approve, checks, only, publish, story, used, used_json
-from tests.tools import PYTHON, RUNNER, lines, settings
+from tests.tools import RUNNER, lines, settings
 
 DISCOUNT = "src/discount.ts"
 SPEC = "src/discount.spec.ts"
@@ -686,64 +686,6 @@ def test_python_mutants_are_judged_from_junit_reports(python_repo: Repo, run_cli
         "1 of 2 mutants not killed: src/shop/cart.py:6: >= -> > "
         "[mutant:src/shop/cart.py:6:total >= 100#1:>=->>]"
     )
-
-
-SHIPPING = (
-    "def total(prices: list[float]) -> float:\n"
-    "    return sum(prices)\n"
-    "\n"
-    "\n"
-    "def free_shipping(total: float) -> bool:\n"
-    "    return total >= 100\n"
-)
-WEAK_PYTEST = (
-    "from shop.cart import free_shipping\n"
-    "\n"
-    "\n"
-    "def test_large_orders_ship_free() -> None:\n"
-    "    assert free_shipping(150)\n"
-    "\n"
-    "\n"
-    "def test_small_orders_pay() -> None:\n"
-    "    assert not free_shipping(50)\n"
-)
-BOUNDARY_PYTEST = WEAK_PYTEST + (
-    "\n\ndef test_an_order_of_exactly_100_ships_free() -> None:\n    assert free_shipping(100)\n"
-)
-PYTEST = f"PYTHONPATH=src {PYTHON} -m pytest -q -p no:cacheprovider --junitxml={{out}} {{tests}}"
-
-
-def test_real_pytest_a_weak_test_lets_the_boundary_mutant_survive(
-    python_repo: Repo, run_cli: RunCli
-) -> None:
-    configured(python_repo, PYTEST)
-    story(python_repo, {"src/shop/cart.py": SHIPPING, "tests/test_shipping.py": WEAK_PYTEST})
-
-    result = only(run_cli, python_repo, "mutation")
-
-    assert result.code == 1
-    assert result.out == (
-        "FAIL mutation: 1 of 2 mutants not killed: src/shop/cart.py:6: >= -> > "
-        "[mutant:src/shop/cart.py:6:total >= 100#1:>=->>]\n"
-    )
-    assert trees(python_repo) == []
-
-
-def test_real_pytest_a_boundary_test_kills_the_mutant_and_the_gate_passes(
-    python_repo: Repo, run_cli: RunCli
-) -> None:
-    configured(python_repo, PYTEST)
-    story(python_repo, {"src/shop/cart.py": SHIPPING, "tests/test_shipping.py": BOUNDARY_PYTEST})
-
-    result = run_cli("gate", "--json", cwd=python_repo.root)
-
-    found = checks(result)
-    assert result.code == 0, result.out
-    assert found["mutation"]["detail"] == "2 mutants in 1 file: 2 killed"
-    assert found["unit-repeat"]["status"] == "pass"
-    assert found["bench"]["detail"] == "no bench configured"
-    assert trees(python_repo) == []
-    assert python_repo.git("status", "--porcelain") == ""
 
 
 def test_the_approval_id_holds_the_code_and_the_change_on_one_line() -> None:

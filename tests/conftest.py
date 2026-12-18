@@ -3,7 +3,7 @@ import re
 import shlex
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple, Protocol
@@ -60,9 +60,24 @@ PYTHON_DEPENDENCIES = {
 }
 
 
-def run_git(cwd: Path, *args: str) -> str:
+_STRIPPED_GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
+
+
+def _isolated_git_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in _STRIPPED_GIT_ENV}
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    return env
+
+
+def run_git(cwd: Path, *args: str, env: Mapping[str, str] | None = None) -> str:
     done = subprocess.run(
-        ["git", *GIT_OPTIONS, *args], cwd=cwd, check=True, capture_output=True, text=True
+        ["git", *GIT_OPTIONS, *args],
+        cwd=cwd,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
     )
     return done.stdout.strip()
 
@@ -113,24 +128,40 @@ def trees(repo: Repo) -> list[str]:
 
 
 def _build(
-    folder: Path, files: Mapping[str, str], dependencies: Mapping[str, str], source: str
+    folder: Path,
+    files: Mapping[str, str],
+    dependencies: Mapping[str, str],
+    source: str,
+    env: Mapping[str, str] | None = None,
 ) -> Repo:
     origin, root = folder / "origin.git", folder / "checkout"
-    run_git(folder, "init", "--bare", str(origin))
-    run_git(folder, "init", str(root))
+    run_git(folder, "init", "--bare", str(origin), env=env)
+    run_git(folder, "init", str(root), env=env)
     dep_file = next(iter(dependencies))
     repo = Repo(root, origin, dep_file.split("/")[0], dep_file, source)
-    repo.git("config", "user.name", "Test Author")
-    repo.git("config", "user.email", "author@example.com")
+    run_git(root, "config", "user.name", "Test Author", env=env)
+    run_git(root, "config", "user.email", "author@example.com", env=env)
     for name, text in files.items():
         repo.write(name, text)
-    repo.commit("Start the shop")
+    run_git(root, "add", "--all", env=env)
+    run_git(root, "commit", "--message", "Start the shop", env=env)
     for name, text in dependencies.items():
         repo.write(name, text)
-    repo.git("remote", "add", "origin", str(origin))
-    repo.git("push", "--set-upstream", "origin", "main")
-    repo.git("remote", "set-head", "origin", "main")
+    run_git(root, "remote", "add", "origin", str(origin), env=env)
+    run_git(root, "push", "--set-upstream", "origin", "main", env=env)
+    run_git(root, "remote", "set-head", "origin", "main", env=env)
     return repo
+
+
+def _clone_template(template: Repo, folder: Path) -> Repo:
+    origin, root = folder / "origin.git", folder / "checkout"
+    shutil.copytree(template.origin, origin, symlinks=True)
+    shutil.copytree(template.root, root, symlinks=True)
+    cfg = root / ".git" / "config"
+    text = cfg.read_text(encoding="utf-8")
+    updated = re.sub(r"(?m)^(\s*url\s*=\s*).*$", lambda m: f"{m.group(1)}{origin}", text)
+    cfg.write_text(updated, encoding="utf-8")
+    return Repo(root, origin, template.dep_dir, template.dep_file, template.source)
 
 
 @pytest.fixture(autouse=True)
@@ -185,14 +216,38 @@ def bin_dir(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFa
     return folder
 
 
-@pytest.fixture
-def js_repo(tmp_path: Path) -> Repo:
-    return _build(tmp_path.resolve(), JS_FILES, JS_DEPENDENCIES, "src/cart.ts")
+@pytest.fixture(scope="session")
+def _js_template(tmp_path_factory: pytest.TempPathFactory) -> Generator[Repo]:
+    env = _isolated_git_env()
+    folder = tmp_path_factory.mktemp("js-template").resolve()
+    template = _build(folder, JS_FILES, JS_DEPENDENCIES, "src/cart.ts", env=env)
+    head = run_git(template.root, "rev-parse", "HEAD", env=env)
+    yield template
+    assert run_git(template.root, "rev-parse", "HEAD", env=env) == head
+    assert run_git(template.root, "status", "--porcelain", env=env) == ""
+    assert run_git(template.origin, "rev-parse", "refs/heads/main", env=env) == head
+
+
+@pytest.fixture(scope="session")
+def _python_template(tmp_path_factory: pytest.TempPathFactory) -> Generator[Repo]:
+    env = _isolated_git_env()
+    folder = tmp_path_factory.mktemp("python-template").resolve()
+    template = _build(folder, PYTHON_FILES, PYTHON_DEPENDENCIES, "src/shop/cart.py", env=env)
+    head = run_git(template.root, "rev-parse", "HEAD", env=env)
+    yield template
+    assert run_git(template.root, "rev-parse", "HEAD", env=env) == head
+    assert run_git(template.root, "status", "--porcelain", env=env) == ""
+    assert run_git(template.origin, "rev-parse", "refs/heads/main", env=env) == head
 
 
 @pytest.fixture
-def python_repo(tmp_path: Path) -> Repo:
-    return _build(tmp_path.resolve(), PYTHON_FILES, PYTHON_DEPENDENCIES, "src/shop/cart.py")
+def js_repo(_js_template: Repo, tmp_path: Path) -> Repo:
+    return _clone_template(_js_template, tmp_path.resolve())
+
+
+@pytest.fixture
+def python_repo(_python_template: Repo, tmp_path: Path) -> Repo:
+    return _clone_template(_python_template, tmp_path.resolve())
 
 
 @pytest.fixture(params=["js_repo", "python_repo"])
