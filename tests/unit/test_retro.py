@@ -1,0 +1,366 @@
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+import pytest
+
+from gauntlet import config, state
+from gauntlet.agents.shared import records
+from gauntlet.config import Config
+from gauntlet.memory import episodes, gate_runs, retro
+from gauntlet.memory.episodes import Episode, Handoff
+from gauntlet.memory.gate_runs import GateRun
+from gauntlet.memory.retro import Anomaly, Report
+from tests.conftest import FakeTime, Repo
+from tests.hook_calls import own_home
+from tests.stories import BRANCH, approve, write_plan
+
+OTHER = "feat/other"
+MEMORY = config.Memory(max_repeats=10, max_plan_rounds=10)
+FACTS_OF_A_CLEAN_PART: Mapping[str, object] = {
+    "working_s": 1800.0,
+    "gate_duration_s": 42.0,
+    "slowest_check": "tests",
+    "slowest_check_s": 30.0,
+    "attempts": 1,
+    "plan_rounds": 1,
+    "tokens": 20_000,
+    "diff_lines": 10,
+    "tokens_per_line": 2000.0,
+    "failed_episodes": 0,
+    "denials": 1,
+    "escaped_bugs": 0,
+    "interventions": 0,
+    "estimate_lines": 20,
+    "size_ratio": 0.5,
+    "tool_failures": 1,
+    "subagent_runs": 1,
+    "failures_per_subagent_run": 1.0,
+    "crashed_subagents": 0,
+    "slowest_subagent_s": 600.0,
+}
+
+
+@pytest.fixture
+def home(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return own_home(monkeypatch, tmp_path_factory)
+
+
+def _plan(estimate: str = "Estimated non-test diff: ~20 lines (`src/shop/tax.py`).") -> str:
+    """A plan of two parts. Part 2 estimates ~5 lines, so a ratio read for part 1 shows that
+    the estimate under the selected part's header is the one used."""
+    return (
+        "# Plan: Audit the shop\n\n"
+        f"- **Branch:** `{BRANCH}` · **Base:** `origin/main`\n\n"
+        "## 1. Problem & Goal\nAudit the shop.\n\n"
+        "## 2. Gherkin Scenarios\n```gherkin\nFeature: Shop\n\n"
+        "  Scenario: S1 Tax\n    Given a cart\n\n"
+        "  Scenario: S2 Fee\n    Given a cart\n```\n\n"
+        "## 3. Tasks\n\n"
+        "### Part 1 of 2: Tax [S1]\n\n"
+        f"{estimate}\n\n"
+        "<details><summary><strong>TASK-01</strong> · [S1] · Tax</summary>\n\n"
+        "- **Change:** `src/shop/tax.py`\n\n</details>\n\n"
+        "### Part 2 of 2: Fee [S2]\n\n"
+        "Estimated non-test diff: ~5 lines (`src/shop/fee.py`).\n\n"
+        "<details><summary><strong>TASK-02</strong> · [S2] · Fee</summary>\n\n"
+        "- **Change:** `src/shop/fee.py`\n\n</details>\n"
+    )
+
+
+def _story(repo: Repo, product_lines: int, plan: str | None = None) -> str:
+    """A committed story branch that adds `product_lines` product lines and a test file."""
+    repo.story_branch(BRANCH)
+    write_plan(repo, plan if plan is not None else _plan())
+    _commit_work(repo, product_lines)
+    return repo.head()
+
+
+def _commit_work(repo: Repo, product_lines: int) -> None:
+    if product_lines:
+        repo.write("src/shop/tax.py", "".join(f"RATE_{i} = {i}\n" for i in range(product_lines)))
+    repo.write("tests/test_tax.py", "def test_tax() -> None:\n    assert True\n")
+    repo.commit("Add tax")
+
+
+def _work(root: Path, clock: FakeTime, minutes: float, tokens: int) -> None:
+    state.resume_clock(root, BRANCH, 1)
+    clock.wait(minutes)
+    state.pause_clock(root, BRANCH, 1, tokens=tokens)
+
+
+def _gate(root: Path, head: str, at: float, duration: float, checks: Mapping[str, float]) -> None:
+    gate_runs.record_pass(root, GateRun(BRANCH, 1, head, at, False, duration, dict(checks)))
+
+
+def _try(root: Path, tried: str, outcome: str, branch: str = BRANCH, task: str = "TASK-01") -> None:
+    ep = Episode(state.now(), branch, 1, "coder", task, tried, outcome, "pytest exit 1", "abc")
+    episodes.add_episode(root, ep, MEMORY.max_repeats)
+
+
+def _handoff(
+    root: Path, role: str, verdict: str, summary: str = "", part: int = 1, branch: str = BRANCH
+) -> None:
+    ho = Handoff(state.now(), branch, part, role, verdict, "s-1", summary, "abc", None, "h" * 8)
+    episodes.add_handoff(root, ho, MEMORY)
+
+
+def _event(
+    root: Path,
+    at: float,
+    kind: str,
+    agent: tuple[str | None, str | None] = ("a-1", "gauntlet-coder"),
+    branch: str = BRANCH,
+    tool: str | None = None,
+    session: str = "s-1",
+) -> None:
+    role = "coder" if kind in ("denial", "failure") else None
+    found = records.Event(at, kind, session, *agent, branch, "abc", role=role, tool=tool)
+    records.append(root, found)
+
+
+def _keys(report: Report) -> list[str]:
+    return [anomaly.key for anomaly in report.anomalies]
+
+
+def _one(report: Report, key: str) -> Anomaly:
+    found = [anomaly for anomaly in report.anomalies if anomaly.key == key]
+    assert len(found) == 1, (key, report.anomalies)
+    return found[0]
+
+
+def _has(anomaly: Anomaly, metric: int, words: Sequence[str]) -> None:
+    assert anomaly.metric == metric, anomaly
+    for word in words:
+        assert word in anomaly.message, (word, anomaly.message)
+
+
+def _facts(report: Report, wanted: Mapping[str, object]) -> dict[str, object]:
+    return {key: report.facts.get(key, "<missing>") for key in wanted}
+
+
+def test_s4_clean_part_produces_zero_anomalies(
+    python_repo: Repo, home: Path, fake_time: FakeTime
+) -> None:
+    root = python_repo.root
+    head = _story(python_repo, 10)
+    start = fake_time.at
+    _work(root, fake_time, 30, 20_000)
+    state.record_attempt(root, BRANCH, 1, "gate")
+    _gate(root, head, fake_time.at, 42.0, {"lint": 10.0, "tests": 30.0, "types": 2.0})
+    _try(root, "add the tax rates", "pass")
+    _handoff(root, "plan-reviewer", "approved", "plan is fine")
+    _handoff(root, "code-reviewer", "approved", "looks right")
+    approve(python_repo, items=["new-dep:requests", "part-size"])
+    _event(root, start, "start")
+    _event(root, start + 60, "denial", tool="Write")
+    _event(root, start + 120, "failure", tool="Bash")
+    _event(root, start + 600, "stop")
+
+    report = retro.analyze(root, config.load(root))
+
+    assert (report.branch, report.part, report.head) == (BRANCH, 1, head)
+    assert report.anomalies == ()
+    assert _facts(report, FACTS_OF_A_CLEAN_PART) == FACTS_OF_A_CLEAN_PART
+    assert retro.analyze(root, config.load(root), part=1) == report
+
+
+def test_s5_retro_detects_latency_attempts_tokens_and_repetition(
+    python_repo: Repo, home: Path, fake_time: FakeTime
+) -> None:
+    root = python_repo.root
+    head = _story(python_repo, 10)
+    _work(root, fake_time, 90, 1_200_000)
+    for step in ("gate", "gate", "qa"):
+        state.record_attempt(root, BRANCH, 1, step)
+    _gate(root, head, fake_time.at, 432.5, {"lint": 12.0, "mutation": 420.5})
+    for verdict in ("changes", "changes", "approved"):
+        _handoff(root, "plan-reviewer", verdict, "plan round")
+    _try(root, "run   the tax tests", "fail")
+    _try(root, "Run the tax tests", "fail")
+    _try(root, "run the tax tests", "fail", branch=OTHER)
+    _try(root, "run the tax tests", "fail", task="TASK-02")
+    _try(root, "format the tax module", "fail")
+
+    report = retro.analyze(root, Config())
+
+    assert sorted(_keys(report)) == sorted(
+        [
+            "timebox",
+            "check-latency",
+            "attempts",
+            "plan-rounds",
+            "token-cap",
+            "tokens-per-line",
+            "repetition",
+        ]
+    )
+    _has(_one(report, "timebox"), 1, ["90.0 minutes", "60"])
+    latency = _one(report, "check-latency")
+    _has(latency, 1, ["mutation", "420.5", "300"])
+    assert not any("lint" in line for line in latency.evidence)
+    _has(_one(report, "attempts"), 2, ["3", "1"])
+    assert "gate: 2" in _one(report, "attempts").evidence
+    _has(_one(report, "plan-rounds"), 2, ["3", "2"])
+    _has(_one(report, "token-cap"), 3, ["1200000", "1000000"])
+    _has(_one(report, "tokens-per-line"), 3, ["120000", "1200000", "10", "5000"])
+    repetition = _one(report, "repetition")
+    _has(repetition, 4, ["run the tax tests", "2", "TASK-01"])
+    assert len(repetition.evidence) == 2
+    assert all("run" in line and "pytest exit 1" in line for line in repetition.evidence)
+    assert [a.metric for a in report.anomalies] == sorted(a.metric for a in report.anomalies)
+    assert _facts(report, {"tokens_per_line": 0, "failed_episodes": 0}) == {
+        "tokens_per_line": 120_000.0,
+        "failed_episodes": 4,
+    }
+
+    python_repo.git("reset", "--hard", "origin/main")
+    _commit_work(python_repo, 0)
+    _gate(root, python_repo.head(), fake_time.at + 1, 0.0, {})
+
+    zero = retro.analyze(root, Config())
+
+    wanted = {"diff_lines": 0, "tokens_per_line": None, "gate_duration_s": None}
+    assert _facts(zero, wanted) == wanted
+    assert "token-cap" in _keys(zero)
+    assert "tokens-per-line" not in _keys(zero)
+    assert "check-latency" not in _keys(zero)
+
+
+def test_s6_retro_detects_denials_escaped_bugs_interventions_and_sizing(
+    python_repo: Repo, home: Path, fake_time: FakeTime
+) -> None:
+    root = python_repo.root
+    head = _story(python_repo, 50)
+
+    quiet = retro.analyze(root, Config())
+
+    assert _facts(quiet, {"denials": 0, "tool_failures": 0, "subagent_runs": 0}) == {
+        "denials": 0,
+        "tool_failures": 0,
+        "subagent_runs": 0,
+    }
+    assert not records.records_dir(root, create=False).exists()
+
+    for tool in ("Write", "Write", "Bash"):
+        _event(root, fake_time.at, "denial", tool=tool)
+    for tool in ("Write", "Write"):
+        _event(root, fake_time.at, "denial", tool=tool, branch=OTHER)
+    _handoff(root, "code-reviewer", "changes", "off-by-one in tax rounding")
+    _handoff(root, "code-reviewer", "changes", "part 2 issue", part=2)
+    _handoff(root, "code-reviewer", "changes", "another story", branch=OTHER)
+    state.record_attempt(root, BRANCH, 1, "review")
+    _gate(root, head, fake_time.at + 600, 40.0, {"tests": 30.0})
+    _handoff(root, "coder", "plan-blocker", "the plan misses a file")
+    approve(
+        python_repo,
+        items=[
+            "unlock-test:S4",
+            "unattributed-commit:0123456789ab",
+            "extend-caps:1",
+            "extend-caps:2",
+            "part-size",
+        ],
+    )
+
+    report = retro.analyze(root, Config(max_diff_lines=40))
+
+    assert {"guard-denials", "escaped-bugs", "interventions", "diff-size", "size-ratio"} <= set(
+        _keys(report)
+    )
+    denials = _one(report, "guard-denials")
+    _has(denials, 5, ["3", "2"])
+    assert "coder Write: 2" in denials.evidence
+    escaped = _one(report, "escaped-bugs")
+    _has(escaped, 6, ["1"])
+    assert any("off-by-one in tax rounding" in line for line in escaped.evidence)
+    assert not any("part 2 issue" in line or "another story" in line for line in escaped.evidence)
+    interventions = _one(report, "interventions")
+    _has(interventions, 7, ["4"])
+    assert sorted(interventions.evidence) == sorted(
+        ["unlock-test:S4", "unattributed-commit:0123456789ab", "extend-caps:1", "plan-blocker"]
+    )
+    _has(_one(report, "diff-size"), 8, ["50", "40"])
+    _has(_one(report, "size-ratio"), 8, ["50", "2.50", "~20", "1.5"])
+    wanted = {
+        "denials": 3,
+        "escaped_bugs": 1,
+        "interventions": 4,
+        "diff_lines": 50,
+        "estimate_lines": 20,
+        "size_ratio": 2.5,
+    }
+    assert _facts(report, wanted) == wanted
+
+    write_plan(python_repo, _plan(estimate=""))
+
+    absent = retro.analyze(root, Config())
+
+    assert _facts(absent, {"estimate_lines": 0, "size_ratio": 0}) == {
+        "estimate_lines": None,
+        "size_ratio": None,
+    }
+    assert "size-ratio" not in _keys(absent)
+    assert "diff-size" not in _keys(absent)
+    assert retro.analyze(root, Config(), part=2).facts["escaped_bugs"] == 1
+
+
+def test_s7_retro_detects_tool_failures_and_subagent_duration_crash_respawns(
+    python_repo: Repo, home: Path, fake_time: FakeTime
+) -> None:
+    root = python_repo.root
+    _story(python_repo, 10)
+
+    idle = retro.analyze(root, Config())
+
+    assert _facts(idle, {"subagent_runs": 0, "failures_per_subagent_run": 0}) == {
+        "subagent_runs": 0,
+        "failures_per_subagent_run": None,
+    }
+
+    t = fake_time.at
+    coder = "gauntlet-coder"
+    turns: list[tuple[str | None, str, float, float | None]] = [
+        ("a-1", coder, t, t + 2000),
+        ("a-2", coder, t + 2100, t + 2200),
+        ("a-3", coder, t + 2300, None),
+        ("a-4", coder, t + 2400, t + 2500),
+        ("a-5", "gauntlet-code-reviewer", t + 2600, t + 2700),
+        (None, "gauntlet-planner", t + 2800, t + 2900),
+    ]
+    for agent_id, agent_type, began, ended in turns:
+        _event(root, began, "start", (agent_id, agent_type))
+        if ended is not None:
+            _event(root, ended, "stop", (agent_id, agent_type))
+    _event(root, t + 50, "start", ("a-9", coder), branch=OTHER)
+    for tool in ("Bash", "Bash", "Bash", "Bash", "Edit", "Edit"):
+        _event(root, t + 10, "failure", tool=tool)
+    for tool in ("Bash", "Bash"):
+        _event(root, t + 10, "failure", tool=tool, branch=OTHER)
+
+    report = retro.analyze(root, Config())
+
+    assert {"tool-failures", "slow-subagent", "subagent-crash", "role-respawns"} <= set(
+        _keys(report)
+    )
+    failures = _one(report, "tool-failures")
+    _has(failures, 9, ["6", "5"])
+    assert "Bash: 4" in failures.evidence and "Edit: 2" in failures.evidence
+    _has(_one(report, "slow-subagent"), 10, ["coder", "2000", "1800"])
+    _has(_one(report, "subagent-crash"), 10, ["coder", "a-3"])
+    _has(_one(report, "role-respawns"), 10, ["coder", "4", "3"])
+    assert {anomaly.metric for anomaly in report.anomalies} == {9, 10}
+    wanted = {
+        "tool_failures": 6,
+        "subagent_runs": 6,
+        "failures_per_subagent_run": 1.0,
+        "crashed_subagents": 1,
+        "slowest_subagent_s": 2000.0,
+    }
+    assert _facts(report, wanted) == wanted
+
+    lenient = config.Retro(max_tool_failures=6, max_subagent_sec=2000.0, max_role_respawns=4)
+
+    calm = retro.analyze(root, Config(retro=lenient))
+
+    assert {"tool-failures", "slow-subagent", "role-respawns"}.isdisjoint(_keys(calm))
+    assert "subagent-crash" in _keys(calm)
