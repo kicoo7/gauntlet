@@ -65,16 +65,34 @@ def committed(root: Path) -> Source:
         found = git_ops.try_git("merge-base", "HEAD", ref, cwd=root)
         if found:
             base = found.strip()
-            line = f"caps from {config.CONFIG_FILE} at {base[:12]} ({name}{_unusual(default)})"
+            note = _unusual(root, default, base)
+            line = f"caps from {config.CONFIG_FILE} at {base[:12]} ({name}{note})"
             return Source(config.load_at(root, base), base, line)
     line = f"built-in caps: neither origin/{default} nor {default} shares a commit with HEAD"
-    return Source(Config(), None, line + _unusual(default))
+    return Source(Config(), None, line + _unusual(root, default, None))
 
 
-def _unusual(default: str) -> str:
-    if default in ("main", "master"):
+_SIBLING = {"main": "master", "master": "main"}
+
+
+def _unusual(root: Path, default: str, base: str | None) -> str:
+    """What is unusual about the default branch: one other than main or master, or the other
+    of main and master on `origin` too, where HEAD left it at another commit than `base`."""
+    sibling = _SIBLING.get(default)
+    if sibling is None:
+        return ", the branch origin/HEAD names instead of main or master"
+    return _sibling_note(root, sibling, base)
+
+
+def _sibling_note(root: Path, sibling: str, base: str | None) -> str:
+    ref = f"refs/remotes/origin/{sibling}"
+    if git_ops.try_git("rev-parse", "--verify", "--quiet", ref, cwd=root) is None:
         return ""
-    return ", the branch origin/HEAD names instead of main or master"
+    found = (git_ops.try_git("merge-base", "HEAD", ref, cwd=root) or "").strip()
+    if found == base:
+        return ""
+    where = f"at a different base {found[:12]}" if found else "sharing no commit with HEAD"
+    return f", but origin/{sibling} also exists, {where}"
 
 
 def limits(settings: Config, approved: Approvals, part: int) -> Limits:

@@ -2,12 +2,13 @@ import json
 
 import pytest
 
-from gauntlet import approvals, state
+from gauntlet import approvals, caps, state
 from gauntlet import plan as plan_file
 from gauntlet.approvals import APPROVALS_FILE, Given
 from gauntlet.caps import NOTICE
+from gauntlet.errors import UsageError
 from tests.conftest import FakeTime, Repo, Result, RunCli, check_lines
-from tests.stories import BRANCH, approve, plan_text, publish, sha256, write_plan
+from tests.stories import BRANCH, approve, checks, plan_text, publish, sha256, write_plan
 
 TEST = "tests/discount.test.ts"
 MODULE = "src/discount.ts"
@@ -905,4 +906,73 @@ def test_a_default_branch_other_than_main_or_master_is_flagged(
     assert result.out.splitlines()[1] == (
         f"caps from .gauntlet.json at {base[:12]} (origin/trunk, the branch origin/HEAD names "
         "instead of main or master)"
+    )
+
+
+def test_s8_caps_flags_conflicting_origin_main_and_master(js_repo: Repo, run_cli: RunCli) -> None:
+    story(js_repo)
+    main_base = js_repo.git("merge-base", "HEAD", "origin/main").strip()
+    js_repo.write(".gauntlet.json", json.dumps({"maxStepReturns": 100}))
+    forged = js_repo.commit("Lift the caps")
+    js_repo.git("update-ref", "refs/remotes/origin/master", forged)
+    js_repo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master")
+
+    result = run(run_cli, js_repo, "clock", "status")
+
+    assert result.out.splitlines()[1] == (
+        f"caps from .gauntlet.json at {forged[:12]} (origin/master, but origin/main also "
+        f"exists, at a different base {main_base[:12]})"
+    )
+
+
+def test_s9_gate_counts_copy_branch_under_head_and_caps_counted_refuses_it(
+    js_repo: Repo, run_cli: RunCli, fake_time: FakeTime
+) -> None:
+    story(js_repo)
+    js_repo.write(TEST, 'test("S1 — applies discount", () => {});\n')
+    js_repo.commit("Add the scenario test")
+    run(run_cli, js_repo, "approve", "plan")
+    run(run_cli, js_repo, "clock", "resume")
+    fake_time.wait(75)
+    run(run_cli, js_repo, "clock", "pause", "--tokens", "10")
+    js_repo.git("switch", "--quiet", "--create", "copy")
+    base = js_repo.git("merge-base", "HEAD", "origin/main").strip()
+
+    gate = run(run_cli, js_repo, "gate", "--fast", "--json")
+
+    assert caps.kept_for(js_repo.root, base, "copy", None, refuse_copy=False) == ("copy", 1)
+    assert caps.for_gate(js_repo.root, "copy", None).over == ()
+    assert gate.code == 1
+    assert "stop" not in json.loads(gate.out)
+    assert checks(gate)["plan-unchanged"]["status"] == "fail"
+    assert not state.has_counts(js_repo.root, "copy")
+    with pytest.raises(UsageError, match="which still exists"):
+        caps.counted(js_repo.root, "copy", None)
+
+
+def test_a_sibling_default_branch_at_the_same_base_is_not_flagged(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.git("update-ref", "refs/remotes/origin/master", "origin/main")
+    story(js_repo)
+
+    result = run(run_cli, js_repo, "clock", "status")
+
+    assert result.out.splitlines()[1] == source(js_repo)
+
+
+def test_a_sibling_default_branch_without_shared_history_is_flagged(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.git("switch", "--quiet", "--orphan", "stray")
+    js_repo.write("stray.txt", "stray\n")
+    js_repo.commit("Start elsewhere")
+    js_repo.git("update-ref", "refs/remotes/origin/master", "HEAD")
+    js_repo.git("switch", "--quiet", "main")
+    story(js_repo)
+
+    result = run(run_cli, js_repo, "clock", "status")
+
+    assert result.out.splitlines()[1] == (
+        f"{source(js_repo)[:-1]}, but origin/master also exists, sharing no commit with HEAD)"
     )

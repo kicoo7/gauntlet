@@ -13,12 +13,17 @@ run that sees it records it on the approval in `.gauntlet/approvals.json`, with 
 every test and test-support file that differs between A and it. From then on it holds like any
 lock: edits after it are not part of the proof, and a rewritten history without it fails until
 the user approves again, unless the first commit after A that changes the scenario's test
-files leaves every test and test-support file as the recorded correction did."""
+files leaves every test and test-support file as the recorded correction did.
+
+A rebase onto a newer base commit keeps the approval: it then counts from the commit of HEAD's
+history that makes the same change as A, with the same test and test-support files. Each
+recorded correction is mirrored in `corrections.json` in the git directory, which no checkout
+shows, and the mirror wins over what `.gauntlet/approvals.json` says of it."""
 
 import hashlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple, cast
 
@@ -41,6 +46,7 @@ from gauntlet.plan_checks import Story, continues_record
 
 NAME = "scenario-tests-locked"
 LOCKS_FILE = "locks.json"
+CORRECTIONS_FILE = "corrections.json"
 LOCK = "gauntlet-next lock tests"
 ALONE = f"commit the tests alone, or run {LOCK} before any product edit"
 
@@ -518,14 +524,12 @@ def _correction(
     return None
 
 
-def _tests_digest(
-    root: Path, settings: Config, given: str, commit: str, promoted: frozenset[str]
-) -> str:
+def _tests_digest(root: Path, settings: Config, given: str, commit: str) -> str:
     """The SHA-256 of every test and test-support file that differs between the approval
-    commit `given` and `commit`: the same for a correction reworded or moved past product
-    commits while `given` stays in the history, and different once any test or helper around
-    it changed. A rebase that rewrites `given` needs a new approval anyway."""
-    changed, deleted = _support_delta(root, settings, given, commit, promoted)
+    commit `given` and `commit`: the same for a correction reworded, rebased or moved past
+    product commits, and different once any test or helper around it changed. Every
+    test-support file counts, whatever product code imports at HEAD."""
+    changed, deleted = _support_delta(root, settings, given, commit, frozenset())
     summary = json.dumps([sorted(changed.items()), sorted(deleted)])
     return hashlib.sha256(summary.encode()).hexdigest()
 
@@ -535,11 +539,14 @@ def _is_from_base(root: Path, base: str, given: str) -> bool:
 
 
 class _Unlock(NamedTuple):
-    """One `unlock-test` approval of a locked scenario and the scenario's test files."""
+    """One `unlock-test` approval of a locked scenario, the scenario's test files and the
+    commit of HEAD's history the approval counts from: its own, or the one a rebase made of
+    it."""
 
     scenario: str
     given: Given
     files: tuple[str, ...]
+    commit: str
 
 
 def _gone(unlock: _Unlock, correction: str) -> str:
@@ -558,12 +565,11 @@ def _saved_point(scope: Scope, unlock: _Unlock, promoted: frozenset[str]) -> _Fo
     correction = unlock.given.correction or ""
     if _is_ancestor(root, correction, "HEAD") and not _is_ancestor(root, correction, base):
         return _Found(correction, None)
-    found = _correction(root, settings, unlock.given.commit, unlock.files, promoted)
+    found = _correction(root, settings, unlock.commit, unlock.files, promoted)
     if (
         found
         and not found.product
-        and _tests_digest(root, settings, unlock.given.commit, found.commit, promoted)
-        == unlock.given.tests
+        and _tests_digest(root, settings, unlock.commit, found.commit) == unlock.given.tests
     ):
         return _Found(found.commit, None)
     return _Found(None, _gone(unlock, correction))
@@ -575,10 +581,9 @@ def _new_point(
     """Where an approval without a recorded correction locks the scenario. The correction is
     recorded on the approval the first time it is seen."""
     root, settings, scenario = scope.context.root, scope.context.settings, unlock.scenario
-    given = unlock.given
-    found = _correction(root, settings, given.commit, unlock.files, promoted)
+    found = _correction(root, settings, unlock.commit, unlock.files, promoted)
     if found is None:
-        point = git_ops.git("rev-parse", "--verify", f"{given.commit}^{{commit}}", cwd=root)
+        point = git_ops.git("rev-parse", "--verify", f"{unlock.commit}^{{commit}}", cwd=root)
         return _Found(point.strip(), None)
     if found.product:
         return _Found(
@@ -588,9 +593,112 @@ def _new_point(
             f"[unlock-test:{scenario}]",
         )
     if branch is not None:
-        digest = _tests_digest(root, settings, given.commit, found.commit, promoted)
-        approvals.record_correction(root, branch, given, found.commit, digest)
+        digest = _tests_digest(root, settings, unlock.commit, found.commit)
+        approvals.record_correction(root, branch, unlock.given, found.commit, digest)
+        _mirror_correction(root, branch, unlock.given, found.commit, digest)
     return _Found(found.commit, None)
+
+
+def _mirror_file(root: Path) -> Path:
+    return git_ops.state_dir(root) / CORRECTIONS_FILE
+
+
+def _mirror(root: Path) -> dict[str, object]:
+    path = _mirror_file(root)
+    try:
+        raw = cast(object, json.loads(path.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        raise UsageError(f"{path} cannot be read as JSON: {error}", approvals.FIX) from error
+    return cast(dict[str, object], raw) if isinstance(raw, dict) else {}
+
+
+def _mirror_entries(records: Mapping[str, object], branch: str) -> list[dict[str, object]]:
+    found = records.get(branch)
+    entries = cast(list[object], found) if isinstance(found, list) else []
+    return [cast(dict[str, object], entry) for entry in entries if isinstance(entry, dict)]
+
+
+def _mirror_correction(root: Path, branch: str, given: Given, correction: str, tests: str) -> None:
+    """Keep the correction recorded on the approval `given` where no checkout shows it."""
+    entry = {"id": given.id, "commit": given.commit, "correction": correction, "tests": tests}
+    with atomic.exclusive(git_ops.state_dir(root) / approvals.LOCK_FILE):
+        records = _mirror(root)
+        records[branch] = [*_mirror_entries(records, branch), entry]
+        atomic.write(_mirror_file(root), json.dumps(records, indent=2) + "\n")
+
+
+def _mirrored(root: Path, branch: str | None, given: Given) -> Given:
+    """`given` with the correction the mirror holds for it, whatever `.gauntlet/approvals.json`
+    says of it now."""
+    entries = _mirror_entries(_mirror(root), branch) if branch is not None else []
+    for entry in entries:
+        correction, tests = entry.get("correction"), entry.get("tests")
+        same = (entry.get("id"), entry.get("commit")) == (given.id, given.commit)
+        if same and isinstance(correction, str) and isinstance(tests, str):
+            return replace(given, correction=correction, tests=tests)
+    return given
+
+
+def _patch_id(root: Path, sha: str) -> str | None:
+    """The stable patch id of the commit, None for an empty, merge or root commit."""
+    diff = git_ops.git("diff-tree", "-p", "--no-color", "--no-renames", sha, cwd=root)
+    found = git_ops.git("patch-id", "--stable", cwd=root, stdin=diff).split()
+    return found[0] if found else None
+
+
+def _old_base(root: Path, base: str, given: str) -> str | None:
+    """Where the approval commit `given` left an older base commit, when HEAD was rebased onto
+    `base` since; None when `given` is gone, on the base or on top of it."""
+    found = (git_ops.try_git("merge-base", given, base, cwd=root) or "").strip()
+    if found in ("", base) or _is_ancestor(root, given, base):
+        return None
+    return found
+
+
+def _same_correction(root: Path, settings: Config, commit: str, unlock: _Unlock) -> bool:
+    """Whether the recorded correction of the approval follows `commit` unchanged."""
+    found = _correction(root, settings, commit, unlock.files, frozenset())
+    return (
+        found is not None
+        and not found.product
+        and _tests_digest(root, settings, commit, found.commit) == unlock.given.tests
+    )
+
+
+def _is_rebased_copy(
+    root: Path, settings: Config, commit: str, patch: str | None, unlock: _Unlock
+) -> bool:
+    if patch is not None:
+        return _patch_id(root, commit) == patch
+    return unlock.given.correction is not None and _same_correction(root, settings, commit, unlock)
+
+
+def _rebased_approval(scope: Scope, unlock: _Unlock) -> str | None:
+    """The commit of HEAD's history a rebase onto the base commit made of the approval commit:
+    the same patch (or, for an empty commit, the same recorded correction after it) with the
+    same test and test-support files changed since the base."""
+    root, settings, base = scope.context.root, scope.context.settings, scope.context.base
+    old_base = _old_base(root, base, unlock.given.commit)
+    if old_base is None:
+        return None
+    wanted = _support_delta(root, settings, old_base, unlock.given.commit, frozenset())
+    patch = _patch_id(root, unlock.given.commit)
+    for commit in git_ops.commits_since(root, base):
+        if _support_delta(
+            root, settings, base, commit.sha, frozenset()
+        ) == wanted and _is_rebased_copy(root, settings, commit.sha, patch, unlock):
+            return commit.sha
+    return None
+
+
+def _counts_from(scope: Scope, unlock: _Unlock) -> str | None:
+    """The commit of HEAD's history the approval counts from, None when it does not count."""
+    root, base = scope.context.root, scope.context.base
+    if _is_from_base(root, base, unlock.given.commit):
+        return unlock.given.commit
+    return _rebased_approval(scope, unlock)
 
 
 def _scenario_files(
@@ -625,6 +733,14 @@ class _Relocked(NamedTuple):
     notes: list[str]
 
 
+def _point(scope: Scope, branch: str | None, unlock: _Unlock, promoted: frozenset[str]) -> _Found:
+    """Where the approval locks the scenario again: at its recorded correction, mirrored or
+    not, else at the correction first seen now."""
+    if unlock.given.correction:
+        return _saved_point(scope, unlock, promoted)
+    return _new_point(scope, branch, unlock, promoted)
+
+
 def _relocked(
     scope: Scope, branch: str | None, locked: Sequence[Locked], promoted: frozenset[str]
 ) -> _Relocked:
@@ -635,19 +751,16 @@ def _relocked(
         given = approved.latest(f"unlock-test:{scenario}")
         if given is None:
             continue
-        if not _is_from_base(root, base, given.commit):
+        old = tuple(dict.fromkeys(test.file for test in locked if test.scenario == scenario))
+        unlock = _Unlock(scenario, _mirrored(root, branch, given), old, given.commit)
+        commit = _counts_from(scope, unlock)
+        if commit is None:
             found.notes.append(
                 f"unlock-test:{scenario} was given at {given.commit[:12]}, which is not a commit "
                 "from the base commit to HEAD, so it does not count"
             )
             continue
-        old = tuple(dict.fromkeys(test.file for test in locked if test.scenario == scenario))
-        unlock = _Unlock(scenario, given, old)
-        point, refused = (
-            _saved_point(scope, unlock, promoted)
-            if given.correction
-            else _new_point(scope, branch, unlock, promoted)
-        )
+        point, refused = _point(scope, branch, unlock._replace(commit=commit), promoted)
         if point is None:
             found.refused[scenario] = refused or ""
             continue
