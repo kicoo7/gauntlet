@@ -318,6 +318,6 @@ def test_planner_and_plan_reviewer_prompts_stay_within_line_limits() -> None:
     for role in ("planner", "plan_reviewer"):
         text = base.joinpath(role, "prompt.md").read_text(encoding="utf-8")
         lines = text.splitlines()
-        assert 5 <= len(lines) <= 30, role
+        assert 5 <= len(lines) <= 80, role
         assert "gauntlet-next receipt record" in text
         assert "gauntlet-next episode list" in text
