@@ -15,8 +15,8 @@ BENCH = bench.NAME
 MUTATION_IN_TREE = mutation_check.IN_TREE
 
 _CHECKS: dict[str, Callable[[Session], Result]] = {
-    MUTATION: lambda session: mutation_check.check(session.scope, session.lines),
-    UNIT_REPEAT: lambda session: unit_repeat.check(session.scope.context),
+    MUTATION: lambda s: mutation_check.check(s.scope, s.lines, s.source_files, s.importers),
+    UNIT_REPEAT: lambda s: unit_repeat.check(s.scope.context, s.source_files, s.importers),
     BENCH: lambda session: bench.check(session.scope.context),
 }
 NAMES = tuple(_CHECKS)

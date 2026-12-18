@@ -211,7 +211,7 @@ def cap(runner: str, count: int) -> tuple[list[str], dict[str, str]]:
         return [f"--maxWorkers={count}"], env
     if runner == "jest":
         return [f"--maxWorkers={count}"], {}
-    return ["-n", str(count)], {}
+    return ["-n", "0" if count == 1 else str(count)], {}
 
 
 def _unreadable(line: str, tokens: Sequence[str]) -> bool:
