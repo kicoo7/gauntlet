@@ -24,7 +24,7 @@ from gauntlet.gate_checks import (
     glob_pattern,
     is_test_support,
     matches_any,
-    product_support_files,
+    promoted_support,
 )
 from gauntlet.plan import PLAN_FILE, SECTIONS, Absent, Plan, Task
 
@@ -363,7 +363,7 @@ def _unplanned(story: Story, tasks: Sequence[Task]) -> tuple[list[str], int]:
     ]
     context = scope.context
     is_test = matches_any(context.settings.test_globs)
-    promoted = product_support_files(context.root, context.settings, context.changed)
+    promoted = promoted_support(context)
     _, deleted = scope.changes
     deleted_local = {path for path in deleted if git_ops.is_local_path(path)}
     touched = sorted(path for path in anticheat.states(scope) if path not in deleted_local)
@@ -411,7 +411,7 @@ def _part_size(story: Story) -> Result:
     if isinstance(story.plan, Absent):
         return Result(PART_SIZE, "skip", story.plan.reason)
     is_test = matches_any(context.settings.test_globs)
-    promoted = product_support_files(context.root, context.settings, context.changed)
+    promoted = promoted_support(context)
     _, deleted = story.scope.changes
     deleted_local = {path for path in deleted if git_ops.is_local_path(path)}
     counts = git_ops.line_counts(context.root, context.base)

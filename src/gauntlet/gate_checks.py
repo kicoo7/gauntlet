@@ -150,6 +150,9 @@ class Result:
     facts: Mapping[str, object] = field(default_factory=dict[str, object])
 
 
+_MEMO_LOCK = threading.Lock()
+
+
 @dataclass(frozen=True)
 class Context:
     """What every check of one gate run works with. `changed` holds every changed file that
@@ -163,6 +166,28 @@ class Context:
     files: tuple[str, ...]
     tests: tuple[str, ...]
     scratch: Path
+    _memo: dict[str, frozenset[str]] = field(
+        default_factory=dict[str, frozenset[str]], init=False, repr=False, compare=False
+    )
+
+    def remembered(self, key: str, build: Callable[[], frozenset[str]]) -> frozenset[str]:
+        """What `build` returns, worked out once per `Context` under a lock shared by every
+        thread. A copy made with `dataclasses.replace` starts with nothing remembered."""
+        with _MEMO_LOCK:
+            found = self._memo.get(key)
+            if found is None:
+                found = build()
+                self._memo[key] = found
+            return found
+
+
+def promoted_support(context: Context) -> frozenset[str]:
+    """`product_support_files` of the context's changed files, worked out once for the
+    `Context` of one gate run and shared by every check that asks for it."""
+    return context.remembered(
+        "promoted",
+        lambda: product_support_files(context.root, context.settings, context.changed),
+    )
 
 
 class Ran(NamedTuple):
