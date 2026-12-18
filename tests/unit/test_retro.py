@@ -563,3 +563,12 @@ def test_one_run_proposes_each_signature_once(
     assert found["issue"]["title"] == "Harness retro: subagent-crash on feat/cart part 1"
     assert [ep.tried for ep in _retro_signatures(root)] == ["retro 10:subagent-crash coder"]
     assert _retro_signatures(root)[0].reason == crashes[0]["message"]
+
+    again = run_cli("retro", cwd=root)
+
+    assert again.code == 0
+    assert "every anomaly was proposed before by a retro of this repository" in again.out
+    assert "title:" not in again.out
+    assert "metric 10 subagent-crash: coder a-1 started and never stopped" in again.out
+    assert again.next_lines == ["next: go on with the delivery; retro has no new issue to propose"]
+    assert len(_retro_signatures(root)) == 1

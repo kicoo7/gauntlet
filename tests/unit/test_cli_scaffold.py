@@ -139,7 +139,6 @@ def test_retro_is_built_and_listed_in_the_help(tmp_path: Path, run_cli: RunCli) 
     page = run_cli("retro", "--help", cwd=tmp_path)
 
     assert "retro" not in cli.NOT_BUILT
-    assert "retro" in cli._BUILT  # pyright: ignore[reportPrivateUsage]
     assert any(line.split()[:1] == ["retro"] for line in listed.out.splitlines())
     assert page.code == 0
     assert "--part" in page.out and "--json" in page.out

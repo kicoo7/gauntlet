@@ -169,6 +169,12 @@ def test_entries_reads_nothing_without_a_ledger_and_refuses_a_broken_one(repo: R
     with pytest.raises(UsageError, match="retro.jsonl:1"):
         retro_ledger.entries(repo.root)
 
+    _ledger(repo.root).unlink()
+    _ledger(repo.root).mkdir()
+
+    with pytest.raises(UsageError, match="cannot read"):
+        retro_ledger.entries(repo.root)
+
 
 def test_record_replaces_the_row_of_the_same_commit_and_appends_other_commits(repo: Repo) -> None:
     root = repo.root

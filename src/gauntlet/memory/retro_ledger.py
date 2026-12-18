@@ -137,17 +137,20 @@ def record(root: Path, entry: RetroEntry) -> None:
         atomic.write(path, "".join(json.dumps(e.to_dict(), sort_keys=True) + "\n" for e in kept))
 
 
+def _latest(current: RetroEntry, history: Sequence[RetroEntry]) -> list[RetroEntry]:
+    """The last row of every story part other than the current one."""
+    found = {(e.branch, e.part): e for e in history}
+    found.pop((current.branch, current.part), None)
+    return list(found.values())
+
+
 def trend(current: RetroEntry, history: Sequence[RetroEntry]) -> Trend:
     """Compare with the latest row of every story part other than the current one."""
-    latest = {
-        (e.branch, e.part): e
-        for e in history
-        if (e.branch, e.part) != (current.branch, current.part)
-    }
+    latest = _latest(current, history)
     if not latest:
         return Trend(0)
     now = current.metrics()
-    means = {k: fmean(e.metrics()[k] for e in latest.values()) for k in METRICS}
+    means = {k: fmean(e.metrics()[k] for e in latest) for k in METRICS}
     return Trend(len(latest), {k: TrendLine(now[k], means[k], now[k] - means[k]) for k in METRICS})
 
 
