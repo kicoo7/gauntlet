@@ -7,7 +7,7 @@ import pytest
 from gauntlet import config, state
 from gauntlet.agents.shared import records
 from gauntlet.config import Config
-from gauntlet.memory import episodes, gate_runs, retro
+from gauntlet.memory import episodes, gate_runs, retro, retro_ledger
 from gauntlet.memory.episodes import Episode, Handoff
 from gauntlet.memory.gate_runs import GateRun
 from gauntlet.memory.retro import Anomaly, Report
@@ -462,3 +462,104 @@ def test_s10_gauntlet_run_skill_closes_loop_within_line_limit() -> None:
     assert "user" in retro_step and "never" in retro_step
     assert "confirm" in retro_step
     assert [line for line in lines if "gh issue create" in line] == [retro_step]
+
+
+def test_signature_keys_on_metric_key_and_subject_capped_at_max_field() -> None:
+    plain = Anomaly(3, "token-cap", "the Coder used 5 tokens")
+    long = Anomaly(4, "repetition", "'x' failed 9 times", subject="T" * 500)
+
+    assert retro.signature(plain) == "retro 3:token-cap"
+    assert retro.signature(Anomaly(1, "check-latency", "1.0s", subject="tests")) == (
+        "retro 1:check-latency tests"
+    )
+    assert retro.signature(long) == ("retro 4:repetition " + "T" * 500)[: episodes.MAX_FIELD]
+
+
+def test_anomalies_name_a_subject_that_holds_no_count(
+    python_repo: Repo, home: Path, fake_time: FakeTime
+) -> None:
+    root = python_repo.root
+    head = _story(python_repo, 10)
+    _gate(root, head, fake_time.at, 700.0, {"lint": 400.0, "mutation": 600.0})
+    for _ in range(3):
+        _try(root, "Run  the tax tests", "fail")
+    t = fake_time.at
+    for n in range(5):
+        _event(root, t + n, "start", (f"a-{n}", "gauntlet-coder"))
+
+    report = retro.analyze(root, Config())
+
+    fingerprint = _failed_fingerprint(root)
+    assert _one(report, "repetition").subject == f"TASK-01 {fingerprint}"
+    assert _one(report, "check-latency").subject == "mutation"
+    assert _one(report, "role-respawns").subject == "coder"
+    assert {a.subject for a in report.anomalies if a.key == "subagent-crash"} == {"coder"}
+    assert _one(report, "check-latency").evidence == ("mutation: 600.0s", "lint: 400.0s")
+
+
+def _failed_fingerprint(root: Path) -> str:
+    return next(x.fingerprint() for x in episodes.read_all(root) if isinstance(x, Episode))
+
+
+def test_format_issue_drafts_a_title_and_markdown_body() -> None:
+    report = Report("feat/cart", 2, "f" * 40, {}, ())
+    new = (
+        Anomaly(3, "token-cap", "the Coder used 9 tokens", ("line one",)),
+        Anomaly(1, "check-latency", "1 gate checks took over", ("tests: 400.0s",), "tests"),
+        Anomaly(1, "check-latency", "again", (), "lint"),
+    )
+    trend = retro_ledger.Trend(1, {"tokens": retro_ledger.TrendLine(9, 4.0, 5.0)})
+
+    issue = retro.format_issue(report, new, trend)
+
+    assert issue.title == "Harness retro: check-latency, token-cap on feat/cart part 2"
+    body = issue.body.splitlines()
+    assert "`feat/cart` part 2 at `ffffffffffff`" in body[0]
+    assert "- **Metric 3 · token-cap:** the Coder used 9 tokens" in body
+    assert "  - line one" in body and "  - tests: 400.0s" in body
+    assert "## Trend" in body and "  tokens: 9 vs mean 4 (+5)" in body
+    assert body.index("## Anomalies") < body.index("## Trend") < body.index("## Signatures")
+    assert "- `retro 1:check-latency lint`" in body
+    assert body[-1] == "- `retro 3:token-cap`"
+
+
+def test_clean_part_passes_and_proposes_no_issue(
+    python_repo: Repo, home: Path, fake_time: FakeTime, run_cli: RunCli
+) -> None:
+    root = python_repo.root
+    head = _story(python_repo, 10)
+
+    text = run_cli("retro", cwd=root)
+    found = json.loads(run_cli("retro", "--json", "--part", "1", cwd=root).out)
+
+    assert text.code == 0
+    assert text.out.splitlines()[0] == "PASS retro: no anomalies"
+    assert "trend: no prior story parts in retro.jsonl yet" in text.out
+    assert "issue" not in text.out
+    assert text.next_lines == ["next: go on with the delivery; retro has no new issue to propose"]
+    assert (found["branch"], found["part"], found["head"]) == (BRANCH, 1, head)
+    assert found["anomalies"] == [] and found["newAnomalies"] == []
+    assert found["issue"] is None
+    assert found["facts"]["diff_lines"] == 10
+    assert found["trend"] == {"priorParts": 0, "metrics": {}}
+    assert _retro_signatures(root) == []
+
+
+def test_one_run_proposes_each_signature_once(
+    python_repo: Repo, home: Path, fake_time: FakeTime, run_cli: RunCli
+) -> None:
+    root = python_repo.root
+    _story(python_repo, 10)
+    t = fake_time.at
+    _event(root, t, "start", ("a-1", "gauntlet-coder"))
+    _event(root, t + 1, "start", ("a-2", "gauntlet-coder"))
+
+    found = json.loads(run_cli("retro", "--json", cwd=root).out)
+
+    crashes = [a for a in found["anomalies"] if a["key"] == "subagent-crash"]
+    assert len(crashes) == 2
+    assert {a["signature"] for a in crashes} == {"retro 10:subagent-crash coder"}
+    assert found["newAnomalies"] == ["retro 10:subagent-crash coder"]
+    assert found["issue"]["title"] == "Harness retro: subagent-crash on feat/cart part 1"
+    assert [ep.tried for ep in _retro_signatures(root)] == ["retro 10:subagent-crash coder"]
+    assert _retro_signatures(root)[0].reason == crashes[0]["message"]

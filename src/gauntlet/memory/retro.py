@@ -1,21 +1,27 @@
 """The retrospective of one story part: ten deterministic metrics read from the records Gauntlet
 already keeps (`caps.json`, `gate-runs.json`, `episodes.jsonl`, the hook records,
 `.gauntlet/approvals.json` and the plan), each compared with the `retro` thresholds of
-`.gauntlet.json`. Nothing here asks a model, and nothing is written."""
+`.gauntlet.json`. Nothing here asks a model. `run` records the part in the trend ledger and
+logs each newly proposed anomaly as a repo-level episode, so no story proposes it again; it
+drafts a GitHub issue for the user and never files one."""
 
+import json
 import re
+from argparse import ArgumentParser, Namespace
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
+from typing import NamedTuple, TypeGuard
 
-from gauntlet import approvals, caps, git_ops, secret_scan, state
+from gauntlet import approvals, caps, config, git_ops, secret_scan, state
 from gauntlet import plan as plan_file
 from gauntlet.agents.shared import records, roles
 from gauntlet.config import Config
+from gauntlet.errors import EXIT_OK
 from gauntlet.gate_checks import is_test_support, matches_any
-from gauntlet.memory import episodes, gate_runs, story
+from gauntlet.memory import episodes, gate_runs, retro_ledger, story
 from gauntlet.memory.episodes import Episode, Handoff
 from gauntlet.memory.gate_runs import GateRun
 
@@ -25,17 +31,21 @@ type _Found = tuple[dict[str, Fact], list["Anomaly"]]
 _INTERVENTIONS = (approvals.UNLOCK_TEST, "unattributed-commit:")
 _PART = re.compile(r"^#{3,6}\s*Part\s+(\d+)\b", re.IGNORECASE)
 _ESTIMATE = re.compile(r"Estimated non-test diff:\s*~\s*(\d+)\s*lines", re.IGNORECASE)
+ISSUE_NEXT = "ask the user whether to open a GitHub issue with gh issue create"
+DONE_NEXT = "go on with the delivery; retro has no new issue to propose"
 
 
 @dataclass(frozen=True)
 class Anomaly:
     """One finding: the metric (1-10) it comes from, a short key, a line with the measured
-    numbers and the records behind it."""
+    numbers, the records behind it and what it is about (a check, a role, a repeated attempt),
+    without the numbers, so that its signature stays the same when only a count grows."""
 
     metric: int
     key: str
     message: str
     evidence: tuple[str, ...] = ()
+    subject: str = ""
 
 
 @dataclass(frozen=True)
@@ -153,7 +163,7 @@ def _check_latency(s: _Story) -> _Found:
         return facts, []
     said = f"{len(slow)} gate checks took over maxCheckSec {limit:g}s; slowest {slow[0][1]} "
     lines = tuple(f"{name}: {t:.1f}s" for t, name in slow)
-    return facts, [Anomaly(1, "check-latency", f"{said}{slow[0][0]:.1f}s", lines)]
+    return facts, [Anomaly(1, "check-latency", f"{said}{slow[0][0]:.1f}s", lines, slow[0][1])]
 
 
 def _steps(attempts: state.Attempts) -> tuple[str, ...]:
@@ -202,7 +212,8 @@ def _repeated(eps: list[Episode], limit: int) -> Anomaly:
     first = eps[0]
     where = first.task or f"part {first.part}"
     said = f"'{_attempt(first)}' failed {len(eps)} times on {where} (maxRepeats {limit})"
-    return Anomaly(4, "repetition", said, tuple(_line(ep)[: episodes.MAX_FIELD] for ep in eps))
+    lines = tuple(_line(ep)[: episodes.MAX_FIELD] for ep in eps)
+    return Anomaly(4, "repetition", said, lines, f"{where} {first.fingerprint()}")
 
 
 def _failed(s: _Story) -> list[Episode]:
@@ -325,7 +336,7 @@ def _turns(s: _Story) -> tuple[list[tuple[records.Event, float]], list[records.E
 def _slow_turns(closed: list[tuple[records.Event, float]], limit: float) -> list[Anomaly]:
     said = "turn took {:.0f}s, more than maxSubagentSec {:g}"
     return [
-        Anomaly(10, "slow-subagent", f"{_who(e)} {said.format(t, limit)}")
+        Anomaly(10, "slow-subagent", f"{_who(e)} {said.format(t, limit)}", subject=_who(e))
         for e, t in closed
         if t > limit
     ]
@@ -333,14 +344,17 @@ def _slow_turns(closed: list[tuple[records.Event, float]], limit: float) -> list
 
 def _crashes(crashed: list[records.Event]) -> list[Anomaly]:
     said = "started and never stopped"
-    return [Anomaly(10, "subagent-crash", f"{_who(e)} {e.agent_id or '-'} {said}") for e in crashed]
+    return [
+        Anomaly(10, "subagent-crash", f"{_who(e)} {e.agent_id or '-'} {said}", subject=_who(e))
+        for e in crashed
+    ]
 
 
 def _respawns(s: _Story, limit: int) -> list[Anomaly]:
     spawns = Counter(_who(e) for e in _of(s, "start"))
     said = "times, more than maxRoleRespawns"
     return [
-        Anomaly(10, "role-respawns", f"{who} started {n} {said} {limit}")
+        Anomaly(10, "role-respawns", f"{who} started {n} {said} {limit}", subject=who)
         for who, n in sorted(spawns.items())
         if n > limit
     ]
@@ -378,3 +392,147 @@ def analyze(root: Path, settings: Config, part: int | None = None) -> Report:
     facts = {key: value for f, _ in found for key, value in f.items()}
     head = git_ops.git("rev-parse", "HEAD", cwd=root).strip()
     return Report(branch, number, head, facts, tuple(a for _, al in found for a in al))
+
+
+def signature(anomaly: Anomaly) -> str:
+    """The anomaly as its repo-level episode records it: metric, key and subject, never a count,
+    so a rerun at a higher count and another story with the same anomaly read alike."""
+    subject = f" {anomaly.subject}" if anomaly.subject else ""
+    return f"retro {anomaly.metric}:{anomaly.key}{subject}"[: episodes.MAX_FIELD]
+
+
+def _is_logged(x: Episode | Handoff) -> TypeGuard[Episode]:
+    return isinstance(x, Episode) and (x.role, x.task, x.outcome) == (
+        "orchestrator",
+        "retro",
+        "pass",
+    )
+
+
+def _log(root: Path, report: Report, anomaly: Anomaly, max_repeats: int) -> None:
+    why = anomaly.message[: episodes.MAX_FIELD]
+    where = (state.now(), report.branch, report.part, "orchestrator", "retro")
+    episodes.add_episode(
+        root, Episode(*where, signature(anomaly), "pass", why, report.head), max_repeats
+    )
+
+
+def _dedup_and_log(root: Path, report: Report, max_repeats: int) -> tuple[Anomaly, ...]:
+    """The anomalies whose signature no retro of any story of the repository proposed before,
+    each logged now as proposed."""
+    seen = {x.tried for x in episodes.read_all(root) if _is_logged(x)}
+    new: list[Anomaly] = []
+    for anomaly in report.anomalies:
+        if signature(anomaly) not in seen:
+            seen.add(signature(anomaly))
+            new.append(anomaly)
+            _log(root, report, anomaly, max_repeats)
+    return tuple(new)
+
+
+class Issue(NamedTuple):
+    title: str
+    body: str
+
+
+def _bullets(anomaly: Anomaly) -> list[str]:
+    said = f"- **Metric {anomaly.metric} · {anomaly.key}:** {anomaly.message}"
+    return [said, *(f"  - {line}" for line in anomaly.evidence)]
+
+
+def format_issue(report: Report, new: Sequence[Anomaly], trend: retro_ledger.Trend) -> Issue:
+    """A GitHub issue for the user to file: the new anomalies with their numbers and records,
+    the trend against other story parts and the signatures that keep it from being proposed
+    again."""
+    keys = ", ".join(sorted({a.key for a in new}))
+    where = f"`{report.branch}` part {report.part} at `{report.head[:12]}`"
+    body = [f"The retro of {where} found anomalies no earlier retro proposed.", ""]
+    body += ["## Anomalies", "", *chain.from_iterable(_bullets(a) for a in new), ""]
+    body += ["## Trend", "", *retro_ledger.lines(trend), "", "## Signatures", ""]
+    body += [f"- `{name}`" for name in sorted({signature(a) for a in new})]
+    return Issue(f"Harness retro: {keys} on {report.branch} part {report.part}", "\n".join(body))
+
+
+def add_arguments(parser: ArgumentParser, part_type: Callable[[str], int]) -> None:
+    parser.add_argument("--part", type=part_type, help="the part to audit (default: the first)")
+    parser.add_argument(
+        "--json", action="store_true", help="print one JSON object instead of the report"
+    )
+
+
+def _number(facts: Mapping[str, Fact], key: str) -> float:
+    value = facts.get(key)
+    return float(value) if isinstance(value, int | float) else 0.0
+
+
+def _entry(report: Report) -> retro_ledger.RetroEntry:
+    def n(key: str) -> int:
+        return int(_number(report.facts, key))
+
+    where = (state.now(), report.branch, report.part, report.head)
+    counts = (n("attempts"), n("tokens"), n("denials"), n("tool_failures"))
+    keys = tuple(a.key for a in report.anomalies)
+    seconds = _number(report.facts, "working_s")
+    return retro_ledger.RetroEntry(
+        *where, seconds, *counts, n("escaped_bugs"), n("diff_lines"), keys
+    )
+
+
+def _report_lines(report: Report) -> list[str]:
+    if not report.anomalies:
+        return ["PASS retro: no anomalies"]
+    found = f"{len(report.anomalies)} anomalies on {report.branch} part {report.part}"
+    lines = [f"retro: {found} at {report.head[:12]}"]
+    for a in report.anomalies:
+        lines += [f"  metric {a.metric} {a.key}: {a.message}", *(f"    {e}" for e in a.evidence)]
+    return lines
+
+
+def _text(report: Report, trend: retro_ledger.Trend, issue: Issue | None) -> str:
+    lines = _report_lines(report) + retro_ledger.lines(trend)
+    if issue is not None:
+        lines += ["GitHub issue draft, not filed:", f"title: {issue.title}", issue.body]
+    elif report.anomalies:
+        lines.append("every anomaly was proposed before by a retro of this repository")
+    return "\n".join(lines)
+
+
+def _anomaly_json(a: Anomaly) -> dict[str, object]:
+    said = {"metric": a.metric, "key": a.key, "message": a.message, "evidence": list(a.evidence)}
+    return {**said, "subject": a.subject, "signature": signature(a)}
+
+
+def _json(
+    report: Report, trend: retro_ledger.Trend, new: Sequence[Anomaly], issue: Issue | None
+) -> str:
+    metrics = {
+        k: {"current": t.current, "priorMean": t.mean, "delta": t.delta}
+        for k, t in trend.metrics.items()
+    }
+    where = {"branch": report.branch, "part": report.part, "head": report.head}
+    return json.dumps(
+        {
+            **where,
+            "facts": dict(report.facts),
+            "anomalies": [_anomaly_json(a) for a in report.anomalies],
+            "newAnomalies": [signature(a) for a in new],
+            "trend": {"priorParts": trend.prior_parts, "metrics": metrics},
+            "issue": issue._asdict() if issue else None,
+        }
+    )
+
+
+def run(args: Namespace) -> tuple[int, str]:
+    """Audit the part, record it in the trend ledger and draft an issue for what is new. It
+    exits 0 whatever it finds and never runs `gh`: only the user decides to file the issue."""
+    root = config.repo_root()
+    settings = caps.committed(root).settings
+    report = analyze(root, settings, args.part)
+    entry = _entry(report)
+    trend = retro_ledger.trend(entry, retro_ledger.entries(root))
+    retro_ledger.record(root, entry)
+    new = _dedup_and_log(root, report, settings.memory.max_repeats)
+    issue = format_issue(report, new, trend) if new else None
+    out = _json(report, trend, new, issue) if args.json else _text(report, trend, issue)
+    print(out, flush=True)
+    return EXIT_OK, ISSUE_NEXT if issue else DONE_NEXT
