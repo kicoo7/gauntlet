@@ -133,14 +133,21 @@ def _summary(tool: str, rule_id: str) -> str:
     return _SUMMARIES.get((tool, rule_id), f"{tool} rule {rule_id}")
 
 
+def _plugin(diagnostic: str) -> str:
+    return _PLUGINS.get(diagnostic, diagnostic.removeprefix("eslint-plugin-"))
+
+
+def _named(text: str) -> set[tuple[str, str]]:
+    """(tool, rule id) of each `ruff` code and `oxlint` rule id the text spells out."""
+    found = {("ruff", m[0]) for m in _RUFF.finditer(text)}
+    found |= {("oxlint", f"{_plugin(m[1])}/{m[2]}") for m in _OX_PAREN.finditer(text)}
+    return found | {("oxlint", f"{m[1]}/{m[2]}") for m in _OX_SLASH.finditer(text)}
+
+
 def _hits(text: str) -> set[tuple[str, str, str]]:
     """(tool, rule id, summary) of each rule the text names, once per (tool, rule id)."""
-    found = {("ruff", m[0]) for m in _RUFF.finditer(text)}
-    for m in _OX_PAREN.finditer(text):
-        found.add(("oxlint", f"{_PLUGINS.get(m[1], m[1].removeprefix('eslint-plugin-'))}/{m[2]}"))
-    found |= {("oxlint", f"{m[1]}/{m[2]}") for m in _OX_SLASH.finditer(text)}
-    found |= {(tool, rule_id) for pattern, tool, rule_id, _ in _PATTERNS if pattern.search(text)}
-    return {(tool, rule_id, _summary(tool, rule_id)) for tool, rule_id in found}
+    found = {(tool, rule_id) for pattern, tool, rule_id, _ in _PATTERNS if pattern.search(text)}
+    return {(tool, rule_id, _summary(tool, rule_id)) for tool, rule_id in found | _named(text)}
 
 
 class _Unreadable(Exception):
@@ -184,15 +191,24 @@ def _oxlint(root: Path) -> Callable[[str], bool]:
     return lambda rule_id: _oxlint_has(text, rule_id)
 
 
-def _ast_grep(root: Path) -> Callable[[str], bool]:
-    """A rule is configured when a YAML file of a rule folder is named after it or holds the
-    line `id: <rule id>`."""
+def _is_yaml(path: Path) -> bool:
+    return path.suffix in (".yml", ".yaml") and path.is_file()
+
+
+def _rule_files(root: Path) -> list[Path]:
+    """The YAML files below the rule folders `rules.folders` names."""
     try:
         folders = rules.folders(root)
     except UsageError as error:
         raise _Unreadable(rules.CONFIG_FILE) from error
-    found = (p for f in folders if (root / f).is_dir() for p in (root / f).rglob("*.y*ml"))
-    files = sorted(p for p in found if p.suffix in (".yml", ".yaml") and p.is_file())
+    found = (p for folder in folders for p in (root / folder).rglob("*"))
+    return sorted(filter(_is_yaml, found))
+
+
+def _ast_grep(root: Path) -> Callable[[str], bool]:
+    """A rule is configured when a YAML file of a rule folder is named after it or holds the
+    line `id: <rule id>`."""
+    files = _rule_files(root)
     text = _text(root, (p.relative_to(root).as_posix() for p in files))
     return frozenset({p.stem for p in files} | set(_RULE_ID.findall(text))).__contains__
 
@@ -251,23 +267,24 @@ def _order(c: Candidate) -> tuple[int, int, int, int, str]:
     )
 
 
+def _groups(history: Iterable[Episode | Handoff]) -> list[tuple[tuple[str, str], list[_Item]]]:
+    """The evidence items of each (tool, rule id) that `MIN_EVIDENCE` items or more name."""
+    groups: dict[tuple[str, str], list[_Item]] = {}
+    for item in filter(None, map(_item, history)):
+        for tool, rule_id, _ in _hits(item.text):
+            groups.setdefault((tool, rule_id), []).append(item)
+    return [(key, items) for key, items in groups.items() if len(items) >= MIN_EVIDENCE]
+
+
 def rank(
     root: Path, settings: Config, history: Iterable[Episode | Handoff]
 ) -> tuple[tuple[Candidate, ...], tuple[str, ...]]:
     """(the ranked candidates, the notes on configs that could not be read). A rule needs
     `MIN_EVIDENCE` items and must be listed in no config of its tool."""
-    groups: dict[tuple[str, str], list[_Item]] = {}
-    for item in filter(None, map(_item, history)):
-        for tool, rule_id, _ in _hits(item.text):
-            groups.setdefault((tool, rule_id), []).append(item)
-    kept = {key: items for key, items in groups.items() if len(items) >= MIN_EVIDENCE}
+    kept = _groups(history)
     if not kept:
         return (), ()
     configured = _configured(root)
-    found = [
-        _candidate(*key, items, settings)
-        for key, items in kept.items()
-        if configured.proposes(*key)
-    ]
+    found = [_candidate(*k, items, settings) for k, items in kept if configured.proposes(*k)]
     top = sorted(found, key=_order)[:MAX_CANDIDATES]
     return tuple(replace(c, rank=i) for i, c in enumerate(top, 1)), configured.notes
