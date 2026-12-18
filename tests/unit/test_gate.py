@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import gate_checks
+from gauntlet import gate_checks, git_ops
 from gauntlet.errors import UsageError
 from tests.conftest import Repo, Result, RunCli, check_lines
 from tests.stories import caps_line
@@ -704,3 +704,25 @@ def test_background_child_writing_late_output_after_parent_exit_is_captured(
     assert "late-1" in ran.output
     assert "late-2" in ran.output
     assert elapsed < 5.0
+
+
+def test_s12_unmeasured_baseline_parts_are_shown_and_dead_cache_path_removed(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    base = story(js_repo, types="echo 'tsc: not found'; exit 127")
+    reason = "commands.types printed no error the gate can read and exited with code 127"
+
+    text = run_cli("gate", cwd=js_repo.root)
+    as_json = run_cli("gate", "--json", cwd=js_repo.root)
+
+    assert re.fullmatch(
+        rf"baseline {base[:12]}: measured in \d+\.\ds \(unmeasured: types\)",
+        text.out.splitlines()[0],
+    )
+    assert json.loads(as_json.out)["baseline"] == {
+        "sha": base,
+        "cached": True,
+        "unmeasured": {"types": reason},
+    }
+    assert "/.gauntlet/cache/" not in git_ops.LOCAL_PATHS
+    assert not git_ops.is_local_path(".gauntlet/cache/baseline.json")

@@ -38,7 +38,7 @@ def test_exclude_local_paths_appends_once_and_keeps_what_was_there(repo: Repo) -
     assert once == (
         "*.log\n/.gauntlet/qa/\nscratch\n"
         "/.gauntlet/plan.md\n/.gauntlet/approvals.json\n/.gauntlet/review.json\n"
-        "/.gauntlet/pr.md\n/.gauntlet/cache/\n"
+        "/.gauntlet/pr.md\n"
     )
     assert exclude.read_text(encoding="utf-8") == once
     assert (repo.root / ".gitignore").read_text(encoding="utf-8") == ignore_file
@@ -1254,3 +1254,27 @@ def test_tree_create_prints_export_env_on_stderr_when_venv_is_linked(
     assert "export the variables above" in created.next_lines[0]
     assert run_cli("tree", "remove", "pyt", cwd=python_repo.root).code == 0
     assert not (tree.parent / ".pyt.py").exists()
+
+
+def test_s13_external_dep_symlink_fingerprint_and_clone_link_paths(
+    repo: Repo, tmp_path: Path
+) -> None:
+    repo.write(".env.local", "KEY=main\n")
+    repo.write("secret.txt", "main secret\n")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside\n", encoding="utf-8")
+    linked = repo.linked_worktree()
+    (linked / ".env.local").symlink_to(repo.root / ".env.local")
+    (linked / "external.txt").symlink_to(outside)
+    tree = tmp_path / "trees" / "tree"
+    tree.mkdir(parents=True)
+    traversals = [f"../{repo.root.name}/secret.txt", f"sub/../../{repo.root.name}/secret.txt"]
+
+    copied = git_ops.copy_local(linked, tree, [".env.local", "external.txt", *traversals])
+
+    assert copied == [".env.local"]
+    assert (tree / ".env.local").read_text(encoding="utf-8") == "KEY=main\n"
+    assert not (tree / ".env.local").is_symlink()
+    assert not os.path.lexists(tree / "external.txt")
+    assert not (tmp_path / "trees" / repo.root.name).exists()
+    assert sorted(path.name for path in tree.iterdir()) == [".env.local"]
