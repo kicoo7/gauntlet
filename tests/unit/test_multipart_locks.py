@@ -435,3 +435,35 @@ def test_part2_keeps_a_part1_lock_whose_commit_was_rebased_onto_a_grown_main(
     assert second.code == 0, second.out
     assert locked_scenarios(js_repo) == {"S1": sha1, "S2": sha1}
     assert (first.code, first.out) == (0, f"PASS {NAME}: 2 scenario tests as locked\n")
+
+
+def test_part2_keeps_a_part1_lock_still_in_head_after_merging_its_squash_from_main(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    configured(js_repo)
+    sha1 = part1(js_repo, run_cli)
+    js_repo.git("switch", "main")
+    js_repo.git("merge", "--squash", BRANCH)
+    js_repo.commit("Part 1 (squashed)")
+    js_repo.git("push", "origin", "main")
+    js_repo.git("switch", BRANCH)
+    js_repo.git("merge", "--no-edit", "origin/main")
+
+    second = gate(run_cli, js_repo, NAME, "--part", "2")
+
+    assert second.code == 0, second.out
+    assert locked_scenarios(js_repo) == {"S1": sha1, "S2": sha1}
+
+
+def test_part2_with_another_base_never_prunes_delivered_part1_locks(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    configured(js_repo)
+    sha1 = part1(js_repo, run_cli)
+    deliver(js_repo, "fast-forward")
+    part2_tests(js_repo)
+
+    other = gate(run_cli, js_repo, NAME, "--part", "2", "--base", "HEAD")
+
+    assert other.code == 0, other.out
+    assert locked_scenarios(js_repo) == {"S1": sha1, "S2": sha1}

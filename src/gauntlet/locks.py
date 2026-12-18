@@ -418,11 +418,13 @@ def _is_squash_delivered(
     rebased onto the base, still exists, and the test is on `default_base` but was not where
     the lock commit forked from it."""
     exists = git_ops.try_git("cat-file", "-e", f"{test.commit}^{{commit}}", cwd=root)
-    if exists is None or _is_ancestor(root, test.commit, "HEAD"):
-        return False
-    if _rebased_commit(root, settings, default_base, test.commit, promoted) is not None:
-        return False
-    return _holds_test(root, default_base, test) and _fork_lacks_test(root, default_base, test)
+    return (
+        exists is not None
+        and not _is_ancestor(root, test.commit, "HEAD")
+        and _rebased_commit(root, settings, default_base, test.commit, promoted) is None
+        and _holds_test(root, default_base, test)
+        and _fork_lacks_test(root, default_base, test)
+    )
 
 
 def _is_delivered_to_base(
@@ -431,12 +433,10 @@ def _is_delivered_to_base(
     """Whether `test`'s lock commit is delivered onto the default branch of `origin`, merged or
     squashed. Never with a base other than where HEAD left that branch, so `--base` cannot
     drop a lock record."""
-    default_base = _default_base(root, settings)
-    if default_base is None or base != default_base:
-        return False
-    if _is_ancestor(root, test.commit, default_base):
-        return True
-    return _is_squash_delivered(root, settings, default_base, test, promoted)
+    return base == _default_base(root, settings) and (
+        _is_ancestor(root, test.commit, base)
+        or _is_squash_delivered(root, settings, base, test, promoted)
+    )
 
 
 def _undelivered(
