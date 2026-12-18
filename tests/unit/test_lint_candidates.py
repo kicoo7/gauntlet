@@ -419,3 +419,393 @@ def test_s13_retro_cli_presents_ranked_candidates_for_approval_and_never_edits_l
     assert "gauntlet-next retro --part <n>" in retro_step
     assert "lint-rule candidates" in retro_step
     assert "never edit a linter config or rule file without their approval" in retro_step
+
+
+# Unit tests of the detection, the config skips and the ranking. They call `rank` with records
+# built in memory and a plain folder as the repository root: ranking needs no git.
+
+RUFF_PREFIXES = [
+    "E",
+    "W",
+    "F",
+    "B",
+    "S",
+    "N",
+    "D",
+    "I",
+    "C",
+    "T",
+    "UP",
+    "PT",
+    "SIM",
+    "RUF",
+    "TRY",
+    "DTZ",
+    "PTH",
+    "RET",
+    "ARG",
+    "ERA",
+    "ANN",
+    "PLC",
+    "PLE",
+    "PLR",
+    "PLW",
+    "PERF",
+    "FURB",
+]
+OX_PLUGINS = {
+    "eslint": "eslint",
+    "typescript-eslint": "typescript",
+    "oxc": "oxc",
+    "eslint-plugin-unicorn": "unicorn",
+    "eslint-plugin-react": "react",
+    "eslint-plugin-react-hooks": "react-hooks",
+    "eslint-plugin-import": "import",
+    "eslint-plugin-jest": "jest",
+    "eslint-plugin-vitest": "vitest",
+    "eslint-plugin-jsx-a11y": "jsx-a11y",
+    "eslint-plugin-promise": "promise",
+    "eslint-plugin-node": "node",
+    "eslint-plugin-next": "nextjs",
+}
+SETTINGS = Config()
+
+
+def _fail(text: str, story: str = "a#p1", outcome: str = "fail") -> Episode:
+    branch, part = story.split("#p")
+    return Episode(0.0, branch, int(part), "coder", None, text, outcome, "", "abc")
+
+
+def _rejected(summary: str, story: str = "a#p1", role: str = "code-reviewer") -> Handoff:
+    branch, part = story.split("#p")
+    return Handoff(0.0, branch, int(part), role, "changes", "s-1", summary, "abc", None, None)
+
+
+def _twice(*texts: str) -> list[Episode | Handoff]:
+    return [_fail(text, story) for text in texts for story in ("a#p1", "b#p1")]
+
+
+def _found(root: Path, *texts: str, settings: Config = SETTINGS) -> list[tuple[str, str]]:
+    candidates, _ = lint_candidates.rank(root, settings, _twice(*texts))
+    return [(c.tool, c.rule_id) for c in candidates]
+
+
+@pytest.mark.parametrize("prefix", RUFF_PREFIXES)
+def test_ruff_codes_of_every_allowlisted_prefix_are_found(tmp_path: Path, prefix: str) -> None:
+    assert _found(tmp_path, f"ruff flags {prefix}123 here") == [("ruff", f"{prefix}123")]
+    assert _found(tmp_path, f"({prefix}1234).") == [("ruff", f"{prefix}1234")]
+
+
+@pytest.mark.parametrize(
+    "text", ["SHA256", "S10", "TASK-01", "X123", "a.E722", "E722x", "v1.E722x", "utf-8", "E12"]
+)
+def test_words_that_only_look_like_ruff_codes_are_not_found(tmp_path: Path, text: str) -> None:
+    assert _found(tmp_path, f"see {text} again") == []
+
+
+@pytest.mark.parametrize(("plugin", "named"), sorted(OX_PLUGINS.items()))
+def test_oxlint_diagnostics_are_normalized_to_plugin_slash_rule(
+    tmp_path: Path, plugin: str, named: str
+) -> None:
+    assert _found(tmp_path, f"x {plugin}(no-thing-here) y") == [
+        ("oxlint", f"{named}/no-thing-here")
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["xeslint(no-console)", "src/eslint(no-console)", "eslint(No-console)", "jsx-a11y(alt-text)"],
+)
+def test_text_that_only_looks_like_an_oxlint_diagnostic_is_not_found(
+    tmp_path: Path, text: str
+) -> None:
+    assert _found(tmp_path, text) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "rule_id"),
+    [
+        ("react/jsx-key is missing", "react/jsx-key"),
+        ("cycle: import/no-cycle", "import/no-cycle"),
+        ("it broke typescript/no-explicit-any.", "typescript/no-explicit-any"),
+        ("react-hooks/rules-of-hooks, again", "react-hooks/rules-of-hooks"),
+        ("nextjs/no-img-element", "nextjs/no-img-element"),
+        ("'unicorn/prefer-node-protocol'", "unicorn/prefer-node-protocol"),
+    ],
+)
+def test_oxlint_rule_ids_are_found_in_config_form(tmp_path: Path, text: str, rule_id: str) -> None:
+    assert _found(tmp_path, text) == [("oxlint", rule_id)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "src/foo.py",
+        "src/import/order.ts",
+        "react/components",
+        "react/user-profile.tsx",
+        "import/utils/no-op.ts",
+        "@scope/react/no-x",
+        "react/no-x.tsx",
+        "myreact/no-x",
+        "react/no-x/y",
+    ],
+)
+def test_paths_are_not_read_as_oxlint_rule_ids(tmp_path: Path, text: str) -> None:
+    assert _found(tmp_path, f"changed {text} today") == []
+
+
+@pytest.mark.parametrize(
+    ("text", "tool", "rule_id"),
+    [
+        ("a bare except swallowed it", "ruff", "E722"),
+        ("used except: pass", "ruff", "E722"),
+        ("a Mutable Default list", "ruff", "B006"),
+        ("unused imports in cart", "ruff", "F401"),
+        ("left print( in", "ruff", "T201"),
+        ("two print statements", "ruff", "T201"),
+        ("run with shell=True", "ruff", "S602"),
+        ("stamp datetime.now() here", "ruff", "DTZ005"),
+        ("left console.log in", "oxlint", "eslint/no-console"),
+        ("a debugger stayed", "oxlint", "eslint/no-debugger"),
+        ("explicit any in props", "oxlint", "typescript/no-explicit-any"),
+        ("cast as any", "oxlint", "typescript/no-explicit-any"),
+        ("describe.only was left", "oxlint", "jest/no-focused-tests"),
+        ("it.only and test.only", "oxlint", "jest/no-focused-tests"),
+        ("time.sleep in a test", "ast-grep", "gauntlet-no-sleep-in-tests"),
+        ("pytest.mark.skip on it", "ast-grep", "gauntlet-no-skipped-tests"),
+        ("unittest.skip on it", "ast-grep", "gauntlet-no-skipped-tests"),
+    ],
+)
+def test_each_pattern_row_names_its_rule(
+    tmp_path: Path, text: str, tool: str, rule_id: str
+) -> None:
+    assert _found(tmp_path, text) == [(tool, rule_id)]
+
+
+def test_the_pattern_table_has_twelve_rows_of_unique_rules_of_known_tools() -> None:
+    table = lint_candidates._PATTERNS  # pyright: ignore[reportPrivateUsage]
+    pairs = [(tool, rule_id) for _, tool, rule_id, _ in table]
+
+    assert len(table) == 12
+    assert len(set(pairs)) == 12
+    assert {tool for tool, _ in pairs} == set(lint_candidates.TOOL_ORDER)
+    assert [r for t, r in pairs if t == "ast-grep"] == [
+        "gauntlet-no-sleep-in-tests",
+        "gauntlet-no-skipped-tests",
+    ]
+
+
+def test_an_explicit_code_and_a_pattern_row_in_one_item_count_once(tmp_path: Path) -> None:
+    found, _ = lint_candidates.rank(tmp_path, SETTINGS, _twice("ruff E722: bare except: pass"))
+
+    assert [(c.rule_id, c.evidence.count, c.summary) for c in found] == [
+        ("E722", 2, "bare `except:`")
+    ]
+
+
+def test_a_code_outside_the_table_gets_a_plain_summary(tmp_path: Path) -> None:
+    found, _ = lint_candidates.rank(tmp_path, SETTINGS, _twice("ruff PLR0913"))
+
+    assert found[0].summary == "ruff rule PLR0913"
+
+
+def test_passing_episodes_and_other_handoffs_are_no_evidence(tmp_path: Path) -> None:
+    history: list[Episode | Handoff] = [
+        _fail("ruff E722", "a#p1", "pass"),
+        _fail("ruff E722", "b#p1", "pass"),
+        _rejected("ruff E722", "a#p1", role="plan-reviewer"),
+        _rejected("ruff E722", "b#p1", role="plan-reviewer"),
+    ]
+
+    assert lint_candidates.rank(tmp_path, SETTINGS, history) == ((), ())
+
+
+@pytest.mark.parametrize(
+    ("ruff_toml", "configured"),
+    [
+        ('[lint]\nselect = ["E722"]\n', True),
+        ('[lint]\nselect = ["E"]\n', True),
+        ('[lint]\nselect = ["E7"]\n', True),
+        ("[lint]\nselect = ['ALL']\n", True),
+        ('[lint]\nselect = ["F"]\nignore = ["E722"]\n', True),
+        ('[lint]\nselect = ["F", "E501"]\n', False),
+        ('[lint]\nselect = ["e"]\n', False),
+    ],
+)
+def test_a_ruff_code_already_selected_or_ignored_is_skipped(
+    tmp_path: Path, ruff_toml: str, configured: bool
+) -> None:
+    (tmp_path / "ruff.toml").write_text(ruff_toml, encoding="utf-8")
+
+    assert _found(tmp_path, "ruff E722") == ([] if configured else [("ruff", "E722")])
+
+
+@pytest.mark.parametrize("name", ["ruff.toml", ".ruff.toml", "pyproject.toml"])
+def test_every_ruff_config_file_counts(tmp_path: Path, name: str) -> None:
+    (tmp_path / name).write_text('[tool.ruff.lint]\nselect = ["B"]\n', encoding="utf-8")
+
+    assert _found(tmp_path, "ruff B006", "ruff E722") == [("ruff", "E722")]
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        (".oxlintrc.json", '{"rules": {"eslint/no-console": "error"}}'),
+        (".oxlintrc.json", '{"rules": {"no-console": "off"}}'),
+        (".oxlintrc.jsonc", "// off\n{'rules': {'no-console': 'off'}}"),
+        ("oxlint.config.ts", "export default { rules: { 'eslint/no-console': 'off' } }"),
+    ],
+)
+def test_an_oxlint_rule_already_configured_is_skipped_while_oxlint_is_off(
+    tmp_path: Path, name: str, text: str
+) -> None:
+    (tmp_path / name).write_text(text, encoding="utf-8")
+    settings = Config(linters={"ruff": None})
+
+    assert _found(tmp_path, "console.log left", settings=settings) == []
+
+
+def test_a_bare_rule_name_skips_only_an_eslint_rule(tmp_path: Path) -> None:
+    (tmp_path / ".oxlintrc.json").write_text(
+        '{"rules": {"no-explicit-any": "off", "no-cycle": "off"}}', encoding="utf-8"
+    )
+
+    assert _found(tmp_path, "as any", "import/no-cycle") == [
+        ("oxlint", "import/no-cycle"),
+        ("oxlint", "typescript/no-explicit-any"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("rules/gauntlet-no-sleep-in-tests.yml", "id: other\n"),
+        ("rules/gauntlet-no-sleep-in-tests.yaml", "id: other\n"),
+        ("rules/sleep.yml", "language: python\nid: gauntlet-no-sleep-in-tests\n"),
+        ("rules/nested/sleep.yaml", 'id: "gauntlet-no-sleep-in-tests"\n'),
+    ],
+)
+def test_an_ast_grep_rule_already_in_a_rule_folder_is_skipped(
+    tmp_path: Path, name: str, text: str
+) -> None:
+    (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / name).write_text(text, encoding="utf-8")
+
+    assert _found(tmp_path, "time.sleep in a test") == []
+
+
+def test_the_rule_folders_of_sgconfig_yml_are_the_ones_read(tmp_path: Path) -> None:
+    (tmp_path / "sgconfig.yml").write_text("ruleDirs:\n  - lint/rules\n", encoding="utf-8")
+    (tmp_path / "rules").mkdir()
+    (tmp_path / "rules" / "gauntlet-no-sleep-in-tests.yml").write_text("id: x\n", "utf-8")
+
+    assert _found(tmp_path, "time.sleep") == [("ast-grep", "gauntlet-no-sleep-in-tests")]
+
+    (tmp_path / "lint" / "rules").mkdir(parents=True)
+    (tmp_path / "lint" / "rules" / "a.yml").write_text("id: gauntlet-no-sleep-in-tests\n", "utf-8")
+
+    assert _found(tmp_path, "time.sleep") == []
+
+
+def test_a_malformed_sgconfig_yml_leaves_out_only_ast_grep(tmp_path: Path) -> None:
+    (tmp_path / "sgconfig.yml").write_text("ruleDirs: [rules\n", encoding="utf-8")
+
+    found, notes = lint_candidates.rank(
+        tmp_path, SETTINGS, _twice("ruff E722", "time.sleep", "console.log")
+    )
+
+    assert [c.rule_id for c in found] == ["E722", "eslint/no-console"]
+    assert notes == ("sgconfig.yml could not be read; ast-grep candidates left out",)
+
+
+def test_an_unreadable_ruff_toml_leaves_out_only_ruff(tmp_path: Path) -> None:
+    (tmp_path / "ruff.toml").mkdir()
+
+    found, notes = lint_candidates.rank(
+        tmp_path, SETTINGS, _twice("ruff E722", "time.sleep", "console.log")
+    )
+
+    assert [c.rule_id for c in found] == ["eslint/no-console", "gauntlet-no-sleep-in-tests"]
+    assert notes == ("ruff.toml could not be read; ruff candidates left out",)
+
+
+def test_an_unreadable_rule_file_leaves_out_only_ast_grep(tmp_path: Path) -> None:
+    (tmp_path / "rules" / "broken.yml").mkdir(parents=True)
+    (tmp_path / "rules" / "ok.yml").write_bytes(b"id: \xff\xfe\n")
+
+    found, notes = lint_candidates.rank(tmp_path, SETTINGS, _twice("ruff E722", "time.sleep"))
+
+    assert [c.rule_id for c in found] == ["E722", "gauntlet-no-sleep-in-tests"]
+    assert notes == ()
+
+
+def test_no_config_is_read_when_nothing_reaches_the_evidence_minimum(tmp_path: Path) -> None:
+    (tmp_path / "sgconfig.yml").write_text("ruleDirs: [rules\n", encoding="utf-8")
+
+    assert lint_candidates.rank(tmp_path, SETTINGS, [_fail("ruff E722")]) == ((), ())
+
+
+def test_at_most_ten_candidates_are_kept_and_numbered(tmp_path: Path) -> None:
+    codes = [f"E{n}" for n in range(101, 113)]
+    found, _ = lint_candidates.rank(tmp_path, SETTINGS, _twice(*codes))
+
+    assert lint_candidates.MAX_CANDIDATES == 10
+    assert [c.rule_id for c in found] == codes[:10]
+    assert [c.rank for c in found] == list(range(1, 11))
+
+
+def test_weights_are_three_for_a_rejection_two_for_a_named_check_and_one_otherwise(
+    tmp_path: Path,
+) -> None:
+    history: list[Episode | Handoff] = [
+        _rejected("ruff E101", "a#p1"),
+        _rejected("ruff E101", "b#p1"),
+        _fail("the lint check: ruff E102", "a#p1"),
+        _fail("ruff E102 under Types and rules", "b#p1", "blocked"),
+        _fail("ruff E103", "a#p1"),
+        _fail("ruff E103 linting", "b#p1"),
+        _rejected("ruff E104", "a#p1"),
+        _fail("ruff E104", "b#p1"),
+    ]
+
+    found, _ = lint_candidates.rank(tmp_path, SETTINGS, history)
+
+    assert [(c.rule_id, c.score, c.evidence.checks) for c in found] == [
+        ("E101", 6, ()),
+        ("E104", 6, ()),
+        ("E102", 4, ("lint", "rules", "types")),
+        ("E103", 2, ()),
+    ]
+
+
+def test_ties_break_on_stories_then_count_then_tool_order_then_rule_id(tmp_path: Path) -> None:
+    """Every candidate but the last four scores 4: E201 has the most stories, E203 more than
+    E206, and E206 more items than E202. The last four tie on everything but tool and rule id."""
+    history: list[Episode | Handoff] = [
+        *(_fail("ruff E201", s) for s in ("a#p1", "b#p1", "a#p2", "b#p2")),
+        *(_fail("ruff E202 in lint", s) for s in ("a#p1", "b#p1")),
+        *(_fail("ruff E203", s) for s in ("a#p1", "b#p1", "c#p1", "c#p1")),
+        *(_fail("ruff E206", s) for s in ("a#p1", "a#p1", "b#p1", "b#p1")),
+        *_twice("time.sleep", "console.log", "ruff E205", "ruff E204"),
+    ]
+
+    found, _ = lint_candidates.rank(tmp_path, SETTINGS, history)
+
+    assert [(c.rule_id, c.score, len(c.evidence.stories), c.evidence.count) for c in found] == [
+        ("E201", 4, 4, 4),
+        ("E203", 4, 3, 4),
+        ("E206", 4, 2, 4),
+        ("E202", 4, 2, 2),
+        ("E204", 2, 2, 2),
+        ("E205", 2, 2, 2),
+        ("eslint/no-console", 2, 2, 2),
+        ("gauntlet-no-sleep-in-tests", 2, 2, 2),
+    ]
+
+
+def test_candidates_say_whether_their_tool_is_enabled(tmp_path: Path) -> None:
+    settings = Config(linters={"oxlint": None})
+    found, _ = lint_candidates.rank(tmp_path, settings, _twice("ruff E722", "console.log"))
+
+    assert {c.rule_id: c.tool_enabled for c in found} == {"E722": False, "eslint/no-console": True}
