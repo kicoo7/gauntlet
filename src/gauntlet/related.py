@@ -166,9 +166,13 @@ def related_specs(
     tests = [name for name in files if is_test(name)]
     sources = [name for name in files if not is_test(name)]
     found = _by_graph(graph, source, is_test) | _by_name(source, tests, sources, _reader(root))
-    return sorted(
-        name for name in found & set(tests) if not _product(name, is_test, graph, promoted)
-    )
+    return _kept(found & set(tests), is_test, graph, promoted)
+
+
+def _kept(
+    names: Iterable[str], is_test: Callable[[str], bool], graph: Graph, promoted: Promoted
+) -> list[str]:
+    return sorted(name for name in names if not _product(name, is_test, graph, promoted))
 
 
 def is_integration(path: str) -> bool:
@@ -251,10 +255,14 @@ def staged_specs(
     """The specs of `prioritized_specs` in the stages a mutant meets them, each left out when
     empty: the ones named after `source`, then the other direct ones, then the indirect ones."""
     chosen, direct = _ordered(root, source, files, is_test, graph, promoted)
-    named = {spec for spec in chosen if _named_after(source, spec)}
-    tiers = (
-        tuple(spec for spec in chosen if spec in named),
-        tuple(spec for spec in chosen if spec in direct and spec not in named),
-        tuple(spec for spec in chosen if spec not in direct),
-    )
-    return tuple(tier for tier in tiers if tier)
+    tiers: tuple[list[str], list[str], list[str]] = ([], [], [])
+    for spec in chosen:
+        tiers[_tier(source, direct, spec)].append(spec)
+    return tuple(tuple(tier) for tier in tiers if tier)
+
+
+def _tier(source: str, direct: AbstractSet[str], spec: str) -> int:
+    """0 for a spec named after `source`, 1 for another direct one, 2 for an indirect one."""
+    if _named_after(source, spec):
+        return 0
+    return 1 if spec in direct else 2

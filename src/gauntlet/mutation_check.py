@@ -251,18 +251,27 @@ def targets(
     found = _mutants(context, lines)
     if not found:
         return []
+    stages = _stager(context, files, graph)
+    return [_target(file, text, made, stages(file)) for file, (text, made) in found.items()]
+
+
+def _stager(
+    context: Context, files: _OptFiles, graph: _OptGraph
+) -> Callable[[str], tuple[Stage, ...]]:
+    """The stages of the tests about a file, or every changed test file when none is related."""
     files = list(files) if files is not None else dep_checks.source_files(context)
     is_test = matches_any(context.settings.test_globs)
     graph = graph if graph is not None else related.importers(context.root, files)
     promoted = _promoted(context, files, graph)
     every = (tuple(context.tests),) if context.tests else ()
-    made: list[Target] = []
-    for file, (text, mutants) in found.items():
-        stages = related.staged_specs(context.root, file, files, is_test, graph, promoted) or every
-        tests = tuple(spec for stage in stages for spec in stage)
-        ids = tuple(approvals(file, mutants))
-        made.append(Target(file, text, tests, tuple(mutants), ids, stages))
-    return made
+    return lambda file: (
+        related.staged_specs(context.root, file, files, is_test, graph, promoted) or every
+    )
+
+
+def _target(file: str, text: str, mutants: Sequence[Mutant], stages: tuple[Stage, ...]) -> Target:
+    tests = tuple(spec for stage in stages for spec in stage)
+    return Target(file, text, tests, tuple(mutants), tuple(approvals(file, mutants)), stages)
 
 
 def _promoted(context: Context, files: Sequence[str], graph: related.Graph) -> frozenset[str]:
@@ -519,19 +528,29 @@ def _try_pre(trees: Trees, job: Job, pre: Stage) -> Outcome | None:
 def _try_stages(trees: Trees, job: Job, stages: Sequence[Stage]) -> Outcome:
     """The mutant through each stage in turn until one does not pass: it survives only when
     every stage passes, and a stage that cannot judge it leaves it unjudged."""
-    target, mutant, approval, _ = job
     passed = False
     for stage in stages:
-        base = stage_baseline(trees, target, stage, stage_lines(trees, stage)[0])
+        base = stage_baseline(trees, job.target, stage, stage_lines(trees, stage)[0])
         if base.problem is not None:
-            found = UNTESTED if base.problem == UNTESTED else UNJUDGED
-            return Outcome(target.file, mutant, found, approval, baseline=base, stage=stage)
+            return _cannot_judge(job, stage, base)
         passed = passed or base.passed
         outcome = _try_at(trees, job, stage, base)
         if outcome.status != SURVIVED:
             return outcome
-    blind = None if passed else Baseline(0.0, NO_PASS)
-    return Outcome(target.file, mutant, UNJUDGED if blind else SURVIVED, approval, baseline=blind)
+    return _every_stage_passed(job, passed)
+
+
+def _cannot_judge(job: Job, stage: Stage, base: Baseline) -> Outcome:
+    found = UNTESTED if base.problem == UNTESTED else UNJUDGED
+    return Outcome(job.target.file, job.mutant, found, job.approval, baseline=base, stage=stage)
+
+
+def _every_stage_passed(job: Job, passed: bool) -> Outcome:
+    """A survivor when a test passed in one of the stages, else unjudged: no test ran."""
+    if passed:
+        return Outcome(job.target.file, job.mutant, SURVIVED, job.approval)
+    blind = Baseline(0.0, NO_PASS)
+    return Outcome(job.target.file, job.mutant, UNJUDGED, job.approval, baseline=blind)
 
 
 def _try(trees: Trees, job: Job) -> Outcome:
@@ -639,12 +658,16 @@ def _tree_kills(by_file: Mapping[str, Target], outcomes: Sequence[Outcome]) -> d
     per_tree: dict[Path, _OneReqs] = {}
     for o in outcomes:
         if o.status in _KILLS and o.tree is not None:
-            ex = o.kill_files or by_file[o.file].tests
-            seen, bad, secs = per_tree.setdefault(o.tree, {}).setdefault(o.file, ({}, set(), {}))
-            seen.update(dict.fromkeys(ex))
-            bad.update(o.failed_files or ex)
-            secs.update({o.stage: o.baseline.seconds} if o.baseline else {})
+            _note_kill(per_tree.setdefault(o.tree, {}), o, by_file[o.file].tests)
     return per_tree
+
+
+def _note_kill(per_file: _OneReqs, o: Outcome, tests: Stage) -> None:
+    ex = o.kill_files or tests
+    seen, bad, secs = per_file.setdefault(o.file, ({}, set(), {}))
+    seen.update(dict.fromkeys(ex))
+    bad.update(o.failed_files or ex)
+    secs.update({o.stage: o.baseline.seconds} if o.baseline else {})
 
 
 def _recheck_one(
@@ -652,8 +675,13 @@ def _recheck_one(
 ) -> tuple[Path, dict[str, Baseline]]:
     specs = tuple(dict.fromkeys(s for ex, _, _ in raw.values() for s in ex))
     reqs = {f: (set(ex), fl) for f, (ex, fl, _) in raw.items()}
-    staged = {f: Baseline(sum(secs.values())) for f, (_, _, secs) in raw.items() if secs}
-    return tree, recheck(sc, tree, [by_f[f] for f in raw], {**base, **staged}, specs, reqs)
+    bases = {**base, **_staged(raw)}
+    return tree, recheck(sc, tree, [by_f[f] for f in raw], bases, specs, reqs)
+
+
+def _staged(raw: _OneReqs) -> dict[str, Baseline]:
+    """Each file's recheck baseline: the summed seconds of the stages that killed its mutants."""
+    return {f: Baseline(sum(secs.values())) for f, (_, _, secs) in raw.items() if secs}
 
 
 def _run_rechecks(
