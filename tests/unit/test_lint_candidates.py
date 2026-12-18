@@ -583,17 +583,19 @@ def test_each_pattern_row_names_its_rule(
     assert _found(tmp_path, text) == [(tool, rule_id)]
 
 
-def test_the_pattern_table_has_twelve_rows_of_unique_rules_of_known_tools() -> None:
-    table = lint_candidates._PATTERNS  # pyright: ignore[reportPrivateUsage]
-    pairs = [(tool, rule_id) for _, tool, rule_id, _ in table]
-
-    assert len(table) == 12
-    assert len(set(pairs)) == 12
-    assert {tool for tool, _ in pairs} == set(lint_candidates.TOOL_ORDER)
-    assert [r for t, r in pairs if t == "ast-grep"] == [
-        "gauntlet-no-sleep-in-tests",
-        "gauntlet-no-skipped-tests",
+def test_the_pattern_rows_name_twelve_distinct_rules_of_the_three_tools(tmp_path: Path) -> None:
+    """Six rows at a time, since at most ten candidates are kept."""
+    halves = (
+        "bare except, mutable default, unused import, print(, shell=True, datetime.now()",
+        "console.log, debugger, as any, it.only, time.sleep, pytest.mark.skip",
+    )
+    found = [
+        c for half in halves for c in lint_candidates.rank(tmp_path, SETTINGS, _twice(half))[0]
     ]
+
+    assert len({(c.tool, c.rule_id) for c in found}) == len(found) == 12
+    assert [c.tool for c in found] == ["ruff"] * 6 + ["oxlint"] * 4 + ["ast-grep"] * 2
+    assert lint_candidates.TOOL_ORDER == ("ruff", "oxlint", "ast-grep")
 
 
 def test_an_explicit_code_and_a_pattern_row_in_one_item_count_once(tmp_path: Path) -> None:
