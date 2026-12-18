@@ -1,9 +1,10 @@
 import json
+import sys
 from argparse import ArgumentParser, Namespace
 from collections.abc import Callable
 from pathlib import Path
 
-from gauntlet import approvals, caps, config, git_ops, state
+from gauntlet import approvals, brand, caps, config, git_ops, state
 from gauntlet import plan as plan_file
 from gauntlet.errors import EXIT_ASK_USER, EXIT_OK, UsageError
 from gauntlet.memory import episodes, story
@@ -80,6 +81,15 @@ def _summary(a: Namespace) -> str:
         raise UsageError(f"cannot read '{a.summary_file}': {err}") from err
 
 
+def _show_receipt(ho: Handoff, f: plan_file.Plan | plan_file.Absent) -> None:
+    """Print the role's banner and the verdict: the handoff line a human reads, never
+    coloured, also when stdout is not a terminal."""
+    r = brand.role(ho.role)
+    total = len(plan_file.part_numbers(f)) if r.per_part and isinstance(f, plan_file.Plan) else None
+    line = f"{brand.banner(r.name, ho.branch, ho.part, total, r.phase)} receipt recorded: "
+    print(brand.fit(line + ho.verdict, sys.stdout), flush=True)
+
+
 def run_receipt(a: Namespace) -> tuple[int, str]:
     root = config.repo_root()
     b, p, cur = *story.key(root, a.part), git_ops.current_branch(root)
@@ -92,6 +102,7 @@ def run_receipt(a: Namespace) -> tuple[int, str]:
     except StopAsk as stop:
         print(f"STOP: {stop}", flush=True)
         return EXIT_ASK_USER, stop.next_step
+    _show_receipt(ho, f)
     fb = "stop and ask the user to approve an amended plan"
     other = fb if ho.verdict == "plan-blocker" else "stop and ask the user"
     return EXIT_OK, _NEXT.get((ho.role, ho.verdict), other)
