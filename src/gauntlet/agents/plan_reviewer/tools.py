@@ -3,7 +3,7 @@ from gauntlet.agents.shared.role_spec import GIT_READ, PLAN_GATE, RECORD_CMDS, R
 ROLE = Role(
     key="plan-reviewer",
     agent_name="gauntlet-plan-reviewer",
-    model_role="review",
+    model_role="plan_review",
     tools=("Read", "Grep", "Glob", "Bash"),
     disallowed=("Agent", "Edit", "NotebookEdit", "Write"),
     writes=(),

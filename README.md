@@ -26,7 +26,7 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next guard` | The hook Claude Code runs: reads one hook payload on stdin, records which role subagents ran and made each commit, and refuses tool calls that touch Gauntlet's own state. See [Role subagents and the guard](#role-subagents-and-the-guard). |
 | `gauntlet-next rule verify <id>` | Checks a custom lint rule: its reason, its replacement and its test cases. See [Custom rules](#custom-rules). |
 | `gauntlet-next rule retire <id>` | Deletes a custom lint rule and its test file. |
-| `gauntlet-next models (--model <id> \| --family <name>) [--host <host>] [--json]` | Prints the model and the effort each role (`plan`, `code`, `review`) runs on, for the model family of the session. See [Models for each role](#models-for-each-role). |
+| `gauntlet-next models (--model <id> \| --family <name>) [--host <host>] [--json]` | Prints the model and the effort each role (`plan`, `plan_review`, `code`, `review`) runs on, for the model family of the session. See [Models for each role](#models-for-each-role). |
 | `gauntlet-next models --check [--host <host>]` | Looks every role's model up in the model list a host prints, and exits with 1 when one is missing. |
 | `gauntlet-next init-scan [--json] [--probe-timeout <seconds>]` | Lists the facts of the repository that setup starts from. It changes no file of the checkout. See [The repository scan](#the-repository-scan). |
 | `gauntlet-next check-freshness [--json]` | Says whether the setup of the repository still describes its code, and lists the files that changed since setup. It writes no file. See [The freshness check](#the-freshness-check). |
@@ -991,8 +991,9 @@ No skill names a model. A skill names a role, and `gauntlet-next models` says wh
 | Role | Runs |
 |---|---|
 | `plan` | The Planner |
+| `plan_review` | The Plan Reviewer |
 | `code` | The Coder and QA |
-| `review` | The Reviewer and the Verifier |
+| `review` | The Code Reviewer and the Verifier |
 
 The Verifier has no role of its own: it uses `review`. QA uses `code`.
 
@@ -1018,6 +1019,7 @@ The examples below show an invented family `acme` in place of a real one, becaus
 ```
 $ gauntlet-next models --model acme-small-2
 plan: model=acme-large effort=high source=default
+plan_review: model=acme-large effort=high source=default
 code: model=acme-small effort=medium source=default
 review: model=acme-large effort=high source=default
 next: give each subagent the model and the effort of its role; where the host cannot set them, keep the session model and say so
@@ -1026,16 +1028,16 @@ next: give each subagent the model and the effort of its role; where the host ca
 With `--json`:
 
 ```json
-{"family": "acme", "roles": {"plan": {"model": "acme-large", "effort": "high", "source": "default"}, "code": {"model": "acme-small", "effort": "medium", "source": "default"}, "review": {"model": "acme-large", "effort": "high", "source": "default"}}, "notes": []}
+{"family": "acme", "roles": {"plan": {"model": "acme-large", "effort": "high", "source": "default"}, "plan_review": {"model": "acme-large", "effort": "high", "source": "default"}, "code": {"model": "acme-small", "effort": "medium", "source": "default"}, "review": {"model": "acme-large", "effort": "high", "source": "default"}}, "notes": []}
 ```
 
 `source` says where the role's values came from: `default` for the built-in file, `user` when the developer's file set the model or the effort, and `inherit` when the role has no model. `notes` holds what the agent has to know about the host, and is empty without `--host`.
 
 ### Defaults and the developer's own values
 
-The defaults live in `src/gauntlet/models.toml`, which ships inside the package and is the only file of this repository that names a model. For each family it holds the prefix of its model IDs and one model and effort per role: the strongest model at high effort for `plan` and `review`, and the balanced model at medium effort for `code`, so that a family reviews on another model than it codes on. Adding a family is a change to that file and to no code.
+The defaults live in `src/gauntlet/models.toml`, which ships inside the package and is the only file of this repository that names a model. For each family it holds the prefix of its model IDs and one model and effort for each of the four roles. `code` and `review` run at high effort, so no family codes below high effort. `plan` and `plan_review` run at the effort the family's planning model is meant for, medium or high. A reviewer may run on the model its family codes on: its independence comes from its fresh context. Adding a family is a change to that file and to no code.
 
-A developer replaces any value in `~/.gauntlet/models.toml`, which has the same shape. Each value is replaced on its own: the file below changes the model `review` runs on and keeps its default effort, lowers the effort of `code` and keeps its model, and leaves `plan` alone.
+A developer replaces any value in `~/.gauntlet/models.toml`, which has the same shape. Each value is replaced on its own: the file below changes the model `review` runs on and keeps its default effort, lowers the effort of `code` and keeps its model, and leaves `plan` alone. `plan_review` follows `review` here, as described below.
 
 ```toml
 [families.acme.review]
@@ -1053,7 +1055,14 @@ effort = "low"
 | `inherit.<role>` | The effort of a role that has no model: `low`, `medium` or `high` |
 | `hosts.<host>.*` | The form of a host. See [Hosts](#hosts) |
 
-`<role>` is `plan`, `code` or `review`. As a key of this file `qa` is another name of `code`, and `verifier` of `review`. A repository cannot set any of this: `.gauntlet.json` refuses a key named `model` or `models`.
+`<role>` is `plan`, `plan_review`, `code` or `review`. As a key of this file `qa` is another name of `code`, and `verifier` of `review`. A repository cannot set any of this: `.gauntlet.json` refuses a key named `model` or `models`.
+
+`plan_review` is newer than the other roles, and a file written before it sets `review` for both reviewers. So where the developer's file sets the `model` or the `effort` of `review` in a family and neither value of `plan_review` in that family, `plan_review` takes the whole `review` cell of that family, model and effort, and its `source` is `user`. As soon as the file sets any `plan_review` value of the family, `plan_review` stands alone and its values replace the built-in ones one at a time, like those of every other role. With the file below both reviewers of `acme` run on `acme-next`; adding `[families.acme.plan_review]` with `effort = "medium"` would give the Plan Reviewer its built-in model at medium effort and leave the Code Reviewer on `acme-next`.
+
+```toml
+[families.acme.review]
+model = "acme-next"
+```
 
 The developer's file is never ignored in part. The command exits with 2 and names the file, the key and the correction when the file is not TOML or cannot be read, when a key is none of the above or names no role, when an effort is none of the three, when a model or prefix is not a name of at most 200 letters, digits and `. _ : / @ + - [ ]`, when a value looks like a credential, and when a value is set twice: under both names of a role, or for one family in two cases. A text of more than 500 characters is never shown in a message, `[<number> characters, not shown]` stands in its place.
 
@@ -1064,12 +1073,13 @@ next: correct "families.acme.review.effort" in ~/.gauntlet/models.toml, then run
 
 ### A session without defaults
 
-When the prefix of `--model` names no family, or the family has no model for a role, the role's model is `inherit`: its subagent keeps the model of the session. The effort is the one under `[inherit]`, high for `plan` and `review` and medium for `code`. The command exits with 0, because a story never stops for a model name, and the `next:` line says to keep the session model.
+When the prefix of `--model` names no family, or the family has no model for a role, the role's model is `inherit`: its subagent keeps the model of the session. The effort is the one under `[inherit]`: medium for `plan` and `plan_review`, high for `code` and `review`. `plan_review` takes the effort of `inherit.review` by the same rule as in a family: when the developer's file sets `inherit.review` and not `inherit.plan_review`. A `review` set under `[inherit]` never replaces a value that a family sets for `plan_review`. The command exits with 0, because a story never stops for a model name, and the `next:` line says to keep the session model.
 
 ```
 $ gauntlet-next models --model other-9
-plan: model=inherit effort=high source=inherit
-code: model=inherit effort=medium source=inherit
+plan: model=inherit effort=medium source=inherit
+plan_review: model=inherit effort=medium source=inherit
+code: model=inherit effort=high source=inherit
 review: model=inherit effort=high source=inherit
 next: keep the session model for every subagent and say so: the prefix of the model "other-9" names no family with defaults (the families with defaults are claude, gpt, gemini)
 ```
@@ -1090,6 +1100,7 @@ Each host takes the model and the effort of a subagent in its own way. `--host <
 ```
 $ gauntlet-next models --family acme --host codex
 plan: model=acme-large effort=high source=default | codex: model=acme-large model_reasoning_effort=high
+plan_review: model=acme-large effort=high source=default | codex: model=acme-large model_reasoning_effort=high
 code: model=acme-small effort=medium source=default | codex: model=acme-small model_reasoning_effort=medium
 review: model=acme-large effort=high source=default | codex: model=acme-large model_reasoning_effort=high
 ```
@@ -1103,6 +1114,7 @@ A host can name the families it runs, and of the built-in hosts `antigravity` do
 ```
 $ gauntlet-next models --family acme --host antigravity
 plan: model=acme-large effort=high source=default
+plan_review: model=acme-large effort=high source=default
 code: model=acme-small effort=medium source=default
 review: model=acme-large effort=high source=default
 note: antigravity does not run the models of the family acme (it runs claude, gemini): its subagents keep the session model
@@ -1136,6 +1148,8 @@ next: tell the user which models antigravity no longer offers, and put a model i
 | `PASS` | The list of the host holds the model of every role of the families it runs |
 | `FAIL` | A model is missing from the list. Or the list could not be read: the command exited with another code than 0, printed no model, printed more than 1 MiB, could not start, or did not answer within 60 seconds. A command that is too slow or prints too much is stopped with everything it started |
 | `SKIP` | The host has no `models_command`, its program is not installed, or no role has a model in the families it runs. A skipped host is not confirmed |
+
+A host may not offer every built-in model of a family it runs: then `--check` fails for the roles whose model it does not list, and the remedy is the one the `FAIL` line names, a model the host does offer for each of those roles in `~/.gauntlet/models.toml`. A session on that host gets the built-in model until then.
 
 Of the built-in hosts only `antigravity` has such a command, `agy models`. What a host prints is shown with credentials replaced by `[redacted]`. A list is complete once its command has exited: a process the command left behind is not waited for, even when it still holds the output open. `--check` takes no other option than `--host`.
 

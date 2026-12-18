@@ -20,6 +20,7 @@ from gauntlet.gate_checks import (
     promoted_support,
     run_shell,
     tail,
+    test_support_imports,
 )
 from gauntlet.plan import PASSES_ON_BASE, Absent, Plan, Scenario
 from gauntlet.plan_checks import Story
@@ -453,6 +454,19 @@ def _group_by_lock(
     return [(sha, items, tuple(dict.fromkeys(files.get(sha, ())))) for sha, items in groups.items()]
 
 
+def _locked_helpers(
+    context: Context, lock_sha: str, group_files: tuple[str, ...], promoted: frozenset[str]
+) -> frozenset[str]:
+    if not promoted:
+        return frozenset()
+    name = f"gate-lock-{lock_sha[:8]}-{secrets.token_hex(3)}"
+    tree = git_ops.create_tree(context.root, lock_sha, name, (), ())
+    try:
+        return test_support_imports(tree, context.settings, group_files)
+    finally:
+        git_ops.remove_tree(context.root, name, ())
+
+
 def _run_group(
     context: Context,
     line: str,
@@ -460,18 +474,20 @@ def _run_group(
     group_files: tuple[str, ...],
     promoted: frozenset[str],
 ) -> tuple[Report, _Base]:
-    product_changed, product_added = _product_changes(context, promoted)
     if lock_sha is None:
+        product_changed, product_added = _product_changes(context, promoted)
         head = _run(context, line, context.root, "HEAD", "head")
         base_report, base_tree = _base_report(context, line, promoted)
         return head, _base(
             base_report, context, product_changed, product_added, promoted, base_tree
         )
+    effective = promoted - _locked_helpers(context, lock_sha, group_files, promoted)
+    product_changed, product_added = _product_changes(context, effective)
     run_ctx = replace(context, tests=group_files)
-    lock_support = _test_and_support_at(context.root, context.settings, lock_sha, promoted)
+    lock_support = _test_and_support_at(context.root, context.settings, lock_sha, effective)
     head_sha = git_ops.git("rev-parse", "HEAD", cwd=context.root).strip()
     head, _ = _run_locked_tree(
-        run_ctx, line, head_sha, lock_sha, lock_support, promoted, "HEAD", f"head-{lock_sha[:8]}"
+        run_ctx, line, head_sha, lock_sha, lock_support, effective, "HEAD", f"head-{lock_sha[:8]}"
     )
     base_report, base_tree = _run_locked_tree(
         run_ctx,
@@ -479,11 +495,11 @@ def _run_group(
         context.base,
         lock_sha,
         lock_support,
-        promoted,
+        effective,
         "the base commit",
         f"base-{lock_sha[:8]}",
     )
-    return head, _base(base_report, context, product_changed, product_added, promoted, base_tree)
+    return head, _base(base_report, context, product_changed, product_added, effective, base_tree)
 
 
 def _unloaded_entries(found: Sequence[Scenario], head: Report, base: _Base) -> list[str]:
