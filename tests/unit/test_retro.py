@@ -1,3 +1,4 @@
+import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from gauntlet.memory import episodes, gate_runs, retro
 from gauntlet.memory.episodes import Episode, Handoff
 from gauntlet.memory.gate_runs import GateRun
 from gauntlet.memory.retro import Anomaly, Report
-from tests.conftest import FakeTime, Repo
+from tests.conftest import FakeTime, Repo, RunCli, add_script
 from tests.hook_calls import own_home
 from tests.stories import BRANCH, approve, write_plan
 
@@ -364,3 +365,100 @@ def test_s7_retro_detects_tool_failures_and_subagent_duration_crash_respawns(
 
     assert {"tool-failures", "slow-subagent", "role-respawns"}.isdisjoint(_keys(calm))
     assert "subagent-crash" in _keys(calm)
+
+
+def _retro_signatures(root: Path) -> list[Episode]:
+    return [
+        x
+        for x in episodes.read_all(root)
+        if isinstance(x, Episode)
+        and (x.role, x.task, x.outcome) == ("orchestrator", "retro", "pass")
+    ]
+
+
+def test_s9_retro_cli_drafts_issue_asking_user_and_deduplicates_episodes(
+    python_repo: Repo, home: Path, fake_time: FakeTime, run_cli: RunCli, bin_dir: Path
+) -> None:
+    root = python_repo.root
+    marker = bin_dir / "gh-ran"
+    add_script(bin_dir, "gh", f"echo ran > {marker}")
+    head = _story(python_repo, 10)
+    _work(root, fake_time, 30, 1_200_000)
+    long_task = "TASK-" + "x" * 325
+    for _ in range(2):
+        _try(root, "run the tax tests", "fail", task=long_task)
+
+    first = run_cli("retro", cwd=root)
+
+    assert first.code == 0
+    assert "token-cap" in first.out and "1200000" in first.out
+    title = "title: Harness retro: repetition, token-cap, tokens-per-line on feat/cart part 1"
+    assert title in first.out
+    assert "## Anomalies" in first.out and "## Trend" in first.out
+    assert "the Coder used 1200000 tokens, more than coderTokenCap 1000000" in first.out
+    assert "run the tax tests — pytest exit 1" in first.out
+    assert head[:12] in first.out
+    assert first.next_lines == [
+        "next: ask the user whether to open a GitHub issue with gh issue create"
+    ]
+    logged = _retro_signatures(root)
+    assert len(logged) == 3
+    assert all(len(ep.tried) <= episodes.MAX_FIELD for ep in logged)
+    assert {ep.branch for ep in logged} == {BRANCH}
+    assert any("repetition" in ep.tried for ep in logged)
+    assert not marker.exists()
+
+    _try(root, "run the tax tests", "fail", task=long_task)
+    fake_time.wait(1)
+
+    second = run_cli("retro", "--json", cwd=root)
+
+    assert second.code == 0
+    found = json.loads(second.out)
+    assert found["issue"] is None
+    assert found["newAnomalies"] == []
+    assert {a["key"] for a in found["anomalies"]} == {"repetition", "token-cap", "tokens-per-line"}
+    assert all(len(a["signature"]) <= episodes.MAX_FIELD for a in found["anomalies"])
+    assert "3 times" in next(a["message"] for a in found["anomalies"] if a["key"] == "repetition")
+    assert second.next_lines == ["next: go on with the delivery; retro has no new issue to propose"]
+    assert len(_retro_signatures(root)) == 3
+    assert not marker.exists()
+
+    python_repo.git("switch", "--create", OTHER, "origin/main")
+    write_plan(python_repo, _plan().replace(BRANCH, OTHER))
+    _commit_work(python_repo, 10)
+    state.resume_clock(root, OTHER, 1)
+    fake_time.wait(90)
+    state.pause_clock(root, OTHER, 1, tokens=1_200_000)
+
+    other = run_cli("retro", cwd=root)
+
+    assert other.code == 0
+    assert "title: Harness retro: timebox on feat/other part 1" in other.out
+    assert "coderTokenCap" in other.out
+    assert other.next_lines == [
+        "next: ask the user whether to open a GitHub issue with gh issue create"
+    ]
+    logged = _retro_signatures(root)
+    assert len(logged) == 4
+    assert [ep.branch for ep in logged].count(OTHER) == 1
+    assert "timebox" in next(ep.tried for ep in logged if ep.branch == OTHER)
+    assert not marker.exists()
+
+
+def test_s10_gauntlet_run_skill_closes_loop_within_line_limit() -> None:
+    text = (Path(__file__).parents[2] / "skills" / "gauntlet-run" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    lines = text.splitlines()
+    each_part = text.split("## Each part", 1)[1].split("\n## ", 1)[0]
+    steps = [line for line in each_part.splitlines() if line[:1].isdigit()]
+
+    assert len(lines) <= 60
+    assert "gauntlet-next gate --only review-receipt" in steps[-2]
+    retro_step = steps[-1]
+    assert "gauntlet-next retro --part <n>" in retro_step
+    assert "gh issue create" in retro_step
+    assert "user" in retro_step and "never" in retro_step
+    assert "confirm" in retro_step
+    assert [line for line in lines if "gh issue create" in line] == [retro_step]
