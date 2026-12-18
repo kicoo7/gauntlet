@@ -29,7 +29,7 @@ AGY_LIST = (Path(__file__).parents[1] / "samples" / "hosts" / "agy-models.txt").
 PACKAGED = importlib.resources.files("gauntlet").joinpath("models.toml").read_text(encoding="utf-8")
 BUILT_IN: dict[str, Any] = tomllib.loads(PACKAGED)
 FAMILIES: dict[str, Any] = BUILT_IN["families"]
-ROLES = ("plan", "code", "review")
+ROLES = ("plan", "plan_review", "code", "review")
 USER_FILE = "~/.gauntlet/models.toml"
 OUTER_ENV = dict(os.environ)
 UV = shutil.which("uv")
@@ -39,6 +39,16 @@ GIVE = (
 )
 NO_LIST = "it has no command that prints its models, so nothing was compared"
 SKIPPED = [f"SKIP {host}: {NO_LIST}" for host in ("claude-code", "codex", "gemini-cli")]
+FABLE = "claude-fable-5-2"
+NOT_LISTED = [
+    f"FAIL antigravity: claude {role}: '{FABLE}-medium' ({FABLE} at medium, source default) is "
+    f"not in the list 'agy models' printed; set another model for the role in {USER_FILE}"
+    for role in ("plan", "plan_review")
+]
+LISTED_PLAN = (
+    '[families.claude.plan]\nmodel = "claude-opus-5-5"\n'
+    '[families.claude.plan_review]\nmodel = "claude-opus-5-5"\n'
+)
 
 
 class Models(Protocol):
@@ -110,7 +120,8 @@ def test_a_gemini_session_gets_the_gemini_defaults(run: Models, home: Path) -> N
         "family": "gemini",
         "roles": {
             "plan": {"model": "gemini-4-carbon", "effort": "high", "source": "default"},
-            "code": {"model": "gemini-4-neon", "effort": "medium", "source": "default"},
+            "plan_review": {"model": "gemini-4-carbon", "effort": "high", "source": "default"},
+            "code": {"model": "gemini-4-neon", "effort": "high", "source": "default"},
             "review": {"model": "gemini-4-carbon", "effort": "high", "source": "default"},
         },
         "notes": [],
@@ -120,19 +131,17 @@ def test_a_gemini_session_gets_the_gemini_defaults(run: Models, home: Path) -> N
 
 
 def test_an_override_of_one_model_changes_that_role_only(run: Models, home: Path) -> None:
-    own(home, '[families.claude.review]\nmodel = "claude-fable-5-2"\n')
+    own(home, '[families.claude.review]\nmodel = "own-model"\n')
 
     result = run("--family", "claude", "--json")
 
+    reviewed = {"model": "own-model", "effort": "high", "source": "user"}
     assert result.code == 0
     assert roles(result) == {
         "plan": default("claude", "plan"),
+        "plan_review": reviewed,
         "code": default("claude", "code"),
-        "review": {
-            "model": "claude-fable-5-2",
-            "effort": FAMILIES["claude"]["review"]["effort"],
-            "source": "user",
-        },
+        "review": reviewed,
     }
 
 
@@ -143,8 +152,9 @@ def test_a_model_of_no_known_family_keeps_the_session_model_for_every_role(run: 
     assert json.loads(result.out) == {
         "family": None,
         "roles": {
-            "plan": {"model": "inherit", "effort": "high", "source": "inherit"},
-            "code": {"model": "inherit", "effort": "medium", "source": "inherit"},
+            "plan": {"model": "inherit", "effort": "medium", "source": "inherit"},
+            "plan_review": {"model": "inherit", "effort": "medium", "source": "inherit"},
+            "code": {"model": "inherit", "effort": "high", "source": "inherit"},
             "review": {"model": "inherit", "effort": "high", "source": "inherit"},
         },
         "notes": [],
@@ -168,6 +178,7 @@ def test_check_exits_1_and_names_the_role_the_missing_id_and_the_override_file(
     assert result.code == 1
     assert result.out.splitlines() == [
         *SKIPPED,
+        *NOT_LISTED,
         f"FAIL antigravity: gemini code: '{missing}' ({cell['model']} at {cell['effort']}, "
         "source default) is not in the list 'agy models' printed; set another model for the "
         f"role in {USER_FILE}",
@@ -195,17 +206,45 @@ def test_the_packaged_file_holds_the_three_families_and_their_prefixes() -> None
     }
 
 
-@pytest.mark.parametrize("family", list(FAMILIES))
-def test_a_family_reviews_on_its_plan_model_and_codes_on_another_at_medium_effort(
-    family: str,
-) -> None:
-    cells = FAMILIES[family]
+def test_each_family_has_the_four_tiers_and_no_sonnet_model() -> None:
+    def tiers(family: str) -> dict[str, tuple[str, str]]:
+        return {
+            role: (FAMILIES[family][role]["model"], FAMILIES[family][role]["effort"])
+            for role in ROLES
+        }
 
-    assert cells["plan"] == cells["review"]
-    assert cells["code"]["model"] != cells["review"]["model"]
-    assert cells["code"]["effort"] == "medium"
-    assert cells["plan"]["effort"] == ("medium" if family == "gpt" else "high")
-    assert all(cells[role]["model"].startswith(cells["prefix"]) for role in ROLES)
+    assert {family: tiers(family) for family in FAMILIES} == {
+        "claude": {
+            "plan": ("claude-fable-5-2", "medium"),
+            "plan_review": ("claude-fable-5-2", "medium"),
+            "code": ("claude-opus-5-5", "high"),
+            "review": ("claude-opus-5-5", "high"),
+        },
+        "gpt": {
+            "plan": ("gpt-6.3-astra", "medium"),
+            "plan_review": ("gpt-6.3-astra", "medium"),
+            "code": ("gpt-6.3-astra", "high"),
+            "review": ("gpt-6.3-astra", "high"),
+        },
+        "gemini": {
+            "plan": ("gemini-4-carbon", "high"),
+            "plan_review": ("gemini-4-carbon", "high"),
+            "code": ("gemini-4-neon", "high"),
+            "review": ("gemini-4-carbon", "high"),
+        },
+    }
+    assert BUILT_IN["inherit"] == {
+        "plan": "medium",
+        "plan_review": "medium",
+        "code": "high",
+        "review": "high",
+    }
+    assert all(
+        FAMILIES[family][role]["model"].startswith(FAMILIES[family]["prefix"])
+        for family in FAMILIES
+        for role in ROLES
+    )
+    assert "sonnet" not in PACKAGED
 
 
 def test_the_text_output_is_one_line_per_role(run: Models) -> None:
@@ -274,7 +313,7 @@ def test_the_case_of_a_family_in_the_override_file_does_not_count(
     result = run(*arguments, "--json")
 
     assert json.loads(result.out)["family"] == "mistral"
-    assert roles(result)["code"] == {"model": "m-9", "effort": "medium", "source": "user"}
+    assert roles(result)["code"] == {"model": "m-9", "effort": "high", "source": "user"}
 
 
 def test_an_override_reaches_a_family_named_in_another_case(run: Models, home: Path) -> None:
@@ -381,8 +420,9 @@ def test_a_family_without_defaults_keeps_the_session_model(run: Models) -> None:
 
     assert result.code == 0
     assert result.out.splitlines() == [
-        "plan: model=inherit effort=high source=inherit",
-        "code: model=inherit effort=medium source=inherit",
+        "plan: model=inherit effort=medium source=inherit",
+        "plan_review: model=inherit effort=medium source=inherit",
+        "code: model=inherit effort=high source=inherit",
         "review: model=inherit effort=high source=inherit",
     ]
     assert result.err.splitlines() == [
@@ -406,6 +446,7 @@ def test_an_override_of_one_effort_keeps_the_default_model(run: Models, home: Pa
 
     assert roles(result) == {
         "plan": default("gpt", "plan"),
+        "plan_review": default("gpt", "plan_review"),
         "code": {"model": FAMILIES["gpt"]["code"]["model"], "effort": "low", "source": "user"},
         "review": default("gpt", "review"),
     }
@@ -463,13 +504,14 @@ def test_a_family_of_the_developer_gets_models_only_where_the_file_sets_them(
 
     assert json.loads(result.out)["family"] == "mistral"
     assert roles(result) == {
-        "plan": {"model": "inherit", "effort": "high", "source": "inherit"},
-        "code": {"model": "m-9", "effort": "medium", "source": "user"},
+        "plan": {"model": "inherit", "effort": "medium", "source": "inherit"},
+        "plan_review": {"model": "inherit", "effort": "medium", "source": "inherit"},
+        "code": {"model": "m-9", "effort": "high", "source": "user"},
         "review": {"model": "inherit", "effort": "high", "source": "inherit"},
     }
     assert result.err.splitlines() == [
         "next: give the subagents of code their model and effort, and keep the session model "
-        "for plan, review"
+        "for plan, plan_review, review"
     ]
 
 
@@ -479,11 +521,14 @@ def test_the_effort_of_a_role_without_a_model_can_be_overridden(run: Models, hom
     result = run("--model", "mistral-large-3", "--json")
 
     assert roles(result)["code"] == {"model": "inherit", "effort": "low", "source": "user"}
-    assert roles(result)["plan"] == {"model": "inherit", "effort": "high", "source": "inherit"}
+    assert roles(result)["plan"] == {"model": "inherit", "effort": "medium", "source": "inherit"}
     assert roles(run("--family", "claude", "--json"))["code"] == default("claude", "code")
 
 
-NO_ROLE = "names no role: the roles are plan, code, review (and verifier for review, qa for code)"
+NO_ROLE = (
+    "names no role: the roles are plan, plan_review, code, review "
+    "(and verifier for review, qa for code)"
+)
 NO_SETTING = (
     "is not a setting: the settings are families.<family>.prefix, "
     "families.<family>.<role>.model, families.<family>.<role>.effort, inherit.<role>, "
@@ -723,7 +768,7 @@ def test_a_text_of_up_to_500_characters_is_shown(run: Models, length: int, shown
 def test_a_name_is_at_most_200_characters_long(
     run: Models, home: Path, length: int, code: int
 ) -> None:
-    own(home, f'[families.claude.review]\nmodel = "{"m" * length}"\n')
+    own(home, f'[families.claude.code]\nmodel = "{"m" * length}"\n')
 
     result = run("--family", "claude", "--json")
 
@@ -888,8 +933,9 @@ def test_a_family_without_defaults_on_a_host_that_does_not_run_it_keeps_the_sess
     result = run("--family", "mistral", "--host", "antigravity", "--json")
 
     assert roles(result) == {
-        "plan": {"model": "inherit", "effort": "high", "source": "inherit", "host": None},
-        "code": {"model": "inherit", "effort": "medium", "source": "inherit", "host": None},
+        "plan": {"model": "inherit", "effort": "medium", "source": "inherit", "host": None},
+        "plan_review": {"model": "inherit", "effort": "medium", "source": "inherit", "host": None},
+        "code": {"model": "inherit", "effort": "high", "source": "inherit", "host": None},
         "review": {"model": "inherit", "effort": "high", "source": "inherit", "host": None},
     }
     assert json.loads(result.out)["notes"] == [
@@ -963,14 +1009,15 @@ def test_a_role_that_keeps_the_session_model_sets_no_model_on_the_host(run: Mode
     joined = run("--model", "mistral-large-3", "--host", "antigravity")
     as_json = run("--model", "mistral-large-3", "--host", "antigravity", "--json")
 
-    assert roles(separate)["plan"]["host"] == {"model_reasoning_effort": "high"}
-    assert roles(separate)["code"]["host"] == {"model_reasoning_effort": "medium"}
+    assert roles(separate)["plan"]["host"] == {"model_reasoning_effort": "medium"}
+    assert roles(separate)["code"]["host"] == {"model_reasoning_effort": "high"}
     assert joined.out.splitlines() == [
-        "plan: model=inherit effort=high source=inherit | antigravity: nothing to set",
-        "code: model=inherit effort=medium source=inherit | antigravity: nothing to set",
+        "plan: model=inherit effort=medium source=inherit | antigravity: nothing to set",
+        "plan_review: model=inherit effort=medium source=inherit | antigravity: nothing to set",
+        "code: model=inherit effort=high source=inherit | antigravity: nothing to set",
         "review: model=inherit effort=high source=inherit | antigravity: nothing to set",
     ]
-    assert [entry["host"] for entry in roles(as_json).values()] == [{}, {}, {}]
+    assert [entry["host"] for entry in roles(as_json).values()] == [{}, {}, {}, {}]
     assert json.loads(as_json.out)["notes"] == []
 
 
@@ -1019,16 +1066,17 @@ def test_the_case_of_a_host_name_counts(run: Models, home: Path) -> None:
 
 
 def test_check_passes_when_the_host_lists_every_model_of_the_families_it_runs(
-    run: Models, bin_dir: Path, tmp_path: Path
+    run: Models, home: Path, bin_dir: Path, tmp_path: Path
 ) -> None:
     install_agy(bin_dir, tmp_path, AGY_LIST)
+    own(home, LISTED_PLAN)
 
     result = run("--check")
 
     assert result.code == 0
     assert result.out.splitlines() == [
         *SKIPPED,
-        "PASS antigravity: 'agy models' lists the model of each of the 6 roles of claude, gemini",
+        "PASS antigravity: 'agy models' lists the model of each of the 8 roles of claude, gemini",
     ]
     assert result.err.splitlines() == [
         "next: continue: every model of a checked host is on offer, and a skipped host is not "
@@ -1039,7 +1087,7 @@ def test_check_passes_when_the_host_lists_every_model_of_the_families_it_runs(
 def test_check_names_every_role_whose_model_is_missing(
     run: Models, bin_dir: Path, tmp_path: Path
 ) -> None:
-    missing = agy_id("claude", "plan")
+    missing = agy_id("claude", "code")
     install_agy(bin_dir, tmp_path, without(AGY_LIST, missing))
 
     result = run("--check", "--host", "antigravity")
@@ -1047,9 +1095,12 @@ def test_check_names_every_role_whose_model_is_missing(
     assert result.code == 1
     assert [line.split(": ")[1] for line in result.out.splitlines()] == [
         "claude plan",
+        "claude plan_review",
+        "claude code",
         "claude review",
     ]
-    assert all(f"'{missing}'" in line for line in result.out.splitlines())
+    assert result.out.splitlines()[:2] == NOT_LISTED
+    assert all(f"'{missing}'" in line for line in result.out.splitlines()[2:])
     assert "(hosts checked: 1 of 1, skipped: 0)" in result.next_lines[0]
 
 
@@ -1063,7 +1114,8 @@ def test_check_looks_up_the_whole_id_and_not_a_part_of_one(
     result = run("--check", "--host", "antigravity")
 
     assert result.code == 1
-    assert result.out.startswith(f"FAIL antigravity: gemini code: '{wanted}' ")
+    assert result.out.splitlines()[:2] == NOT_LISTED
+    assert result.out.splitlines()[2].startswith(f"FAIL antigravity: gemini code: '{wanted}' ")
 
 
 def test_check_of_a_host_without_a_list_command_skips_and_confirms_nothing(run: Models) -> None:
@@ -1262,8 +1314,9 @@ def test_check_does_not_wait_for_a_process_that_left_the_group_and_holds_the_pip
 
 
 def test_check_reads_the_list_of_a_command_that_exited_and_left_a_process_on_its_pipes(
-    run: Models, bin_dir: Path, tmp_path: Path, leave_behind: str
+    run: Models, home: Path, bin_dir: Path, tmp_path: Path, leave_behind: str
 ) -> None:
+    own(home, LISTED_PLAN)
     listed = tmp_path / "agy-list.txt"
     listed.write_text(AGY_LIST, encoding="utf-8")
     add_script(bin_dir, "agy", f"{leave_behind}\n/bin/cat {shlex.quote(str(listed))}")
@@ -1299,8 +1352,9 @@ def test_check_stops_a_list_command_that_prints_without_end(
 
 
 def test_check_reads_a_list_that_is_as_long_as_the_limit(
-    run: Models, bin_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    run: Models, home: Path, bin_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    own(home, LISTED_PLAN)
     install_agy(bin_dir, tmp_path, AGY_LIST)
     monkeypatch.setattr(models, "LIST_LIMIT", len(AGY_LIST.encode()))
 
@@ -1331,8 +1385,9 @@ def test_check_refuses_a_list_that_is_one_byte_longer_than_the_built_in_limit(
 
 
 def test_check_reads_a_list_that_is_as_long_as_the_built_in_limit(
-    run: Models, bin_dir: Path, tmp_path: Path
+    run: Models, home: Path, bin_dir: Path, tmp_path: Path
 ) -> None:
+    own(home, LISTED_PLAN)
     install_agy(bin_dir, tmp_path, padded(models.LIST_LIMIT))
 
     result = run("--check", "--host", "antigravity")
@@ -1475,8 +1530,9 @@ def test_check_compares_the_models_of_the_override_file(
 
     assert result.code == 1
     assert result.out.splitlines() == [
-        "FAIL antigravity: gemini code: 'own-model-medium' (own-model at medium, source user) is "
-        f"not in the list 'agy models' printed; set another model for the role in {USER_FILE}"
+        *NOT_LISTED,
+        "FAIL antigravity: gemini code: 'own-model-high' (own-model at high, source user) is "
+        f"not in the list 'agy models' printed; set another model for the role in {USER_FILE}",
     ]
 
 
@@ -1484,7 +1540,7 @@ def test_check_passes_once_an_override_replaces_the_missing_model(
     run: Models, home: Path, bin_dir: Path, tmp_path: Path
 ) -> None:
     install_agy(bin_dir, tmp_path, without(AGY_LIST, agy_id("gemini", "code")))
-    own(home, '[families.gemini.code]\neffort = "high"\n')
+    own(home, f'{LISTED_PLAN}[families.gemini.code]\neffort = "medium"\n')
 
     result = run("--check", "--host", "antigravity")
 
@@ -1521,7 +1577,7 @@ def test_check_takes_the_families_of_a_host_in_any_case(
 
     assert result.code == 0
     assert result.out.splitlines() == [
-        "PASS antigravity: 'agy models' lists the model of each of the 3 roles of gemini"
+        "PASS antigravity: 'agy models' lists the model of each of the 4 roles of gemini"
     ]
 
 
@@ -1613,6 +1669,7 @@ def test_no_other_file_of_the_tool_or_its_skills_names_a_default_model() -> None
         *(ROOT / "src").rglob("*.py"),
         *(path for path in (ROOT / "skills").rglob("*") if path.is_file()),
         ROOT / "README.md",
+        ROOT / "CHANGELOG.md",
     ]
 
     naming = [

@@ -1,5 +1,6 @@
 import pytest
 
+from gauntlet import models
 from gauntlet.agents.shared import roles
 
 
@@ -7,10 +8,15 @@ def test_there_are_four_roles_named_for_their_subagents() -> None:
     found = [(role.key, role.agent_name, role.model_role) for role in roles.ROLES]
     assert found == [
         ("planner", "gauntlet-planner", "plan"),
-        ("plan-reviewer", "gauntlet-plan-reviewer", "review"),
+        ("plan-reviewer", "gauntlet-plan-reviewer", "plan_review"),
         ("coder", "gauntlet-coder", "code"),
         ("code-reviewer", "gauntlet-code-reviewer", "review"),
     ]
+
+
+@pytest.mark.parametrize("role", roles.ROLES, ids=lambda role: role.key)
+def test_each_role_runs_on_a_model_role_of_the_models_file(role: roles.Role) -> None:
+    assert role.model_role in models.ROLES
 
 
 @pytest.mark.parametrize("role", roles.ROLES, ids=lambda role: role.key)
