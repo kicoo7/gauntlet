@@ -8,8 +8,9 @@ from pathlib import Path
 import pytest
 
 from gauntlet import locks
+from gauntlet import plan as plan_file
 from tests.conftest import Repo, Result, RunCli
-from tests.stories import BRANCH, publish, write_plan
+from tests.stories import BRANCH, approve, publish, write_plan
 
 NAME = "scenario-tests-locked"
 RUNNER = Path(__file__).parents[1] / "fake_runner.py"
@@ -25,7 +26,10 @@ def scenario_test(scenario: str, title: str, module: str, text: str) -> str:
     """A test file both the syntax engine and the fake runner read: the runner passes the test
     when `module` holds `text`."""
     name = f"{scenario} {title}"
-    return f'// test {name} | {module} | {text}\ntest("{name}", () => {{}});\n'
+    return (
+        f"// test {name} | {module} | {text}\n"
+        f'test("{name}", () => {{\n  expect("{text}").toBe("{text}");\n}});\n'
+    )
 
 
 S1_TEST = scenario_test("S1", "applies the discount", PART1_MODULE, "discount")
@@ -307,3 +311,106 @@ def test_s4_single_part_and_omitted_part_preserve_existing_lock_scoping(
 
     assert (single.code, single.out) == (0, f"PASS {NAME}: 3 scenario tests as locked\n")
     assert (omitted.code, omitted.out) == (0, f"PASS {NAME}: 2 scenario tests as locked\n")
+
+
+def delivered_part1(repo: Repo, run_cli: RunCli) -> None:
+    configured(repo)
+    part1(repo, run_cli)
+    deliver(repo, "merge")
+
+
+def test_part2_appending_to_part1_shared_file_locks_only_the_new_scenario_test(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    delivered_part1(js_repo, run_cli)
+    sha3 = commit(js_repo, "Add S3 next to S1", **{PART1_TEST: PART1_TESTS + S3_TEST})
+
+    locked = lock_tests(run_cli, js_repo)
+    auto = gate(run_cli, js_repo, NAME, "--part", "2")
+
+    assert locked.code == 0, locked.out
+    assert "locked 1 scenario test of the branch" in locked.out
+    assert locked_scenarios(js_repo) == {"S3": sha3}
+    assert (auto.code, auto.out) == (0, f"PASS {NAME}: 1 scenario test as locked\n")
+
+
+def test_part2_shared_file_auto_lock_records_only_the_new_scenario_test(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    delivered_part1(js_repo, run_cli)
+    sha3 = commit(js_repo, "Add S3 next to S1", **{PART1_TEST: PART1_TESTS + S3_TEST})
+    part2_product(js_repo)
+
+    auto = gate(run_cli, js_repo, NAME, "--part", "2")
+
+    assert (auto.code, auto.out) == (0, f"PASS {NAME}: 1 scenario test as locked\n")
+    assert locked_scenarios(js_repo) == {"S3": sha3}
+
+
+def test_lock_tests_locks_a_new_file_that_reuses_a_base_test_name(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    delivered_part1(js_repo, run_cli)
+    other = "tests/other.test.ts"
+    sha = commit(js_repo, "Add S1 again elsewhere and S3", **{other: S1_TEST + S3_TEST})
+
+    result = lock_tests(run_cli, js_repo)
+
+    assert result.code == 0, result.out
+    assert {(e["scenario"], e["file"]) for e in record(js_repo)} == {("S1", other), ("S3", other)}
+    assert {e["commit"] for e in record(js_repo)} == {sha}
+
+
+def test_pruning_every_prior_part_record_leaves_an_empty_list_and_the_plan_guard_holds(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    delivered_part1(js_repo, run_cli)
+
+    empty = gate(run_cli, js_repo, NAME, "--part", "2")
+    assert record(js_repo) == []
+    approve(js_repo, planHash=plan_file.parse(TWO_PARTS).content_hash)
+    (js_repo.root / ".gauntlet/plan.md").unlink()
+    removed = gate(run_cli, js_repo, "plan-unchanged", "--part", "2")
+
+    assert (empty.code, empty.out) == (
+        0,
+        f"SKIP {NAME}: no scenario test is committed or locked yet\n",
+    )
+    assert removed.code == 1
+    assert "a plan was approved for this branch, and now no .gauntlet/plan.md" in removed.out
+    assert record(js_repo) == []
+
+
+@pytest.mark.parametrize("plan", [ONE_PART, TWO_PARTS], ids=["one-part", "two-parts"])
+def test_an_unknown_part_stops_the_lock_check(js_repo: Repo, run_cli: RunCli, plan: str) -> None:
+    js_repo.story_branch(BRANCH)
+    write_plan(js_repo, plan)
+    commit(js_repo, "Add the scenario tests", **{PART1_TEST: PART1_TESTS})
+
+    result = gate(run_cli, js_repo, NAME, "--part", "99")
+
+    assert result.code == 2
+    assert ".gauntlet/plan.md has no part 99" in result.err
+
+
+@pytest.mark.parametrize(
+    ("check", "weaker"),
+    [
+        ("test-count", S2_TEST),
+        (
+            "assertions-kept",
+            S1_TEST.replace('  expect("discount").toBe("discount");\n', "") + S2_TEST,
+        ),
+    ],
+    ids=["test-count", "assertions-kept"],
+)
+def test_weakening_a_delivered_part1_scenario_test_during_part2_still_fails(
+    js_repo: Repo, run_cli: RunCli, check: str, weaker: str
+) -> None:
+    delivered_part1(js_repo, run_cli)
+    commit(js_repo, "Weaken Part 1", **{PART1_TEST: weaker, PART2_MODULE: PART2_PRODUCT})
+
+    result = gate(run_cli, js_repo, check, "--part", "2")
+
+    assert result.code == 1, result.out
+    assert f"FAIL {check}" in result.out
