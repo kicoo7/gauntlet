@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import approvals, git_ops
+from gauntlet import approvals, git_ops, locks
 from tests.conftest import Repo, Result, RunCli, trees
 from tests.stories import BRANCH, approve, checks, only, plan_text, publish, write_plan
 
@@ -521,7 +521,7 @@ def _edited_approvals(repo: Repo, run_cli: RunCli, overwrite: bool) -> None:
 
     assert locked.code == 1
     assert checks(locked)[LOCKED]["detail"] == moved(fixed)
-    mirror = json.loads((git_ops.state_dir(repo.root) / "corrections.json").read_text("utf-8"))
+    mirror = json.loads((git_ops.state_dir(repo.root) / locks.CORRECTIONS_FILE).read_text("utf-8"))
     assert mirror[BRANCH] == [
         {"id": "unlock-test:S1", "commit": given, "correction": fixed, "tests": tests}
     ]
@@ -544,3 +544,96 @@ def test_s7_digest_ignores_head_imports_and_correction_mirror_survives_approvals
     js_repo: Repo, run_cli: RunCli, story: Callable[[Repo, RunCli], None]
 ) -> None:
     story(js_repo, run_cli)
+
+
+def test_an_approval_on_an_empty_commit_keeps_its_correction_across_a_rebase(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    setup(js_repo)
+    commit(js_repo, "Add the scenario test", **{TEST: BROKEN})
+    commit(js_repo, "Apply the discount", **{MODULE: RIGHT})
+    js_repo.git("commit", "--allow-empty", "--quiet", "--message", "Ask for the correction")
+    given = unlock(run_cli, js_repo)
+    commit(js_repo, "Import the module the plan creates", **{TEST: S1})
+    assert scenarios(run_cli, js_repo).code == 0
+    advance_main(js_repo)
+
+    locked = only(run_cli, js_repo, LOCKED, "--json")
+
+    assert locked.code == 0
+    assert checks(locked)[LOCKED]["detail"].endswith(
+        f"S1 locked again at {js_repo.head()[:12]} by unlock-test:S1"
+    )
+    assert saved_entry(js_repo)["commit"] == given
+    assert scenarios(run_cli, js_repo).code == 0
+
+
+def test_an_approval_commit_whose_change_a_rebase_altered_does_not_count(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    setup(js_repo)
+    commit(js_repo, "Add the scenario test", **{TEST: BROKEN})
+    commit(js_repo, "Apply the discount", **{MODULE: RIGHT})
+    given = unlock(run_cli, js_repo)
+    advance_main(js_repo)
+    js_repo.write(MODULE, RIGHT.replace("0.9", "90 / 100"))
+    js_repo.git("add", "--all")
+    js_repo.git("commit", "--amend", "--no-edit", "--quiet")
+
+    result = only(run_cli, js_repo, LOCKED, "--json")
+
+    assert checks(result)[LOCKED]["detail"].endswith(
+        f"unlock-test:S1 was given at {given[:12]}, which is not a commit from the base commit "
+        "to HEAD, so it does not count"
+    )
+
+
+def test_a_correction_mirror_that_is_no_json_stops_the_gate(js_repo: Repo, run_cli: RunCli) -> None:
+    corrected(js_repo, run_cli)
+    (git_ops.state_dir(js_repo.root) / locks.CORRECTIONS_FILE).write_text("{", encoding="utf-8")
+
+    result = only(run_cli, js_repo, LOCKED)
+
+    assert result.code == 2
+    assert "corrections.json cannot be read as JSON" in result.err
+
+
+def test_a_rebased_approval_without_a_correction_locks_at_its_rebased_commit(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    setup(js_repo)
+    commit(js_repo, "Add the scenario test", **{TEST: S1})
+    commit(js_repo, "Apply the discount", **{MODULE: RIGHT})
+    unlock(run_cli, js_repo)
+    advance_main(js_repo)
+
+    result = only(run_cli, js_repo, LOCKED, "--json")
+
+    assert result.code == 0
+    assert checks(result)[LOCKED]["detail"].endswith(
+        f"S1 locked again at {js_repo.head()[:12]} by unlock-test:S1"
+    )
+
+
+def test_an_approval_on_an_empty_commit_refuses_a_correction_a_rebase_changed(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    setup(js_repo)
+    commit(js_repo, "Add the scenario test", **{TEST: BROKEN})
+    commit(js_repo, "Apply the discount", **{MODULE: RIGHT})
+    js_repo.git("commit", "--allow-empty", "--quiet", "--message", "Ask for the correction")
+    given = unlock(run_cli, js_repo)
+    commit(js_repo, "Import the module the plan creates", **{TEST: S1})
+    assert scenarios(run_cli, js_repo).code == 0
+    advance_main(js_repo)
+    js_repo.write(TEST, HOLLOW)
+    js_repo.git("add", "--all")
+    js_repo.git("commit", "--amend", "--no-edit", "--quiet")
+
+    result = only(run_cli, js_repo, LOCKED, "--json")
+
+    assert checks(result)[LOCKED]["detail"].endswith(
+        f"unlock-test:S1 was given at {given[:12]}, which is not a commit from the base commit "
+        "to HEAD, so it does not count"
+    )
+    assert scenarios(run_cli, js_repo).code == 1
