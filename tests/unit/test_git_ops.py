@@ -112,6 +112,29 @@ def test_uncommitted_is_empty_in_a_clean_checkout(repo: Repo) -> None:
     assert git_ops.uncommitted(repo.root) == []
 
 
+def test_status_records_keep_status_letters_names_and_old_names_but_no_ignored_file(
+    repo: Repo,
+) -> None:
+    repo.write("old name.txt", "kept\n")
+    repo.commit("Add a file")
+    repo.git("mv", "old name.txt", "new name.txt")
+    repo.write(repo.source, "changed\n")
+    repo.write("notes/untracked.txt", "untracked\n")
+    repo.write(f"{repo.dep_dir}/ignored.txt", "ignored\n")
+
+    assert sorted(git_ops.status_records(repo.root)) == sorted(
+        [
+            "R  new name.txt\0old name.txt",
+            f" M {repo.source}",
+            "?? notes/untracked.txt",
+        ]
+    )
+
+
+def test_status_records_are_empty_in_a_clean_checkout(repo: Repo) -> None:
+    assert git_ops.status_records(repo.root) == ()
+
+
 @pytest.mark.parametrize("ref", ["no-such-branch", "--output=/tmp/x", "HEAD:README.md"])
 def test_base_commit_refuses_a_ref_that_is_not_a_commit(repo: Repo, ref: str) -> None:
     with pytest.raises(UsageError, match="does not name a commit"):

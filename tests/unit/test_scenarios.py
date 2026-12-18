@@ -1,11 +1,17 @@
 import json
+import os
 import shlex
 import sys
+import threading
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from gauntlet import git_ops, scenarios
+from gauntlet import config, gate_checks, git_ops, scenarios, workers
+from gauntlet.gate_checks import Context
+from gauntlet.test_reports import Report
 from tests.conftest import Repo, Result, RunCli, check_lines, trees
 from tests.stories import plan_text
 
@@ -1144,3 +1150,76 @@ def test_sitecustomize_shim_rewrites_sys_path_and_finder_maps_and_chains_project
     assert data["mapping"] == {"mod": f"{tree_str}/src/mod.py"}
     assert data["namespaces"] == {"ns": [f"{tree_str}/src"]}
     assert data["redirections"] == {"mod": f"{tree_str}/src/mod.py"}
+
+
+def _gate_context(repo: Repo, scratch: Path) -> Context:
+    scratch.mkdir(exist_ok=True)
+    base = repo.git("merge-base", "HEAD", "origin/main").strip()
+    return gate_checks.context(repo.root, config.load(repo.root), base, scratch)
+
+
+def test_promoted_support_is_worked_out_once_per_context_and_never_shared_with_a_copy(
+    js_repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    js_repo.story_branch()
+    js_repo.write("tests/support/rate.ts", "export const rate = 0.9;\n")
+    js_repo.write(
+        MODULE,
+        'import { rate } from "../tests/support/rate";\n'
+        "export const discount = (total: number): number => total * rate;\n",
+    )
+    js_repo.commit("Apply the rate")
+    calls: list[Sequence[str]] = []
+    real = gate_checks.product_support_files
+
+    def counting(root: Path, settings: config.Config, changed: Sequence[str]) -> frozenset[str]:
+        calls.append(changed)
+        return real(root, settings, changed)
+
+    monkeypatch.setattr(gate_checks, "product_support_files", counting)
+    context = _gate_context(js_repo, tmp_path / "scratch")
+
+    first = gate_checks.promoted_support(context)
+
+    assert first == frozenset({"tests/support/rate.ts"})
+    assert gate_checks.promoted_support(context) is first
+    assert len(calls) == 1
+    assert gate_checks.promoted_support(replace(context, tests=())) == first
+    assert len(calls) == 2
+    assert gate_checks.promoted_support(_gate_context(js_repo, tmp_path / "scratch")) == first
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("cpus", [1, 2, 8])
+def test_a_group_runs_head_then_base_on_the_calling_thread_with_the_same_command_and_tmpdir(
+    js_repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cpus: int
+) -> None:
+    configured_on_the_base(js_repo, scenarioTest=SCENARIO_TEST)
+    story(js_repo, as_comments(S1 + S2))
+    monkeypatch.setattr(workers, "usable_cpus", lambda: cpus)
+    seen: list[tuple[str, int, str, str | None]] = []
+
+    def recording(
+        context: Context,
+        line: str,
+        cwd: Path,
+        side: str,
+        tag: str,
+        env: Mapping[str, str] | None = None,
+    ) -> Report:
+        tmpdir = (env or {}).get("TMPDIR", os.environ.get("TMPDIR"))
+        seen.append((side, threading.get_ident(), line, tmpdir))
+        return Report(0, 0, 0, 0, (), (), ())
+
+    monkeypatch.setattr(scenarios, "_run", recording)
+    context = _gate_context(js_repo, tmp_path / "scratch")
+    run_group = scenarios._run_group  # pyright: ignore[reportPrivateUsage]
+
+    for lock_sha, files in ((None, ()), (js_repo.head(), (TEST_FILE,))):
+        seen.clear()
+        run_group(context, SCENARIO_TEST, lock_sha, files, frozenset())
+
+        assert [side for side, _, _, _ in seen] == ["HEAD", "the base commit"]
+        assert {thread for _, thread, _, _ in seen} == {threading.get_ident()}
+        assert len({(line, tmpdir) for _, _, line, tmpdir in seen}) == 1
+    assert trees(js_repo) == []
