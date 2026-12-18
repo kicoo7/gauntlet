@@ -4,6 +4,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -599,7 +600,10 @@ def test_each_test_run_gets_its_share_of_the_cpus(
     assert result.code == 0
     found = [json.loads(line) for line in lines(log)]
     assert len(found) == 5
-    assert all(args[-1] == "--maxWorkers=3" and threads == "3" for args, threads, _ in found)
+    # A one-file stage runs in one process, within its share; each tree's recheck gets its
+    # share of the CPUs.
+    assert [args[-1] for args, _, _ in found] == ["--maxWorkers=1"] * 3 + ["--maxWorkers=3"] * 2
+    assert all(threads == "3" for _, threads, _ in found)
     assert {dont for _, _, dont in found} == {"1"}
 
 
@@ -1531,3 +1535,282 @@ def test_recheck_executed_files_and_false_fail_safeguard(
     monkeypatch.setattr(mutation_check, "_baseline", _ok_base)
     f4 = mutation_check.mutate(expired, [t1_m], {})
     assert f4.outcomes[0].status == mutation_check.UNTESTED
+
+
+_ST_FILE = "src/st.ts"
+_ST_TEXT = "m0 m1\n"
+
+
+def _st_trees(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deadline: float = 600.0, solo: bool = True
+) -> mutation_check.Trees:
+    from gauntlet import mutation_trees
+
+    def _no_clean(*_args: object) -> None:
+        return None
+
+    monkeypatch.setattr(mutation_trees, "clean", _no_clean)
+    tree = tmp_path / "st-tree"
+    (tree / "src").mkdir(parents=True)
+    (tree / _ST_FILE).write_text(_ST_TEXT, encoding="utf-8")
+    free: Queue[Path] = Queue()
+    free.put(tree)
+    ctx = Context(tmp_path, Config(), "HEAD", (_ST_FILE,), (_ST_FILE,), (), tmp_path)
+    lines = ("solo {tests}", "solo -x {tests}") if solo else ("", "")
+    return mutation_check.Trees(
+        ctx,
+        "wide {tests}",
+        {tree: {}},
+        free,
+        time.monotonic() + deadline,
+        Groups(),
+        "wide -x {tests}",
+        "raw {tests}",
+        *lines,
+    )
+
+
+def _st_target(stages: tuple[tuple[str, ...], ...], count: int = 2) -> mutation_check.Target:
+    made = tuple(
+        Mutant(1, "literal", f"m{k}", f"K{k}", 3 * k, 3 * k + 2, _ST_TEXT, f"m{k}")
+        for k in range(count)
+    )
+    tests = tuple(spec for stage in stages for spec in stage)
+    ids = tuple(mutation_check.approvals(_ST_FILE, made))
+    return mutation_check.Target(_ST_FILE, _ST_TEXT, tests, made, ids, stages)
+
+
+def _st_report(tests: Sequence[str], failing: Sequence[str] = ()) -> Ran:
+    from gauntlet.test_reports import Case, Report
+
+    cases = tuple(
+        Case(t, "t", "t", "failed" if t in failing else "passed", "boom" if t in failing else "")
+        for t in tests
+    )
+    report = Report(len(cases), len(cases) - len(failing), len(failing), 0, tuple(tests), cases, ())
+    return Ran(Timed(1 if failing else 0, "", 0.5), report)
+
+
+def _st_spy(
+    monkeypatch: pytest.MonkeyPatch, decide: dict[tuple[str, str, tuple[str, ...]], Ran]
+) -> list[tuple[str, str, tuple[str, ...]]]:
+    calls: list[tuple[str, str, tuple[str, ...]]] = []
+
+    def _report(
+        ts: mutation_check.Trees,
+        tree: Path,
+        specs: Sequence[str],
+        _timeout: float,
+        line: str | None = None,
+    ) -> Ran:
+        text = (tree / _ST_FILE).read_text(encoding="utf-8")
+        who = next((f"K{k}" for k in range(2) if f"K{k}" in text), "orig")
+        key = (line or ts.line, who, tuple(specs))
+        calls.append(key)
+        return decide.get(key, _st_report(tuple(specs)))
+
+    monkeypatch.setattr(mutation_check, "_report", _report)
+    return calls
+
+
+def test_stage_lines_run_small_stages_in_one_process_and_fall_back_to_the_trees_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trees = _st_trees(tmp_path / "solo", monkeypatch)
+    assert mutation_check.stage_lines(trees, ("a",)) == ("solo {tests}", "solo -x {tests}")
+    assert mutation_check.stage_lines(trees, ("a", "b")) == ("solo {tests}", "solo -x {tests}")
+    assert mutation_check.stage_lines(trees, ("a", "b", "c")) == ("wide {tests}", "wide -x {tests}")
+    plain = _st_trees(tmp_path / "plain", monkeypatch, solo=False)
+    assert mutation_check.stage_lines(plain, ("a",)) == ("wide {tests}", "wide -x {tests}")
+
+
+def test_prestage_runs_the_last_killer_alone_and_falls_through_when_it_does_not_kill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trees = _st_trees(tmp_path, monkeypatch)
+    stage = ("t/a.spec", "t/b.spec", "t/c.spec")
+    target = _st_target((stage,))
+    calls = _st_spy(
+        monkeypatch,
+        {
+            ("wide -x {tests}", "K0", stage): _st_report(stage, ("t/b.spec",)),
+            ("solo -x {tests}", "K1", ("t/b.spec",)): Ran(Timed(0, "", 0.1), None),
+            ("wide -x {tests}", "K1", stage): _st_report(stage, ("t/c.spec",)),
+        },
+    )
+
+    findings = mutation_check.mutate(trees, [target], {})
+
+    assert [o.status for o in findings.outcomes] == [mutation_check.KILLED] * 2
+    assert calls[:5] == [
+        ("wide {tests}", "orig", stage),
+        ("wide -x {tests}", "K0", stage),
+        ("solo {tests}", "orig", ("t/b.spec",)),
+        ("solo -x {tests}", "K1", ("t/b.spec",)),
+        ("wide -x {tests}", "K1", stage),
+    ]
+    assert findings.outcomes[1].stage == stage
+    assert findings.outcomes[1].baseline == findings.baselines[_ST_FILE]
+
+
+def test_baselines_are_not_shared_across_command_lines_and_waits_end_with_the_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trees = _st_trees(tmp_path / "keys", monkeypatch)
+    target = _st_target((("t/a.spec",),), count=0)
+    calls = _st_spy(monkeypatch, {})
+    solo = mutation_check.stage_baseline(trees, target, ("t/a.spec",), "solo {tests}")
+    wide = mutation_check.stage_baseline(trees, target, ("t/a.spec",), "wide {tests}")
+    assert mutation_check.stage_baseline(trees, target, ("t/a.spec",), "solo {tests}") is solo
+    assert solo is not wide
+    assert [line for line, _, _ in calls] == ["solo {tests}", "wide {tests}"]
+
+    # A key another thread claimed, with no time left: the wait ends at once, untested.
+    late = _st_trees(tmp_path / "late", monkeypatch, deadline=-1.0)
+    late.lazy.going[(("t/a.spec",), "solo {tests}")] = threading.Event()
+    began = time.monotonic()
+    found = mutation_check.stage_baseline(late, target, ("t/a.spec",), "solo {tests}")
+    assert found.problem == mutation_check.UNTESTED
+    assert time.monotonic() - began < 1.0
+    # With no time left, the claimer measures nothing.
+    assert mutation_check.stage_baseline(late, target, ("t/b.spec",), "solo {tests}") == (
+        mutation_check.Baseline(0.0, mutation_check.UNTESTED)
+    )
+    assert len(calls) == 2
+
+
+def test_a_stage_that_cannot_judge_a_mutant_mid_target_fails_it_unapprovably(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gauntlet.anticheat import Scope
+
+    trees = _st_trees(tmp_path, monkeypatch)
+    target = _st_target((("t/a.spec",), ("t/b.spec",)))
+    _st_spy(
+        monkeypatch,
+        {
+            ("solo -x {tests}", "K0", ("t/a.spec",)): _st_report(("t/a.spec",), ("t/a.spec",)),
+            ("solo {tests}", "orig", ("t/b.spec",)): Ran(Timed(0, "", 0.1), None),
+        },
+    )
+
+    findings = mutation_check.mutate(trees, [target], {})
+
+    statuses = [o.status for o in findings.outcomes]
+    assert statuses == [mutation_check.KILLED, mutation_check.UNJUDGED]
+    assert findings.baselines[_ST_FILE].problem == "its tests wrote no readable report"
+    result = mutation_check.verdict(Scope(trees.context, frozenset(target.ids)), [target], findings)
+    assert result.status == "fail"
+    assert f"1 mutant of {_ST_FILE} not tested: its tests wrote no readable report" in result.detail
+    assert result.facts["mutants"] == []
+    assert result.facts["untested"] == 0
+
+
+def _left(seconds: float) -> object:
+    def left(_self: mutation_check.Trees) -> float:
+        return seconds
+
+    return left
+
+
+def test_trees_that_differ_only_in_their_shared_baselines_are_equal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    trees = _st_trees(tmp_path, monkeypatch)
+    assert replace(trees, lazy=mutation_check.Lazy()) == trees
+
+
+def test_a_baseline_with_no_time_left_at_all_measures_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trees = _st_trees(tmp_path, monkeypatch)
+    target = _st_target((("t/a.spec",),), count=0)
+    calls = _st_spy(monkeypatch, {})
+    monkeypatch.setattr(mutation_check.Trees, "left", _left(0.0))
+
+    found = mutation_check.stage_baseline(trees, target, ("t/a.spec",), "solo {tests}")
+
+    assert found == mutation_check.Baseline(0.0, mutation_check.UNTESTED)
+    assert calls == []
+
+
+def test_a_wait_for_a_baseline_ends_once_no_time_at_all_is_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trees = _st_trees(tmp_path, monkeypatch)
+    target = _st_target((("t/a.spec",),), count=0)
+    key = (("t/a.spec",), "solo {tests}")
+    event = threading.Event()
+    trees.lazy.going[key] = event
+    monkeypatch.setattr(mutation_check.Trees, "left", _left(0.0))
+
+    def measured_late() -> None:
+        with trees.lazy.lock:
+            trees.lazy.found[key] = mutation_check.Baseline(0.5)
+        event.set()
+
+    late = threading.Timer(0.5, measured_late)
+    late.start()
+    try:
+        found = mutation_check.stage_baseline(trees, target, *key)
+    finally:
+        late.cancel()
+
+    assert found == mutation_check.Baseline(0.0, mutation_check.UNTESTED)
+
+
+def test_a_kill_with_less_time_left_than_its_limit_still_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trees = _st_trees(tmp_path, monkeypatch, deadline=20.0)
+    target = _st_target((("t/a.spec",),), count=1)
+    _st_spy(
+        monkeypatch,
+        {("solo -x {tests}", "K0", ("t/a.spec",)): _st_report(("t/a.spec",), ("t/a.spec",))},
+    )
+
+    findings = mutation_check.mutate(trees, [target], {})
+
+    assert [o.status for o in findings.outcomes] == [mutation_check.KILLED]
+
+
+def test_a_hang_with_exactly_its_limit_left_kills_the_mutant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trees = _st_trees(tmp_path, monkeypatch)
+    target = _st_target((("t/a.spec",),), count=1)
+    _st_spy(
+        monkeypatch,
+        {
+            ("solo -x {tests}", "K0", ("t/a.spec",)): Ran(
+                Timed(None, "", mutation_check.MIN_TIMEOUT), None
+            )
+        },
+    )
+    monkeypatch.setattr(mutation_check.Trees, "left", _left(mutation_check.MIN_TIMEOUT))
+
+    findings = mutation_check.mutate(trees, [target], {})
+
+    assert [o.status for o in findings.outcomes] == [mutation_check.TIMED_OUT]
+
+
+def test_only_the_unjudged_mutants_of_a_target_count_as_not_tested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gauntlet.anticheat import Scope
+
+    trees = _st_trees(tmp_path, monkeypatch)
+    target = _st_target((("t/a.spec",),), count=3)
+    blind = mutation_check.Baseline(0.1, "its tests wrote no readable report")
+    statuses = (mutation_check.UNJUDGED, mutation_check.KILLED, mutation_check.KILLED)
+    outcomes = [
+        mutation_check.Outcome(_ST_FILE, mutant, found, approval)
+        for mutant, approval, found in zip(target.mutants, target.ids, statuses, strict=True)
+    ]
+    findings = mutation_check.Findings(outcomes, {_ST_FILE: blind}, {})
+
+    result = mutation_check.verdict(Scope(trees.context, frozenset()), [target], findings)
+
+    assert f"1 mutant of {_ST_FILE} not tested: {blind.problem}" in result.detail

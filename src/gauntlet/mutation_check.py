@@ -9,9 +9,10 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from queue import Queue
+from threading import Event, Lock
 from typing import NamedTuple
 
 from gauntlet import (
@@ -25,7 +26,7 @@ from gauntlet import (
     workers,
 )
 from gauntlet.anticheat import Scope, many
-from gauntlet.ast_engine import Mutant
+from gauntlet.ast_engine import Edge, Mutant
 from gauntlet.errors import UsageError
 from gauntlet.gate_checks import (
     Context,
@@ -52,6 +53,11 @@ NO_REPORT = "no report"
 NOT_STARTED = "not started"
 UNTESTED = "untested"
 UNCONFIRMED = "unconfirmed"
+UNJUDGED = "unjudged"
+NO_PASS = "its tests ran no test"
+# A stage of at most this many test files runs in one process, as a mutant's stage does.
+SOLO = 2
+_POLL = 0.05
 _KILLS = (KILLED, TIMED_OUT)
 _NOTES = {
     SURVIVED: "",
@@ -80,19 +86,34 @@ type _OptFiles = Sequence[str] | None
 type _OptGraph = related.Graph | None
 type _Reqs = Mapping[str, tuple[AbstractSet[str], AbstractSet[str]]] | None
 type _Bases = Mapping[str, Baseline]
-type _OneReqs = dict[str, tuple[dict[str, None], set[str]]]
+type Stage = tuple[str, ...]
+type _Key = tuple[Stage, str]
+type _OneReqs = dict[str, tuple[dict[str, None], set[str], dict[Stage, float]]]
 
 
 @dataclass(frozen=True)
 class Target:
-    """One changed file to mutate: its text in the checkout, the tests about it, its mutants
-    and the approval id of each mutant."""
+    """One changed file to mutate: its text in the checkout, the tests about it, its mutants,
+    the approval id of each mutant and the stages its tests run in on a mutant, `(tests,)`
+    when none are given."""
 
     file: str
     text: str
     tests: tuple[str, ...]
     mutants: tuple[Mutant, ...]
     ids: tuple[str, ...]
+    stages: tuple[Stage, ...] = ()
+
+
+class Baseline(NamedTuple):
+    """A run of tests without a mutant: how long it took, why those tests cannot judge a
+    mutant, `untested` when the time ran out first, what to show of the run (the failures its
+    report holds and what it printed), and whether a test of it passed."""
+
+    seconds: float
+    problem: str | None = None
+    output: str = ""
+    passed: bool = True
 
 
 class Outcome(NamedTuple):
@@ -107,16 +128,8 @@ class Outcome(NamedTuple):
     tree: Path | None = None
     kill_files: tuple[str, ...] = ()
     failed_files: tuple[str, ...] = ()
-
-
-class Baseline(NamedTuple):
-    """A run of a target's tests without a mutant: how long it took, why those tests cannot
-    judge a mutant, `untested` when the time ran out first, and what to show of the run: the
-    failures its report holds and what it printed."""
-
-    seconds: float
-    problem: str | None = None
-    output: str = ""
+    baseline: Baseline | None = None
+    stage: Stage = ()
 
 
 class Findings(NamedTuple):
@@ -127,6 +140,19 @@ class Findings(NamedTuple):
     outcomes: list[Outcome]
     baselines: dict[str, Baseline]
     rechecks: dict[str, Baseline]
+
+
+@dataclass
+class Lazy:
+    """What the runs of one `mutate` share: the baseline of each (stage, command line) a
+    mutant reached, measured once, the runs measuring one, the spec that last killed a mutant
+    of each file, and the files whose spec of that kind does not pass alone."""
+
+    lock: Lock = field(default_factory=Lock)
+    found: dict[_Key, Baseline] = field(default_factory=dict[_Key, Baseline])
+    going: dict[_Key, Event] = field(default_factory=dict[_Key, Event])
+    killers: dict[str, str] = field(default_factory=dict[str, str])
+    off: set[str] = field(default_factory=set[str])
 
 
 @dataclass(frozen=True)
@@ -143,6 +169,9 @@ class Trees:
     groups: Groups
     mutant_line: str = ""
     raw_line: str = ""
+    solo_line: str = ""
+    solo_mutant_line: str = ""
+    lazy: Lazy = field(default_factory=Lazy, compare=False)
 
     def left(self) -> float:
         return self.deadline - time.monotonic()
@@ -222,17 +251,35 @@ def targets(
     found = _mutants(context, lines)
     if not found:
         return []
+    stages = _stager(context, files, graph)
+    return [_target(file, text, made, stages(file)) for file, (text, made) in found.items()]
+
+
+def _stager(
+    context: Context, files: _OptFiles, graph: _OptGraph
+) -> Callable[[str], tuple[Stage, ...]]:
+    """The stages of the tests about a file, or every changed test file when none is related."""
     files = list(files) if files is not None else dep_checks.source_files(context)
     is_test = matches_any(context.settings.test_globs)
     graph = graph if graph is not None else related.importers(context.root, files)
-    made: list[Target] = []
-    for file, (text, mutants) in found.items():
-        tests = (
-            related.prioritized_specs(context.root, file, files, is_test, graph) or context.tests
-        )
-        ids = tuple(approvals(file, mutants))
-        made.append(Target(file, text, tuple(tests), tuple(mutants), ids))
-    return made
+    promoted = _promoted(context, files, graph)
+    every = (tuple(context.tests),) if context.tests else ()
+    return lambda file: (
+        related.staged_specs(context.root, file, files, is_test, graph, promoted) or every
+    )
+
+
+def _target(file: str, text: str, mutants: Sequence[Mutant], stages: tuple[Stage, ...]) -> Target:
+    tests = tuple(spec for stage in stages for spec in stage)
+    return Target(file, text, tests, tuple(mutants), tuple(approvals(file, mutants)), stages)
+
+
+def _promoted(context: Context, files: Sequence[str], graph: related.Graph) -> frozenset[str]:
+    """The test-support files product code imports at run time, read off the import graph,
+    as the coverage check takes them."""
+    edges = tuple(Edge(source, target, "", 0) for target, by in graph.items() for source in by)
+    scan = dep_checks.ImportScan(edges, {}, frozenset(files))
+    return dep_checks.promoted_from_edges(context.root, context.settings, files, scan)
 
 
 def _report(
@@ -266,16 +313,17 @@ def run_at(
     text: str,
     timeout: float,
     line: str | None = None,
+    tests: Sequence[str] | None = None,
 ) -> Ran:
-    """Run the target's tests in `tree` with the target file holding `text`, and leave the
-    tree with the file as it was and nothing git does not track that the run made. Once the
-    runs are stopped, the tree is no longer touched: it is being removed."""
+    """Run the target's tests, or `tests`, in `tree` with the target file holding `text`, and
+    leave the tree with the file as it was and nothing git does not track that the run made.
+    Once the runs are stopped, the tree is no longer touched: it is being removed."""
     with trees.groups.held() as going:
         if not going:
             return Ran(None, None)
         mutation_trees.write(tree, target.file, text)
     try:
-        return _report(trees, tree, target.tests, timeout, line)
+        return _report(trees, tree, target.tests if tests is None else tests, timeout, line)
     finally:
         _reset(trees, tree, target)
 
@@ -286,10 +334,11 @@ def _run_in(
     text: str,
     timeout: float,
     line: str | None = None,
+    tests: Sequence[str] | None = None,
 ) -> tuple[Ran, Path]:
     tree = trees.free.get()
     try:
-        return run_at(trees, tree, target, text, timeout, line), tree
+        return run_at(trees, tree, target, text, timeout, line, tests), tree
     finally:
         trees.free.put(tree)
 
@@ -305,7 +354,7 @@ def _judged(report: Report | None) -> str | None:
     if _failed(report):
         return "its tests fail without a mutant"
     if not any(test.status == "passed" for test in report.tests):
-        return "its tests ran no test"
+        return NO_PASS
     return None
 
 
@@ -343,15 +392,71 @@ def _stale(link: str) -> str:
     return f"{STALE} {link}, not the one"
 
 
+def _stages(target: Target) -> tuple[Stage, ...]:
+    return target.stages or ((target.tests,) if target.tests else ())
+
+
+def stage_lines(trees: Trees, stage: Stage) -> tuple[str, str]:
+    """(the command line of a run of `stage` without a mutant, of one with a mutant): in one
+    process for a stage of at most `SOLO` files, else on the trees' share of the CPUs."""
+    if len(stage) <= SOLO and trees.solo_line:
+        return trees.solo_line, trees.solo_mutant_line or trees.solo_line
+    return trees.line, trees.mutant_line or trees.line
+
+
+def _measure(trees: Trees, target: Target, stage: Stage, line: str) -> Baseline:
+    """A stage that passes without running a test can still judge a mutant: what its target
+    needs is a test that passes in one of its stages."""
+    if trees.left() <= 0:
+        return Baseline(0.0, UNTESTED)
+    ran, _ = _run_in(trees, target, target.text, trees.left(), line, stage)
+    found = _measured(ran, cut_short=True)
+    return found._replace(problem=None, passed=False) if found.problem == NO_PASS else found
+
+
+def _claim(lazy: Lazy, key: _Key) -> tuple[Baseline | None, Event, bool]:
+    with lazy.lock:
+        found = lazy.found.get(key)
+        mine = found is None and key not in lazy.going
+        return found, lazy.going.setdefault(key, Event()), mine
+
+
+def _await(trees: Trees, key: _Key, event: Event) -> Baseline:
+    """The baseline another thread measures, waited for without holding a tree: no longer
+    than the check has time left, and not once the runs are stopped."""
+    while not event.wait(max(0.0, min(_POLL, trees.left()))):
+        with trees.groups.held() as going:
+            if not going or trees.left() <= 0:
+                return Baseline(0.0, UNTESTED)
+    with trees.lazy.lock:
+        return trees.lazy.found.get(key, Baseline(0.0, UNTESTED))
+
+
+def stage_baseline(trees: Trees, target: Target, stage: Stage, line: str) -> Baseline:
+    """The run of `stage` without a mutant on the command `line`, measured once for each
+    (stage, line) and shared by every target and thread that reaches it."""
+    key = (stage, line)
+    found, event, mine = _claim(trees.lazy, key)
+    if found is not None:
+        return found
+    if not mine:
+        return _await(trees, key, event)
+    try:
+        found = _measure(trees, target, stage, line)
+        with trees.lazy.lock:
+            trees.lazy.found[key] = found
+        return found
+    finally:
+        event.set()
+
+
 def _baseline(trees: Trees, target: Target, link: str | None) -> Baseline:
-    if not target.tests:
+    stages = _stages(target)
+    if not stages:
         return Baseline(0.0, NO_TESTS)
     if link is not None:
         return Baseline(0.0, _stale(link))
-    if trees.left() <= 0:
-        return Baseline(0.0, UNTESTED)
-    ran, _ = _run_in(trees, target, target.text, trees.left())
-    return _measured(ran, cut_short=True)
+    return stage_baseline(trees, target, stages[0], stage_lines(trees, stages[0])[0])
 
 
 def status(ran: Ran) -> str:
@@ -370,30 +475,90 @@ def _allowed(names: Iterable[str], allowed: set[str], fallback: tuple[str, ...])
     return tuple(dict.fromkeys(f for f in names if f in allowed)) or fallback
 
 
-def _kill_files(target: Target, ran: Ran, found: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def _kill_files(tests: Stage, ran: Ran, found: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     if found not in _KILLS:
         return (), ()
     if found == TIMED_OUT or ran.report is None:
-        return target.tests, target.tests
-    allowed = set(target.tests)
-    executed = _allowed(ran.report.files, allowed, target.tests)
+        return tests, tests
+    allowed = set(tests)
+    executed = _allowed(ran.report.files, allowed, tests)
     return executed, _allowed(test_reports.failed_files(ran.report), allowed, executed)
 
 
-def _try(trees: Trees, job: Job) -> Outcome:
-    target, mutant, approval, most = job
-    left = trees.left()
+def _try_at(trees: Trees, job: Job, stage: Stage, base: Baseline) -> Outcome:
+    """The run of the mutant on one stage, held to the limit of that stage's own baseline."""
+    target, mutant, approval, _ = job
+    left, most = trees.left(), limit(base)
     if left <= 0:
         return Outcome(target.file, mutant, UNTESTED, approval)
-    ran, tree = _run_in(
-        trees, target, mutant.apply(), min(most, left), trees.mutant_line or trees.line
-    )
+    line = stage_lines(trees, stage)[1]
+    ran, tree = _run_in(trees, target, mutant.apply(), min(most, left), line, stage)
     found = status(ran)
-    cut_short = found == TIMED_OUT and left < most
-    if cut_short:
+    if found == TIMED_OUT and left < most:
         return Outcome(target.file, mutant, UNTESTED, approval, tree)
-    ex, fl = _kill_files(target, ran, found)
-    return Outcome(target.file, mutant, found, approval, tree, ex, fl)
+    ex, fl = _kill_files(stage, ran, found)
+    if found == KILLED:
+        with trees.lazy.lock:
+            trees.lazy.killers[target.file] = fl[0]
+    return Outcome(target.file, mutant, found, approval, tree, ex, fl, base, stage)
+
+
+def _prestage(trees: Trees, target: Target, stages: Sequence[Stage]) -> Stage | None:
+    """The spec that last killed a mutant of the target's file, as a stage of its own."""
+    with trees.lazy.lock:
+        killer = trees.lazy.killers.get(target.file)
+        off = target.file in trees.lazy.off
+    if killer is None or off or (killer,) in stages:
+        return None
+    return (killer,)
+
+
+def _try_pre(trees: Trees, job: Job, pre: Stage) -> Outcome | None:
+    """A kill by the pre-stage, run alone on its own baseline; once that spec does not pass
+    alone, its file runs no pre-stage again."""
+    base = stage_baseline(trees, job.target, pre, stage_lines(trees, pre)[0])
+    if base.problem is not None or not base.passed:
+        with trees.lazy.lock:
+            trees.lazy.off.add(job.target.file)
+        return None
+    found = _try_at(trees, job, pre, base)
+    return found if found.status in _KILLS else None
+
+
+def _try_stages(trees: Trees, job: Job, stages: Sequence[Stage]) -> Outcome:
+    """The mutant through each stage in turn until one does not pass: it survives only when
+    every stage passes, and a stage that cannot judge it leaves it unjudged."""
+    passed = False
+    for stage in stages:
+        base = stage_baseline(trees, job.target, stage, stage_lines(trees, stage)[0])
+        if base.problem is not None:
+            return _cannot_judge(job, stage, base)
+        passed = passed or base.passed
+        outcome = _try_at(trees, job, stage, base)
+        if outcome.status != SURVIVED:
+            return outcome
+    return _every_stage_passed(job, passed)
+
+
+def _cannot_judge(job: Job, stage: Stage, base: Baseline) -> Outcome:
+    found = UNTESTED if base.problem == UNTESTED else UNJUDGED
+    return Outcome(job.target.file, job.mutant, found, job.approval, baseline=base, stage=stage)
+
+
+def _every_stage_passed(job: Job, passed: bool) -> Outcome:
+    """A survivor when a test passed in one of the stages, else unjudged: no test ran."""
+    if passed:
+        return Outcome(job.target.file, job.mutant, SURVIVED, job.approval)
+    blind = Baseline(0.0, NO_PASS)
+    return Outcome(job.target.file, job.mutant, UNJUDGED, job.approval, baseline=blind)
+
+
+def _try(trees: Trees, job: Job) -> Outcome:
+    stages = _stages(job.target)
+    pre = _prestage(trees, job.target, stages)
+    if pre is not None and (found := _try_pre(trees, job, pre)) is not None:
+        return found
+    return _try_stages(trees, job, stages)
 
 
 def limit(found: Baseline) -> float:
@@ -444,7 +609,7 @@ def _target_err(
     req_e, req_f = reqs.get(t.file, (tests, tests)) if reqs else (tests, tests)
     if req_e <= set(ran.report.files) and req_f <= passed:
         return None
-    return Baseline(ran.timed.seconds, "its tests ran no test", _printed(ran))
+    return Baseline(ran.timed.seconds, NO_PASS, _printed(ran))
 
 
 def _per_target(
@@ -493,19 +658,30 @@ def _tree_kills(by_file: Mapping[str, Target], outcomes: Sequence[Outcome]) -> d
     per_tree: dict[Path, _OneReqs] = {}
     for o in outcomes:
         if o.status in _KILLS and o.tree is not None:
-            ex = o.kill_files or by_file[o.file].tests
-            seen, bad = per_tree.setdefault(o.tree, {}).setdefault(o.file, ({}, set()))
-            seen.update(dict.fromkeys(ex))
-            bad.update(o.failed_files or ex)
+            _note_kill(per_tree.setdefault(o.tree, {}), o, by_file[o.file].tests)
     return per_tree
+
+
+def _note_kill(per_file: _OneReqs, o: Outcome, tests: Stage) -> None:
+    ex = o.kill_files or tests
+    seen, bad, secs = per_file.setdefault(o.file, ({}, set(), {}))
+    seen.update(dict.fromkeys(ex))
+    bad.update(o.failed_files or ex)
+    secs.update({o.stage: o.baseline.seconds} if o.baseline else {})
 
 
 def _recheck_one(
     sc: Trees, by_f: Mapping[str, Target], base: _Bases, tree: Path, raw: _OneReqs
 ) -> tuple[Path, dict[str, Baseline]]:
-    specs = tuple(dict.fromkeys(s for ex, _ in raw.values() for s in ex))
-    reqs = {f: (set(ex), fl) for f, (ex, fl) in raw.items()}
-    return tree, recheck(sc, tree, [by_f[f] for f in raw], base, specs, reqs)
+    specs = tuple(dict.fromkeys(s for ex, _, _ in raw.values() for s in ex))
+    reqs = {f: (set(ex), fl) for f, (ex, fl, _) in raw.items()}
+    bases = {**base, **_staged(raw)}
+    return tree, recheck(sc, tree, [by_f[f] for f in raw], bases, specs, reqs)
+
+
+def _staged(raw: _OneReqs) -> dict[str, Baseline]:
+    """Each file's recheck baseline: the summed seconds of the stages that killed its mutants."""
+    return {f: Baseline(sum(secs.values())) for f, (_, _, secs) in raw.items() if secs}
 
 
 def _run_rechecks(
@@ -537,7 +713,9 @@ def _confirmed(
 def mutate(trees: Trees, found: Sequence[Target], stale: Mapping[str, str]) -> Findings:
     """Run the tests of each target once without a mutant, then on each mutant of the targets
     whose tests pass without one, then once more without a mutant in each tree a mutant was
-    killed in."""
+    killed in. Each mutant runs on the spec that last killed one of its file's first, alone,
+    then on each stage of its target's tests in turn, each judged by its own baseline."""
+    trees = replace(trees, lazy=Lazy())
     measured = _each(trees, found, lambda target: _baseline(trees, target, stale.get(target.file)))
     baselines = {target.file: one for target, one in zip(found, measured, strict=True)}
     jobs = [
@@ -547,7 +725,15 @@ def mutate(trees: Trees, found: Sequence[Target], stale: Mapping[str, str]) -> F
         for mutant, approval in zip(target.mutants, target.ids, strict=True)
     ]
     outcomes = _each(trees, jobs, lambda job: _try(trees, job))
+    _blame(baselines, outcomes)
     return _confirmed(trees, found, outcomes, baselines)
+
+
+def _blame(baselines: dict[str, Baseline], outcomes: Sequence[Outcome]) -> None:
+    """Show the stage run that could not judge a mutant as the run of its target's tests."""
+    for o in outcomes:
+        if o.status == UNJUDGED and o.baseline and baselines[o.file].problem is None:
+            baselines[o.file] = o.baseline
 
 
 def run(context: Context, line: str, found: Sequence[Target]) -> Findings:
@@ -562,7 +748,9 @@ def run(context: Context, line: str, found: Sequence[Target]) -> Findings:
     count = max(1, min(cpus, settings.mutation.workers, total))
     share = max(1, cpus // count)
     capped, env = workers.capped(line, context.root, share)
-    mutant_capped, _ = workers.capped(workers.fail_fast(line, context.root), context.root, share)
+    fast = workers.fail_fast(line, context.root)
+    mutant_capped, _ = workers.capped(fast, context.root, share)
+    solo, solo_mutant = (workers.capped(one, context.root, 1)[0] for one in (line, fast))
     deadline = time.monotonic() + settings.mutation.timeout_sec
     texts = {target.file: target.text for target in found}
     names: list[str] = []
@@ -573,7 +761,9 @@ def run(context: Context, line: str, found: Sequence[Target]) -> Findings:
         for tree in made:
             free.put(tree)
         envs = {tree: {**env, **_ENV, **_tree_env(context, tree)} for tree in made}
-        trees = Trees(context, capped, envs, free, deadline, Groups(), mutant_capped, line)
+        trees = Trees(
+            context, capped, envs, free, deadline, Groups(), mutant_capped, line, solo, solo_mutant
+        )
         return mutate(trees, found, stale)
     finally:
         mutation_trees.remove_trees(context.root, names, settings.dep_dirs)
@@ -624,9 +814,10 @@ def _tests(target: Target) -> str:
     return f" ({', '.join(target.tests)})" if target.tests else ""
 
 
-def _unjudged_line(target: Target, problem: str) -> str:
+def _unjudged_line(target: Target, problem: str, findings: Findings) -> str:
     where = "" if problem == NO_TESTS else f" {IN_TREE}"
-    count = many(len(target.mutants), "mutant")
+    blind = sum(o.file == target.file and o.status == UNJUDGED for o in findings.outcomes)
+    count = many(blind or len(target.mutants), "mutant")
     return f"{count} of {target.file} not tested: {problem}{where}{_tests(target)}"
 
 
@@ -650,7 +841,7 @@ def _setup_note(context: Context, failing: Sequence[Target]) -> list[str]:
 
 def _unjudged(context: Context, found: Sequence[Target], findings: Findings) -> list[str]:
     lines = [
-        _unjudged_line(target, problem)
+        _unjudged_line(target, problem, findings)
         for target in found
         if (problem := findings.baselines[target.file].problem) not in (None, UNTESTED)
     ]
@@ -708,7 +899,7 @@ def verdict(scope: Scope, found: Sequence[Target], findings: Findings) -> Result
     goes on past its time limit counts as killed: the change made the code hang."""
     outcomes = findings.outcomes
     total = sum(len(target.mutants) for target in found)
-    left = [o for o in outcomes if o.status not in (*_KILLS, UNTESTED, UNCONFIRMED)]
+    left = [o for o in outcomes if o.status not in (*_KILLS, UNTESTED, UNCONFIRMED, UNJUDGED)]
     used = tuple(dict.fromkeys(o.approval for o in left if o.approval in scope.approved))
     failing = [o for o in left if o.approval not in scope.approved]
     untested = _untested(found, findings)

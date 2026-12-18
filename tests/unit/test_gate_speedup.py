@@ -142,17 +142,16 @@ def test_s3_mutation_targets_prioritize_direct_and_prefer_unit_tests(
         (),
         tmp_path,
     )
-    found = {
-        target.file: target.tests
-        for target in mutation_check.targets(
-            ctx,
-            {
-                "src/tax.ts": [(1, 1)],
-                "src/only_int.ts": [(1, 1)],
-                "src/pure_int.ts": [(1, 1)],
-            },
-        )
-    }
+    made = mutation_check.targets(
+        ctx,
+        {
+            "src/tax.ts": [(1, 1)],
+            "src/only_int.ts": [(1, 1)],
+            "src/pure_int.ts": [(1, 1)],
+        },
+    )
+    found = {target.file: target.tests for target in made}
+    staged = {target.file: target.stages for target in made}
 
     assert found["src/tax.ts"] == ("tests/unit/tax.spec.ts", "tests/unit/aaa_indirect.spec.ts")
     assert found["src/only_int.ts"] == (
@@ -160,6 +159,17 @@ def test_s3_mutation_targets_prioritize_direct_and_prefer_unit_tests(
         "tests/unit/facade.spec.ts",
     )
     assert found["src/pure_int.ts"] == ("tests/integration/pure_int.spec.ts",)
+    # Mutants meet the specs named after the file first, then the other direct ones, then the
+    # indirect ones, each stage its own run.
+    assert staged["src/tax.ts"] == (
+        ("tests/unit/tax.spec.ts",),
+        ("tests/unit/aaa_indirect.spec.ts",),
+    )
+    assert staged["src/only_int.ts"] == (
+        ("tests/integration/only_int.spec.ts",),
+        ("tests/unit/facade.spec.ts",),
+    )
+    assert staged["src/pure_int.ts"] == (("tests/integration/pure_int.spec.ts",),)
 
 
 def test_s4_unit_repeat_excludes_integration_and_e2e_tests(
