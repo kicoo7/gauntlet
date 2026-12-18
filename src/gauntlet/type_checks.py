@@ -78,7 +78,7 @@ def _judged(context: Context, line: str, ran: Ran, base: BaseTypes) -> Result:
     if base.unmeasured is not None:
         why = f"the type errors of the base commit could not be measured, {base.unmeasured}"
         return _by_exit_code(line, ran, why)
-    found = type_reports.diagnostics(ran.output, context.root)
+    found = type_reports.diagnostics(ran.output, context.root, dep_dirs=context.settings.dep_dirs)
     if found:
         return _compared(context, found, base)
     if ran.code == 0:
