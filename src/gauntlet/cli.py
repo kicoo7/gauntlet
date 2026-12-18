@@ -12,6 +12,7 @@ from gauntlet import (
     __version__,
     anticheat,
     approvals,
+    brand,
     caps,
     config,
     freshness,
@@ -507,10 +508,65 @@ def _parse(
         return Outcome(EXIT_USAGE, f"correct the command line ({PROG} --help lists the commands)")
 
 
-def _run(parser: argparse.ArgumentParser, argv: Sequence[str] | None) -> Outcome:
+def _strip_phase(args: argparse.Namespace) -> str | None:
+    """The phase of the CLI strip: None for a command without one, for gate --hook, which runs
+    on every commit, and when stderr is not a terminal or the output is JSON."""
+    phase = brand.CLI_PHASES.get(args.command)
+    if phase is None or getattr(args, "hook", False):
+        return None
+    if not brand.styled(sys.stderr, getattr(args, "json", False)):
+        return None
+    only = getattr(args, "only", None)
+    return f"{phase}: {only}" if only else phase
+
+
+def _strip_place(part: int | None) -> tuple[str | None, int, int | None]:
+    """(branch, part, number of parts) of the checkout the command runs in: no branch outside
+    a checkout and no number of parts without a plan. The part is `part` when the plan has it,
+    else the plan's first part."""
+    top = git_ops.try_git("rev-parse", "--show-toplevel", cwd=Path.cwd())
+    if not top:
+        return None, 1, None
+    root = Path(top.strip())
+    branch = git_ops.current_branch(root)
+    plan = plan_file.read(root, branch)
+    if isinstance(plan, Absent):
+        return branch, 1, None
+    numbers = plan_file.part_numbers(plan)
+    return branch, part if part in numbers else numbers[0], len(numbers)
+
+
+def _strip(args: argparse.Namespace) -> str | None:
+    """The banner the command opens and closes with on a terminal, or None. Never raises."""
+    phase = _strip_phase(args)
+    if phase is None:
+        return None
+    try:
+        branch, part, total = _strip_place(getattr(args, "part", None))
+    except OSError:
+        branch, part, total = None, 1, None
+    return brand.banner("CLI", branch, part, total, phase)
+
+
+def _run(parser: argparse.ArgumentParser, argv: Sequence[str] | None) -> tuple[Outcome, str | None]:
+    """The outcome of the command and the result strip to print before its next step, or None
+    when the command opened no strip."""
     parsed = _parse(parser, argv)
     if isinstance(parsed, Outcome):
-        return parsed
+        return parsed, None
+    strip = _strip(parsed)
+    if strip is not None:
+        print(brand.fit(strip, sys.stderr), file=sys.stderr, flush=True)
+    outcome = _dispatch(parsed)
+    if strip is None:
+        return outcome, None
+    word = brand.paint(
+        *brand.verdict_word(parsed.command, outcome.code), brand.coloured(sys.stderr, False)
+    )
+    return outcome, brand.fit(f"{strip} {word}", sys.stderr)
+
+
+def _dispatch(parsed: argparse.Namespace) -> Outcome:
     try:
         return _BUILT[parsed.command](parsed)
     except UsageError as error:
@@ -567,12 +623,14 @@ def _handle_signals() -> Generator[None]:
 def main(argv: Sequence[str] | None = None) -> int:
     with _handle_signals():
         try:
-            outcome = _run(build_parser(), argv)
+            outcome, result = _run(build_parser(), argv)
         except _Terminated as stop:
             print(
                 f"next: interrupted by signal {stop.sig}; run {PROG} again if needed",
                 file=sys.stderr,
             )
             return 128 + stop.sig
+    if result is not None:
+        print(result, file=sys.stderr)
     print(f"next: {outcome.next_step}", file=sys.stderr)
     return outcome.code

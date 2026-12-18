@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Sequence
@@ -10,6 +11,7 @@ from gauntlet import (
     anticheat,
     approvals,
     baseline,
+    brand,
     caps,
     conventions,
     gate_checks,
@@ -141,8 +143,13 @@ def _check(name: str, run: _Run, done: Sequence[Result]) -> Result:
     return runner(name, run)
 
 
-def _show(result: Result) -> None:
-    print(f"{result.status.upper()} {result.name}: {result.detail}", flush=True)
+_STATUS_COLOURS = {"pass": brand.GREEN, "fail": brand.RED, "skip": brand.YELLOW}
+
+
+def _show(result: Result, on: bool) -> None:
+    """Print the check's line; `on` colours its status word."""
+    word = brand.paint(result.status.upper(), _STATUS_COLOURS[result.status], on)
+    print(f"{word} {result.name}: {result.detail}", flush=True)
     if result.output:
         print(result.output, flush=True)
 
@@ -445,12 +452,13 @@ def _run_checks(run: _Run, options: Options) -> tuple[list[Result], float, dict[
     done: list[Result] = []
     timings: dict[str, float] = {}
     started = time.monotonic()
+    on = brand.coloured(sys.stdout, options.as_json)
     for name in [options.only] if options.only else CHECKS:
         t0 = time.monotonic()
         done.append(_check(name, run, done))
         timings[name] = time.monotonic() - t0
         if not options.as_json:
-            _show(done[-1])
+            _show(done[-1], on)
     return done, time.monotonic() - started, timings
 
 
