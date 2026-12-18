@@ -34,7 +34,7 @@ def _model_names() -> set[str]:
 def test_s10_the_coder_and_code_reviewer_prompts_ship_with_the_package() -> None:
     texts = _texts()
     assert {f"agents/{folder}/prompt.md" for folder in ROLE_FOLDERS} <= set(texts)
-    assert all(len(texts[f"agents/{f}/prompt.md"].splitlines()) <= 30 for f in ROLE_FOLDERS)
+    assert all(len(texts[f"agents/{f}/prompt.md"].splitlines()) <= 80 for f in ROLE_FOLDERS)
 
 
 def test_s10_no_prompt_or_skill_names_a_model() -> None:

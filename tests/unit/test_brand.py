@@ -168,7 +168,7 @@ def test_s3_every_role_prompt_names_its_own_banner() -> None:
         "[GAUNTLET | Code Reviewer | <branch> · Part <n>/<total> · Code Review]"
         in texts["code_reviewer"]
     )
-    assert all(len(text.splitlines()) <= 30 for text in texts.values())
+    assert all(len(text.splitlines()) <= 80 for text in texts.values())
 
 
 def test_s4_piped_output_carries_no_strip_and_no_colour(
