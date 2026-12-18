@@ -22,8 +22,9 @@ from typing import NamedTuple, cast
 from gauntlet import secret_scan
 from gauntlet.errors import UsageError
 
-ROLES = ("plan", "code", "review")
+ROLES = ("plan", "plan_review", "code", "review")
 ALIASES = {"verifier": "review", "qa": "code"}
+_FOLLOWS = {"plan_review": "review"}
 EFFORTS = ("low", "medium", "high")
 INHERIT = "inherit"
 USER_FILE = "~/.gauntlet/models.toml"
@@ -341,11 +342,27 @@ def _source(table: Table, used: Sequence[Key], model: str | None) -> str:
     return "default" if model else INHERIT
 
 
+def _sets(table: Table, *place: str) -> bool:
+    """Whether the developer's file sets a value at `place` or under it."""
+    return any(key[: len(place)] == place for key in table.user)
+
+
+def _follows(table: Table, role: str, *stem: str) -> str:
+    """The role whose values `role` takes at `stem`: the role it follows when the developer's
+    file sets that one there and nothing of `role`, as a file written before `role` existed
+    does, and else `role` itself."""
+    followed = _FOLLOWS.get(role, role)
+    return followed if _sets(table, *stem, followed) and not _sets(table, *stem, role) else role
+
+
 def _role(table: Table, family: str | None, role: str) -> Role:
-    cell = ("families", family or "", role)
+    """What the role runs on. Where the developer's file sets `review` and no `plan_review`,
+    in a family or in [inherit], plan_review takes the whole `review` value of that place."""
+    cell = ("families", family or "", _follows(table, role, "families", family or ""))
     model, effort = table.text(*cell, "model"), table.text(*cell, "effort")
-    used = ((*cell, "model"), (*cell, "effort") if effort else ("inherit", role))
-    kept = cast(str, table.values["inherit", role])
+    inherit = ("inherit", _follows(table, cell[2], "inherit"))
+    used = ((*cell, "model"), (*cell, "effort") if effort else inherit)
+    kept = cast(str, table.values[inherit])
     return Role(model or INHERIT, effort or kept, _source(table, used, model))
 
 
