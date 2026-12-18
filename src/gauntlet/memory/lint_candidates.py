@@ -5,7 +5,7 @@ linter config of the repository lists yet. It reads those configs and writes not
 program and asks no model: only the user decides which rule, if any, to add."""
 
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple
@@ -33,6 +33,15 @@ _OX_SLASH = re.compile(
     r"|jsx-a11y|promise|node|nextjs|oxc)/((?:no|prefer|require|consistent|jsx|ban|valid|expect"
     r"|rules-of|exhaustive)-[a-z0-9]+(?:-[a-z0-9]+)*)(?![A-Za-z0-9_/-]|\.[A-Za-z0-9])"
 )
+# The receipt form `ratchet: <tool>:<rule>` of the Code Reviewer, read for every valid id of the
+# three tools; `ast` stands for `ast-grep`.
+_RATCHET_TAG = re.compile(
+    r"(?<![A-Za-z0-9_./-])ratchet: (?:ruff:(?P<ruff>[A-Z]{1,6}[0-9]{3,4})"
+    r"|oxlint:(?P<oxlint>[a-z][a-z0-9]*(?:-[a-z0-9]+)*/[a-z][a-z0-9]*(?:-[a-z0-9]+)*)"
+    r"|ast-grep:(?P<ast>gauntlet-[a-z0-9]+(?:-[a-z0-9]+)*))(?![A-Za-z0-9_/-]|\.[A-Za-z0-9])"
+)
+_TAG_TOOLS = {"ruff": "ruff", "oxlint": "oxlint", "ast": "ast-grep"}
+TAG_SUMMARY = "anti-pattern the Code Reviewer tagged"
 # The plugin of a diagnostic as `oxlint` configs name it: `eslint-plugin-next` is `nextjs`.
 _PLUGINS = {"typescript-eslint": "typescript", "eslint-plugin-next": "nextjs"}
 _PATTERNS: tuple[tuple[re.Pattern[str], str, str, str], ...] = tuple(
@@ -144,10 +153,20 @@ def _named(text: str) -> set[tuple[str, str]]:
     return found | {("oxlint", f"{m[1]}/{m[2]}") for m in _OX_SLASH.finditer(text)}
 
 
+def _tag(match: re.Match[str]) -> tuple[str, str, str]:
+    """(tool, rule id, summary) of a ratchet tag: the summary of its `_PATTERNS` row, if any."""
+    group = str(match.lastgroup)
+    tool, rule_id = _TAG_TOOLS[group], match[group]
+    return tool, rule_id, _SUMMARIES.get((tool, rule_id), TAG_SUMMARY)
+
+
 def _hits(text: str) -> set[tuple[str, str, str]]:
-    """(tool, rule id, summary) of each rule the text names, once per (tool, rule id)."""
+    """(tool, rule id, summary) of each rule the text names, once per (tool, rule id): a ratchet
+    tag counts only for a rule nothing else in the text named."""
     found = {(tool, rule_id) for pattern, tool, rule_id, _ in _PATTERNS if pattern.search(text)}
-    return {(tool, rule_id, _summary(tool, rule_id)) for tool, rule_id in found | _named(text)}
+    found |= _named(text)
+    hits = {(tool, rule_id, _summary(tool, rule_id)) for tool, rule_id in found}
+    return hits | {t for t in map(_tag, _RATCHET_TAG.finditer(text)) if t[:2] not in found}
 
 
 class _Unreadable(Exception):
@@ -243,7 +262,15 @@ def _configured(root: Path) -> _Configured:
     return _Configured(has, tuple(notes))
 
 
-def _candidate(tool: str, rule_id: str, items: Sequence[_Item], settings: Config) -> Candidate:
+class _Group(NamedTuple):
+    tool: str
+    rule_id: str
+    items: list[_Item]
+    summaries: set[str]
+
+
+def _candidate(group: _Group, settings: Config) -> Candidate:
+    tool, rule_id, items, summaries = group
     stories = tuple(sorted({i.story for i in items}))
     checks = tuple(sorted(frozenset[str]().union(*(i.checks for i in items))))
     count, n = len(items), len(stories)
@@ -253,7 +280,9 @@ def _candidate(tool: str, rule_id: str, items: Sequence[_Item], settings: Config
     )
     score = count * max(i.weight for i in items)
     evidence = Evidence(count, stories, checks)
-    summary, enabled = _summary(tool, rule_id), tool in settings.linters
+    # The canonical summary wins over the tag's fallback, whatever the order of the history.
+    summary = _summary(tool, rule_id) if summaries - {TAG_SUMMARY} else TAG_SUMMARY
+    enabled = tool in settings.linters
     return Candidate(0, tool, rule_id, summary, score, evidence, rationale, enabled)
 
 
@@ -267,13 +296,16 @@ def _order(c: Candidate) -> tuple[int, int, int, int, str]:
     )
 
 
-def _groups(history: Iterable[Episode | Handoff]) -> list[tuple[tuple[str, str], list[_Item]]]:
-    """The evidence items of each (tool, rule id) that `MIN_EVIDENCE` items or more name."""
-    groups: dict[tuple[str, str], list[_Item]] = {}
+def _groups(history: Iterable[Episode | Handoff]) -> list[_Group]:
+    """The evidence items and hit summaries of each (tool, rule id) that `MIN_EVIDENCE` items or
+    more name."""
+    groups: dict[tuple[str, str], _Group] = {}
     for item in filter(None, map(_item, history)):
-        for tool, rule_id, _ in _hits(item.text):
-            groups.setdefault((tool, rule_id), []).append(item)
-    return [(key, items) for key, items in groups.items() if len(items) >= MIN_EVIDENCE]
+        for tool, rule_id, summary in _hits(item.text):
+            group = groups.setdefault((tool, rule_id), _Group(tool, rule_id, [], set()))
+            group.items.append(item)
+            group.summaries.add(summary)
+    return [g for g in groups.values() if len(g.items) >= MIN_EVIDENCE]
 
 
 def rank(
@@ -285,6 +317,6 @@ def rank(
     if not kept:
         return (), ()
     configured = _configured(root)
-    found = [_candidate(*k, items, settings) for k, items in kept if configured.proposes(*k)]
+    found = [_candidate(g, settings) for g in kept if configured.proposes(g.tool, g.rule_id)]
     top = sorted(found, key=_order)[:MAX_CANDIDATES]
     return tuple(replace(c, rank=i) for i, c in enumerate(top, 1)), configured.notes

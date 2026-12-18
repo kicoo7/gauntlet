@@ -458,6 +458,8 @@ PASS review-quotes: 3 bugs, all quote a changed line
 FAIL review-quotes: 1 of 3 bugs without a quote of a changed line: src/cart.ts:12: "return total * rate;" is not a line the branch added to src/cart.ts
 ```
 
+A bug may carry the optional key `"ratchet"`, which names the lint rule that would have caught it: `ruff:<code>` (such as `ruff:E722`), `oxlint:<plugin>/<rule>` as the key stands in `.oxlintrc.json` (such as `oxlint:eslint/no-console`), or `ast-grep:gauntlet-<slug>` (such as `ast-grep:gauntlet-no-raw-fetch`). The check ignores the key. The `gauntlet-retro` skill says when the Code Reviewer adds it.
+
 ### The role checks
 
 `role-receipts` runs on every full gate pass after the plan checks (skipping while the plan is unapproved, and never skipping `scenarios` or slow checks). In `hooks` mode (whenever `install-agents` recorded an install or `protocol.receipts` is `"hooks"` on the base commit), it verifies the installed hook/agent digests, `disableAllHooks`, a `gauntlet-planner` stop for the approved plan hash, a separate `gauntlet-plan-reviewer` stop + host-recorded `approved` receipt after it, and every non-merge commit attributed to `gauntlet-coder` by SHA or patch-id (approvable via `unattributed-commit:<sha12>`). In `agent` mode it checks distinct-session agent receipts and notes they are not host-verified.
@@ -966,6 +968,8 @@ PASS no-raw-fetch: rules/no-raw-fetch.yml gives a reason and a replacement, its 
 ```
 
 `gauntlet-next rule retire <id>` deletes the rule file, its test file and the snapshot of its test, and exits with 2 when the rule does not exist. Commit the change afterwards.
+
+A rule may start from a review. The Verifier ends the receipt summary line of each confirmed bug that carries a `"ratchet"` key with `ratchet: <tool>:<rule>`, and Metric 11 of `gauntlet-next retro` reads that tag for every valid `ruff` code, `oxlint` rule id and `ast-grep` id `gauntlet-<slug>`, next to the codes and patterns it already finds. A rule two receipts or more name, and no config lists yet, is ranked as a candidate. The orchestrator shows the candidates and asks the user which to adopt, as the `gauntlet-retro` skill says. An adopted rule reaches `ruff.toml`, `.oxlintrc.json` or `rules/<id>.yml` only through a follow-up story whose plan names that file, and the `checks-unchanged` check stops on it until the user approves the path. No agent edits a linter config or rule file on its own.
 
 `rule verify` needs the `ast-grep` program to run the test cases and to count the hits. An `sg` program is used instead only when `sg --version` says it is ast-grep. Without the program, `rule verify` still names the problems it finds in the two files, then exits with 2 and the install command: `npm install --global @ast-grep/cli`, or `brew install ast-grep`.
 

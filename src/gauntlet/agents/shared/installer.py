@@ -32,7 +32,7 @@ _JOBS = {
     "coder": "implements one part of the approved plan, tests first",
     "code-reviewer": "reviews or verifies one part's diff in a fresh context",
 }
-_SKILLS = {"planner": "gauntlet-plan", "coder": "gauntlet-code"}
+_SKILLS = {"planner": "gauntlet-plan", "coder": "gauntlet-code", "code-reviewer": "gauntlet-retro"}
 _RESTART = (
     "restart the Claude Code session so the hooks and the gauntlet agents load, then run the "
     "gauntlet-run skill; run install-agents again in every worktree a story uses"
