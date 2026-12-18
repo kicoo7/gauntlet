@@ -175,9 +175,34 @@ def _used_entry(given: Given) -> dict[str, str]:
     return {**entry, "correction": given.correction} if given.correction else entry
 
 
+def _unmeasured_parts(found: Baseline) -> dict[str, str]:
+    """{part: why} for each part of the baseline that could not be measured. Types left
+    unmeasured because no type command is configured are no failure and are left out."""
+    parts = {
+        "tests": found.tests.unmeasured,
+        "imports": found.imports.unmeasured,
+        "types": found.types.unmeasured,
+    }
+    return {
+        name: why
+        for name, why in parts.items()
+        if why is not None and why != baseline.NO_TYPES_COMMAND
+    }
+
+
 def _measured(found: Baseline) -> str:
     how = "cached" if found.cached else f"measured in {found.seconds:.1f}s"
-    return f"baseline {found.sha[:12]}: {how}"
+    missing = _unmeasured_parts(found)
+    shown = f" (unmeasured: {', '.join(missing)})" if missing else ""
+    return f"baseline {found.sha[:12]}: {how}{shown}"
+
+
+def _baseline_json(measured: Baseline | None) -> dict[str, object] | None:
+    if measured is None:
+        return None
+    found: dict[str, object] = {"sha": measured.sha, "cached": measured.cached}
+    missing = _unmeasured_parts(measured)
+    return {**found, "unmeasured": missing} if missing else found
 
 
 def _entry(result: Result) -> dict[str, object]:
@@ -208,7 +233,7 @@ def _as_json(context: Context, shown: _Shown, done: Sequence[Result]) -> dict[st
     found: dict[str, object] = {
         "ok": all(result.status != "fail" for result in done),
         "base": context.base,
-        "baseline": {"sha": measured.sha, "cached": measured.cached} if measured else None,
+        "baseline": _baseline_json(measured),
         "sabotage": (
             {
                 "cached": proof.cached,
@@ -369,11 +394,17 @@ def _reads_baseline(name: str, settings: Config) -> bool:
     return name in anticheat.NEED_BASELINE or quality.needs_baseline(name, settings)
 
 
+def _touched(root: Path, base: str) -> tuple[str, ...]:
+    """Every path the branch touched since `base`: changed, deleted and renamed away."""
+    present, deleted = git_ops.changed_files(root, base)
+    return tuple(sorted({*present, *deleted, *git_ops.renamed(root, base)}))
+
+
 def _baseline(root: Path, settings: Config, base: str, options: Options) -> Baseline | None:
     # A run of one check that does not read the baseline does not pay for measuring it.
     if options.only and not _reads_baseline(options.only, settings):
         return None
-    found = baseline.load(root, settings, base, options.fresh_baseline)
+    found = baseline.load(root, settings, base, options.fresh_baseline, _touched(root, base))
     if not options.as_json:
         print(_measured(found), flush=True)
     return found

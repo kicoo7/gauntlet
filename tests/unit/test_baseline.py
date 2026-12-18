@@ -678,7 +678,9 @@ def test_a_tree_that_cannot_be_created_leaves_types_and_imports_unmeasured(
 def test_the_tree_is_removed_when_measuring_breaks_off(
     js_repo: Repo, monkeypatch: pytest.MonkeyPatch, created: list[str]
 ) -> None:
-    def broken(text: str, root: Path, origin: Path | None = None) -> list[type_reports.Diagnostic]:
+    def broken(
+        text: str, root: Path, origin: Path | None = None, dep_dirs: Sequence[str] = ()
+    ) -> list[type_reports.Diagnostic]:
         raise RuntimeError(f"cannot read the output in {root}")
 
     base = publish(js_repo, JS_BASE)

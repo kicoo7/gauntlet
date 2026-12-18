@@ -406,7 +406,13 @@ def test_json_prints_one_object_and_keeps_the_next_line_on_stderr(
     assert payload == {
         "ok": False,
         "base": fork,
-        "baseline": {"sha": fork, "cached": False},
+        "baseline": {
+            "sha": fork,
+            "cached": False,
+            "unmeasured": {
+                "types": "commands.types printed no error the gate can read and exited with code 2"
+            },
+        },
         "tier": {"level": 1, "files": []},
         "checks": [
             {

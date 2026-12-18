@@ -27,6 +27,25 @@ from gauntlet.gate_checks import Context
 SCHEMA = 2
 KEPT = 5
 OUTPUT_LINES = 20
+NO_TYPES_COMMAND = "no commands.types configured"
+# The lockfiles at the root of a checkout that say which dependencies it installs.
+LOCKFILES = (
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "pnpm-lock.yml",
+    "bun.lock",
+    "bun.lockb",
+    "uv.lock",
+    "poetry.lock",
+    "pdm.lock",
+    "Pipfile.lock",
+    "Cargo.lock",
+    "go.sum",
+)
+# The files a package manager writes inside a dependency folder it installed into.
+DEP_MARKERS = (".package-lock.json", ".modules.yaml", ".yarn-integrity", "pyvenv.cfg")
 
 _CACHE_NAME = re.compile(r"baseline-[0-9a-f]+(?:-[0-9a-f]{12})?\.json")
 
@@ -119,10 +138,39 @@ def cache_file(root: Path, base_sha: str, config: str | None = None) -> Path:
     return cache_dir(root) / f"baseline-{base_sha}{suffix}.json"
 
 
-def config_hash(settings: Config) -> str:
+def _file_digest(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _dep_dir_state(root: Path, name: str) -> dict[str, object] | None:
+    folder = root / name
+    if not folder.is_dir():
+        return None
+    target = folder.resolve()
+    markers = {marker: found for marker in DEP_MARKERS if (found := _file_digest(target / marker))}
+    return {"path": str(target), "markers": markers}
+
+
+def dep_digest(root: Path, dep_dirs: Sequence[str]) -> str:
+    """A hash of the dependency state of the checkout at `root`: the content of its root
+    lockfiles and, for each folder of `dep_dirs` it has, the folder it resolves to and the
+    content of the markers a package manager left there. Empty for a checkout with none."""
+    locks = {name: found for name in LOCKFILES if (found := _file_digest(root / name))}
+    folders = {name: state for name in dep_dirs if (state := _dep_dir_state(root, name))}
+    if not (locks or folders):
+        return ""
+    state = {"lockfiles": locks, "depDirs": folders}
+    return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+
+
+def config_hash(settings: Config, root: Path | None = None) -> str:
     """A hash of everything outside the base commit that decides what its baseline holds: the
-    settings the measurement reads and the version of this tool."""
-    parts = {
+    settings the measurement reads, the version of this tool and, given the checkout `root`,
+    its dependency state, so worktrees with other dependencies keep apart cache entries."""
+    parts: dict[str, object] = {
         "commands": asdict(settings.commands),
         "sourceExts": settings.source_exts,
         "testGlobs": settings.test_globs,
@@ -131,6 +179,9 @@ def config_hash(settings: Config) -> str:
         "envKeep": settings.env_keep,
         "version": gauntlet.__version__,
     }
+    deps = dep_digest(root, settings.dep_dirs) if root is not None else ""
+    if deps:
+        parts["depDigest"] = deps
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
@@ -144,9 +195,13 @@ def _test_file(path: str, source: str) -> BaseTestFile:
     return BaseTestFile(path, names, sum(test.assertions for test in found), skipped=skipped)
 
 
-def _tests(root: Path, settings: Config, files: Mapping[str, str]) -> BaseTests:
+def _test_paths(settings: Config, files: Mapping[str, str]) -> list[str]:
     globs = [gate_checks.glob_pattern(glob) for glob in settings.test_globs]
-    paths = sorted(path for path in files if any(glob.fullmatch(path) for glob in globs))
+    return sorted(path for path in files if any(glob.fullmatch(path) for glob in globs))
+
+
+def _tests(root: Path, settings: Config, files: Mapping[str, str]) -> BaseTests:
+    paths = _test_paths(settings, files)
     try:
         contents = git_ops.read_blobs(root, [files[path] for path in paths])
     except UsageError as error:
@@ -189,7 +244,7 @@ def _type_errors(root: Path, tree: Path, settings: Config, base_sha: str, line: 
             )
         except UsageError as error:
             return BaseTypes(unmeasured=str(error))
-    found = type_reports.diagnostics(ran.output, tree, root)
+    found = type_reports.diagnostics(ran.output, tree, root, settings.dep_dirs)
     if not found and ran.code != 0:
         return BaseTypes(
             unmeasured=f"commands.types printed no error the gate can read and exited with "
@@ -202,7 +257,7 @@ def _type_errors(root: Path, tree: Path, settings: Config, base_sha: str, line: 
 def _types(root: Path, tree: Path, settings: Config, base_sha: str) -> BaseTypes:
     line = settings.commands.types
     if not line:
-        return BaseTypes(unmeasured="no commands.types configured")
+        return BaseTypes(unmeasured=NO_TYPES_COMMAND)
     changed = sorted(gate_checks.placeholders(line) & {"files", "tests"})
     if changed:
         return BaseTypes(
@@ -413,13 +468,21 @@ def _used(path: Path) -> float:
         return 0.0
 
 
-def _prune(kept: Path) -> None:
+def _worktrees(root: Path) -> int:
+    listed = git_ops.try_git("worktree", "list", "--porcelain", cwd=root) or ""
+    return sum(1 for line in listed.splitlines() if line.startswith("worktree "))
+
+
+def _prune(kept: Path, root: Path) -> None:
+    """Keep the `KEPT` baselines used last, and one more for each further worktree of the
+    clone, so that worktrees on other base commits do not evict each other's baselines."""
+    limit = KEPT + max(_worktrees(root) - 1, 0)
     others = [
         path
         for path in kept.parent.glob("baseline-*.json")
         if path != kept and _CACHE_NAME.fullmatch(path.name)
     ]
-    for stale in sorted(others, key=_used, reverse=True)[KEPT - 1 :]:
+    for stale in sorted(others, key=_used, reverse=True)[limit - 1 :]:
         with suppress(OSError):
             stale.unlink()
         with suppress(OSError):
@@ -444,6 +507,10 @@ def _write_seal(path: Path, baseline: Baseline, config: str) -> None:
 
 
 def _sealed(path: Path, baseline: Baseline, config: str) -> bool:
+    """Whether the seal beside the cache file matches its content. The seal catches a cache file
+    that was cut short, corrupted or edited by accident; anyone who can write the cache folder
+    can write a matching seal too, so it is no proof against tampering. For an authoritative
+    measurement, run the gate with --no-baseline-cache."""
     try:
         stored = _seal_file(path).read_text(encoding="utf-8").strip()
     except OSError:
@@ -451,31 +518,66 @@ def _sealed(path: Path, baseline: Baseline, config: str) -> bool:
     return stored == _digest(baseline, config)
 
 
-def _tests_match(root: Path, settings: Config, base_sha: str, cached: BaseTests) -> bool:
+def _touched_match(
+    root: Path, settings: Config, files: Mapping[str, str], cached: BaseTests, touched: set[str]
+) -> bool:
+    paths = _test_paths(settings, files)
+    if paths != [file.path for file in cached.files]:
+        return False
+    wanted = {path: files[path] for path in paths if path in touched}
+    if not wanted:
+        return True
+    live = _tests(root, settings, wanted)
+    return live.files == tuple(file for file in cached.files if file.path in wanted)
+
+
+def _tests_match(
+    root: Path, settings: Config, base_sha: str, cached: BaseTests, touched: Sequence[str] | None
+) -> bool:
+    """Whether the cached tests still fit the base commit: the same test files, and the same
+    tests in each of them that the branch touched. Untouched test files are not read again."""
     try:
         files = git_ops.files_at(root, base_sha)
     except UsageError:
         return cached.unmeasured is not None
-    return _tests(root, settings, files) == cached
+    if cached.unmeasured is not None:
+        return _tests(root, settings, files) == cached
+    return _touched_match(root, settings, files, cached, set(touched or ()))
 
 
-def _usable(root: Path, path: Path, settings: Config, found: Baseline | None, config: str) -> bool:
+def _usable(
+    root: Path,
+    path: Path,
+    settings: Config,
+    found: Baseline | None,
+    config: str,
+    touched: Sequence[str] | None,
+) -> bool:
     return (
         found is not None
         and _sealed(path, found, config)
-        and _tests_match(root, settings, found.sha, found.tests)
+        and _tests_match(root, settings, found.sha, found.tests, touched)
     )
 
 
-def load(root: Path, settings: Config, base_sha: str, fresh: bool = False) -> Baseline:
+def load(
+    root: Path,
+    settings: Config,
+    base_sha: str,
+    fresh: bool = False,
+    touched: Sequence[str] | None = None,
+) -> Baseline:
     """The baseline of the commit `base_sha`: the one in the cache when it was measured from
-    this commit with these settings by this version, else one measured now in a throwaway tree
-    and cached. `fresh` measures in any case. A part that cannot be measured says why in its
-    `unmeasured` and never stops the others. The cache keeps the `KEPT` baselines used last."""
-    config = config_hash(settings)
+    this commit with these settings and dependency state by this version, else one measured
+    now in a throwaway tree and cached. `fresh` measures in any case. A cached baseline is used
+    when its test files are the ones of the commit, and the files among `touched` (the paths
+    the branch changed) hold the tests it says. A part that cannot be measured says why in its
+    `unmeasured` and never stops the others. The cache keeps the `KEPT` baselines used last,
+    and one more for each further worktree of the clone."""
+    config = config_hash(settings, root)
     path = cache_file(root, base_sha, config)
     found = None if fresh else _read(path, base_sha, config)
-    if _usable(root, path, settings, found, config) and found is not None:
+    if _usable(root, path, settings, found, config, touched) and found is not None:
         with suppress(OSError):
             os.utime(path)
         return found
@@ -485,5 +587,5 @@ def load(root: Path, settings: Config, base_sha: str, fresh: bool = False) -> Ba
     measured = Baseline(base_sha, False, seconds, tests, types, imports)
     _save(root, path, measured, config)
     _write_seal(path, measured, config)
-    _prune(path)
+    _prune(path, root)
     return measured
