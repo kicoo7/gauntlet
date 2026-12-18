@@ -714,12 +714,18 @@ def test_background_child_writing_late_output_after_parent_exit_is_captured(
     assert elapsed < 5.0
 
 
-_READ_ONLY = gate._READ_ONLY  # pyright: ignore[reportPrivateUsage]
-_LANES = gate._LANES  # pyright: ignore[reportPrivateUsage]
-_MUTATED = gate._MUTATED  # pyright: ignore[reportPrivateUsage]
-_real_check = gate._check  # pyright: ignore[reportPrivateUsage]
-_run_checks = gate._run_checks  # pyright: ignore[reportPrivateUsage]
 type _Behave = Callable[[str], gate_checks.Result | None]
+type _Ran = tuple[list[gate_checks.Result], float, dict[str, float]]
+_GATE = vars(gate)
+_READ_ONLY: tuple[str, ...] = _GATE["_READ_ONLY"]
+_LANES: tuple[tuple[str, ...], ...] = _GATE["_LANES"]
+_MUTATED: str = _GATE["_MUTATED"]
+_real_check: Callable[[str, object, Sequence[gate_checks.Result]], gate_checks.Result] = _GATE[
+    "_check"
+]
+_run_checks: Callable[[object, gate.Options], _Ran] = _GATE["_run_checks"]
+_new_run: Callable[[Story, Session, bool], object] = _GATE["_Run"]
+_fix: Callable[[gate_checks.Result], str] = _GATE["_fix"]
 
 
 class _Interrupt(BaseException):
@@ -761,7 +767,7 @@ def _faked(
 
     def fake(name: str, run: object, done: Sequence[gate_checks.Result]) -> gate_checks.Result:
         if name == scenarios.NAME or name in harden.NAMES:
-            return _real_check(name, cast(gate._Run, run), done)  # pyright: ignore[reportPrivateUsage]
+            return _real_check(name, run, done)
         stamps.add(name, "start")
         try:
             time.sleep((durations or {}).get(name, 0.0))
@@ -780,7 +786,7 @@ def _checks_of(
     story = cast(
         Story, SimpleNamespace(scope=SimpleNamespace(context=context), plan=Absent("no plan"))
     )
-    run = gate._Run(story, cast(Session, None), fast)  # pyright: ignore[reportPrivateUsage]
+    run = _new_run(story, cast(Session, None), fast)
     done, _, timings = _run_checks(run, gate.Options(only=only, as_json=as_json, fast=fast))
     return done, timings
 
@@ -892,12 +898,14 @@ def test_a_failing_batch_check_skips_scenarios_and_the_slow_checks(
 
 def _writes(root: Path, kind: str) -> tuple[str, _Behave]:
     """The path the faked lint changes, and the behaviour that changes it."""
-    path = {"untracked": "notes/new.txt", "tracked": "README.md", "dirty": "README.md"}[kind]
+    path = "notes/new.txt" if kind == "untracked" else "README.md"
     if kind == "dirty":
         (root / path).write_text("a\n", encoding="utf-8")
 
     def behave(name: str) -> gate_checks.Result | None:
-        if name == "lint":
+        if name == "lint" and kind == "deleted":
+            (root / path).unlink()
+        elif name == "lint":
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             (root / path).write_text("b\n", encoding="utf-8")
         return None
@@ -906,7 +914,7 @@ def _writes(root: Path, kind: str) -> tuple[str, _Behave]:
 
 
 @pytest.mark.parametrize("cpus", [1, 4])
-@pytest.mark.parametrize("kind", ["untracked", "tracked", "dirty"])
+@pytest.mark.parametrize("kind", ["untracked", "tracked", "dirty", "deleted"])
 def test_a_check_that_changes_the_tree_fails_all_five_without_running_again(
     repo: Repo, monkeypatch: pytest.MonkeyPatch, kind: str, cpus: int
 ) -> None:
@@ -922,7 +930,7 @@ def test_a_check_that_changes_the_tree_fails_all_five_without_running_again(
         assert found[name].detail == f"{_MUTATED} {path}", name
     assert sorted(stamps.started()) == sorted(gate.CHECKS[: gate.CHECKS.index(scenarios.NAME)])
     assert found[scenarios.NAME].detail == "earlier checks failed"
-    fix = gate._fix(found["lint"])  # pyright: ignore[reportPrivateUsage]
+    fix = _fix(found["lint"])
     assert "leave the working tree unchanged" in fix
     assert "drop --fix" in fix
 

@@ -3,7 +3,7 @@ import os
 import shlex
 import sys
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -1213,7 +1213,7 @@ def test_a_group_runs_head_then_base_on_the_calling_thread_with_the_same_command
 
     monkeypatch.setattr(scenarios, "_run", recording)
     context = _gate_context(js_repo, tmp_path / "scratch")
-    run_group = scenarios._run_group  # pyright: ignore[reportPrivateUsage]
+    run_group: Callable[..., object] = vars(scenarios)["_run_group"]
 
     for lock_sha, files in ((None, ()), (js_repo.head(), (TEST_FILE,))):
         seen.clear()

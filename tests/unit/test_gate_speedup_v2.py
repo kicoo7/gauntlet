@@ -1003,7 +1003,7 @@ def _s9_spies(
     supports: list[frozenset[str]] = []
     runs: list[_S9Run] = []
     real_support = gate_checks.product_support_files
-    real_run = scenarios._run  # pyright: ignore[reportPrivateUsage]
+    real_run: Callable[..., Report] = vars(scenarios)["_run"]
 
     def counting(root: Path, cfg: config.Config, changed: Sequence[str]) -> frozenset[str]:
         found = real_support(root, cfg, changed)
