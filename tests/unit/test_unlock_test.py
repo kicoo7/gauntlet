@@ -4,9 +4,12 @@ test-support file, or at the approval's commit until there is one."""
 
 import json
 import shlex
+from collections.abc import Callable
 from pathlib import Path
 
-from gauntlet import approvals
+import pytest
+
+from gauntlet import approvals, git_ops
 from tests.conftest import Repo, Result, RunCli, trees
 from tests.stories import BRANCH, approve, checks, only, plan_text, publish, write_plan
 
@@ -394,3 +397,150 @@ def test_the_gate_lists_the_correction_next_to_its_approval(js_repo: Repo, run_c
     assert json.loads(as_json.out)["approvalsUsed"] == [
         {"id": "unlock-test:S1", "commit": given, "correction": fixed}
     ]
+
+
+def advance_main(repo: Repo) -> None:
+    """Put a newer commit on main and origin/main, then rebase the story branch onto it."""
+    repo.git("switch", "--quiet", "main")
+    repo.write("docs/notes.md", "The shop grows.\n")
+    repo.commit("Note the shop")
+    repo.git("push", "--quiet", "origin", "main")
+    repo.git("switch", "--quiet", BRANCH)
+    repo.git("rebase", "--quiet", "main")
+
+
+def saved_entry(repo: Repo) -> dict[str, str]:
+    saved = json.loads((repo.root / ".gauntlet/approvals.json").read_text(encoding="utf-8"))
+    [entry] = saved[BRANCH]["items"]
+    return entry
+
+
+def _rebase_before_correction(repo: Repo, run_cli: RunCli) -> None:
+    setup(repo)
+    commit(repo, "Add the scenario test", **{TEST: BROKEN})
+    commit(repo, "Apply the discount", **{MODULE: RIGHT})
+    given = unlock(run_cli, repo)
+    advance_main(repo)
+    fixed = commit(repo, "Import the module the plan creates", **{TEST: S1})
+
+    result = scenarios(run_cli, repo)
+    locked = only(run_cli, repo, LOCKED, "--json")
+
+    assert result.code == 0
+    assert locked.code == 0
+    assert json.loads(result.out)["approvalsUsed"] == [
+        {"id": "unlock-test:S1", "commit": given, "correction": fixed}
+    ]
+    entry = saved_entry(repo)
+    assert (entry["commit"], entry["correction"]) == (given, fixed)
+
+
+def _rebase_after_correction(repo: Repo, run_cli: RunCli) -> None:
+    given, _ = corrected(repo, run_cli)
+    advance_main(repo)
+    rebased = repo.head()
+
+    locked = only(run_cli, repo, LOCKED, "--json")
+    proof = scenarios(run_cli, repo)
+
+    assert locked.code == 0
+    assert checks(locked)[LOCKED]["detail"].endswith(
+        f"S1 locked again at {rebased[:12]} by unlock-test:S1"
+    )
+    assert proof.code == 0
+    assert saved_entry(repo)["commit"] == given
+
+
+def _tampered_rebase(repo: Repo, run_cli: RunCli) -> None:
+    _, fixed = corrected(repo, run_cli)
+    advance_main(repo)
+    repo.write(TEST, S1.replace("toBe(90)", "toBeGreaterThan(0)"))
+    repo.git("add", "--all")
+    repo.git("commit", "--amend", "--no-edit", "--quiet")
+
+    locked = only(run_cli, repo, LOCKED, "--json")
+
+    assert locked.code == 1
+    assert checks(locked)[LOCKED]["detail"] == moved(fixed)
+
+
+@pytest.mark.parametrize(
+    "story",
+    [_rebase_before_correction, _rebase_after_correction, _tampered_rebase],
+    ids=["before-correction", "after-correction", "tampered"],
+)
+def test_s6_rebased_story_keeps_unlock_test_and_rejects_tampered_correction(
+    js_repo: Repo, run_cli: RunCli, story: Callable[[Repo, RunCli], None]
+) -> None:
+    story(js_repo, run_cli)
+
+
+HELPER = "tests/helpers/util.js"
+HELPED = (
+    f'import {{ one }} from "../{HELPER}";\nexport const applyDiscount = (n) => n * 0.9 * one;\n'
+)
+
+
+def _head_import_changes(repo: Repo, run_cli: RunCli) -> None:
+    setup(repo)
+    commit(repo, "Add the scenario test", **{TEST: BROKEN})
+    commit(repo, "Apply the discount", **{MODULE: RIGHT})
+    unlock(run_cli, repo)
+    commit(repo, "Add a helper", **{HELPER: "export const one = 1;\n"})
+    commit(repo, "Import the module the plan creates", **{TEST: S1})
+    assert scenarios(run_cli, repo).code == 0
+    repo.git("reset", "--hard", "--quiet", "HEAD~1")
+    reworded = commit(repo, "Import the discount module", **{TEST: S1})
+    commit(repo, "Use the helper in the discount", **{MODULE: HELPED})
+
+    locked = only(run_cli, repo, LOCKED, "--json")
+    proof = scenarios(run_cli, repo)
+
+    assert locked.code == 0
+    assert checks(locked)[LOCKED]["detail"].endswith(
+        f"S1 locked again at {reworded[:12]} by unlock-test:S1"
+    )
+    assert proof.code == 0
+
+
+def _edited_approvals(repo: Repo, run_cli: RunCli, overwrite: bool) -> None:
+    given, fixed = corrected(repo, run_cli)
+    tests = saved_entry(repo)["tests"]
+    repo.write(TEST, HOLLOW)
+    repo.git("add", "--all")
+    repo.git("commit", "--amend", "--no-edit", "--quiet")
+    entry: dict[str, str] = {"id": "unlock-test:S1", "commit": given}
+    if overwrite:
+        entry |= {"correction": repo.head(), "tests": "0" * 64}
+    path = repo.root / ".gauntlet/approvals.json"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    saved[BRANCH]["items"] = [entry]
+    path.write_text(json.dumps(saved), encoding="utf-8")
+
+    locked = only(run_cli, repo, LOCKED, "--json")
+
+    assert locked.code == 1
+    assert checks(locked)[LOCKED]["detail"] == moved(fixed)
+    mirror = json.loads((git_ops.state_dir(repo.root) / "corrections.json").read_text("utf-8"))
+    assert mirror[BRANCH] == [
+        {"id": "unlock-test:S1", "commit": given, "correction": fixed, "tests": tests}
+    ]
+
+
+def _deleted_fields(repo: Repo, run_cli: RunCli) -> None:
+    _edited_approvals(repo, run_cli, overwrite=False)
+
+
+def _overwritten_fields(repo: Repo, run_cli: RunCli) -> None:
+    _edited_approvals(repo, run_cli, overwrite=True)
+
+
+@pytest.mark.parametrize(
+    "story",
+    [_head_import_changes, _deleted_fields, _overwritten_fields],
+    ids=["head-import", "deleted", "overwritten"],
+)
+def test_s7_digest_ignores_head_imports_and_correction_mirror_survives_approvals_edit(
+    js_repo: Repo, run_cli: RunCli, story: Callable[[Repo, RunCli], None]
+) -> None:
+    story(js_repo, run_cli)
