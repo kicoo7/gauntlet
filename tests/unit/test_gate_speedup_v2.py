@@ -998,7 +998,7 @@ class _S9Run(NamedTuple):
 
 
 def _s9_spies(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, checkout: Path
 ) -> tuple[list[frozenset[str]], list[_S9Run]]:
     supports: list[frozenset[str]] = []
     runs: list[_S9Run] = []
@@ -1007,7 +1007,9 @@ def _s9_spies(
 
     def counting(root: Path, cfg: config.Config, changed: Sequence[str]) -> frozenset[str]:
         found = real_support(root, cfg, changed)
-        supports.append(found)
+        # The sabotage proof's probes check throwaway trees with contexts of their own.
+        if root == checkout:
+            supports.append(found)
         return found
 
     def spy_run(
@@ -1063,7 +1065,7 @@ def test_s9_scenarios_stay_sequential_head_then_base_and_product_support_files_r
     js_repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _s9_branch(js_repo)
-    supports, runs = _s9_spies(monkeypatch)
+    supports, runs = _s9_spies(monkeypatch, js_repo.root)
     memo: list[dict[str, object]] = []
     for cpus in (2, 8):
         monkeypatch.setattr(workers, "usable_cpus", lambda cpus=cpus: cpus)
