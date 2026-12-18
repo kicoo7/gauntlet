@@ -1,23 +1,34 @@
 import json
+import os
 import shlex
+import shutil
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from queue import Queue
+from typing import NamedTuple, cast
 
 import pytest
 
 from gauntlet import (
     ast_engine,
     config,
+    dep_audit,
     dep_checks,
+    gate,
     gate_checks,
+    harden,
+    linters,
+    locks,
     mutation_check,
+    plan_checks,
     quality,
     related,
+    scenarios,
     test_runs,
+    type_checks,
     unit_repeat,
     workers,
 )
@@ -27,7 +38,7 @@ from gauntlet.gate_checks import Context, Groups, Timed
 from gauntlet.mutation_check import Ran, Target, Trees
 from gauntlet.test_reports import Case, Report
 from tests.conftest import Repo, RunCli
-from tests.stories import only, publish, story
+from tests.stories import BRANCH, only, plan_text, publish, story, write_plan
 from tests.tools import RUNNER, settings
 
 ROOT = Path("/nowhere")
@@ -894,3 +905,427 @@ def test_s8_mutation_lazy_baseline_caches_by_stage_and_command_without_deadlock_
     # 7-8. Mid-target Stage 1 baseline failures keep setup diagnostics and count untested
     #      mutants once.
     _s8_mid_target_accounting(tmp_path, monkeypatch)
+
+
+# --- Part 4: S9 -------------------------------------------------------------------------------
+
+_S9_SCENARIOS = (
+    "  Scenario: S1 — applies the discount\n"
+    "    Then the total is lower\n\n"
+    "  Scenario: S2 — rounds the total\n"
+    "    Then the total is whole\n\n"
+    "  @passes-on-base\n"
+    "  Scenario: S3 — keeps the cart\n"
+    "    Then the cart stays\n"
+)
+_S9_TESTS = ("spec/s1.spec.ts", "spec/s2.spec.ts", "spec/old.spec.ts")
+_S9_PRODUCT = (
+    "src/cart.ts",
+    "src/discount.ts",
+    "src/round.ts",
+    "tests/support/rates.ts",
+    "tests/support/table.ts",
+)
+_S9_PROMOTED = frozenset({"tests/support/rates.ts", "tests/support/table.ts"})
+_S9_PASS = "3 scenarios: 2 fail on the base and pass now, 1 pass on both"
+_PROMOTED_USERS = (gate_checks, plan_checks, locks, scenarios)
+
+
+def _scenario_test(scenario: str, title: str, source: str, text: str) -> str:
+    """A fake-runner instruction for the scenario plus a test call the lock scanner reads."""
+    return (
+        f'// test {scenario} {title} | {source} | {text}\nit("{scenario} {title}", () => {{}});\n'
+    )
+
+
+def _s9_branch(repo: Repo) -> None:
+    """Two scenario tests committed alone (two lock groups), one scenario whose test is on the
+    base already (the unlocked group), and product code whose imports reach test-support files
+    two hops deep."""
+    publish(
+        repo,
+        {
+            **settings(commands={"scenarioTest": f"{RUNNER} {{out}} {{tests}}"}),
+            "spec/old.spec.ts": _scenario_test("S3", "keeps the cart", "src/cart.ts", "export"),
+        },
+    )
+    repo.story_branch(BRANCH)
+    repo.write(
+        "spec/s1.spec.ts",
+        _scenario_test("S1", "applies the discount", "src/discount.ts", "discount"),
+    )
+    old = (repo.root / "spec/old.spec.ts").read_text(encoding="utf-8")
+    repo.write("spec/old.spec.ts", old + "// keeps the cart as it is\n")
+    repo.commit("Add the S1 scenario test")
+    repo.write("spec/s2.spec.ts", _scenario_test("S2", "rounds the total", "src/round.ts", "round"))
+    repo.commit("Add the S2 scenario test")
+    repo.write("tests/support/table.ts", "export const table = [0.9];\n")
+    repo.write(
+        "tests/support/rates.ts",
+        'import { table } from "./table";\nexport const rate = table[0];\n',
+    )
+    repo.write(
+        "src/round.ts",
+        'import { rate } from "../tests/support/rates";\n'
+        "export const round = (n: number): number => Math.round(n * rate);\n",
+    )
+    repo.write(
+        "src/discount.ts",
+        'import { round } from "./round";\n'
+        "export const discount = (n: number): number => round(n);\n",
+    )
+    repo.write(
+        "src/cart.ts",
+        'import { discount } from "./discount";\n'
+        "export function total(prices: number[]): number {\n"
+        "  return discount(prices.reduce((sum, price) => sum + price, 0));\n"
+        "}\n",
+    )
+    repo.commit("Apply the discount")
+    write_plan(repo, plan_text(_S9_SCENARIOS, list(_S9_TESTS), list(_S9_PRODUCT)))
+
+
+class _S9Run(NamedTuple):
+    """One `_run` call of the scenarios check: start or end, its tag, the thread it ran on,
+    its command line, the TMPDIR its child gets and the CPUs the process could use."""
+
+    what: str
+    tag: str
+    thread: int
+    line: str
+    tmpdir: str | None
+    cpus: int
+
+
+def _s9_spies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[list[frozenset[str]], list[_S9Run]]:
+    supports: list[frozenset[str]] = []
+    runs: list[_S9Run] = []
+    real_support = gate_checks.product_support_files
+    real_run = scenarios._run  # pyright: ignore[reportPrivateUsage]
+
+    def counting(root: Path, cfg: config.Config, changed: Sequence[str]) -> frozenset[str]:
+        found = real_support(root, cfg, changed)
+        supports.append(found)
+        return found
+
+    def spy_run(
+        context: Context,
+        line: str,
+        cwd: Path,
+        side: str,
+        tag: str,
+        env: Mapping[str, str] | None = None,
+    ) -> Report:
+        tmpdir = (env or {}).get("TMPDIR", os.environ.get("TMPDIR"))
+        cpus = workers.usable_cpus()
+        runs.append(_S9Run("start", tag, threading.get_ident(), line, tmpdir, cpus))
+        try:
+            return real_run(context, line, cwd, side, tag, env)
+        finally:
+            runs.append(_S9Run("end", tag, threading.get_ident(), line, tmpdir, cpus))
+
+    monkeypatch.setattr(gate_checks, "product_support_files", counting)
+    monkeypatch.setattr(scenarios, "_run", spy_run)
+    return supports, runs
+
+
+def _s9_assert_sequential(runs: Sequence[_S9Run], cpus: int) -> None:
+    # Strictly one run at a time: start, end, start, end ... with HEAD before BASE per group.
+    assert [run.what for run in runs] == ["start", "end"] * (len(runs) // 2), runs
+    tags = [run.tag for run in runs[::2]]
+    assert [run.tag for run in runs[1::2]] == tags
+    groups = {tag.partition("-")[2] for tag in tags}
+    assert len(groups) == 3, tags
+    for group in groups:
+        suffix = f"-{group}" if group else ""
+        assert tags.index(f"head{suffix}") < tags.index(f"base{suffix}"), tags
+        pair = [run for run in runs if run.tag in (f"head{suffix}", f"base{suffix}")]
+        assert len({run.line for run in pair}) == 1
+        assert len({run.tmpdir for run in pair}) == 1
+    assert {run.thread for run in runs} == {threading.get_ident()}
+    assert {run.cpus for run in runs} == {cpus}
+
+
+def _s9_gate(run_cli: RunCli, repo: Repo) -> dict[str, object]:
+    result = run_cli("gate", "--fast", "--json", cwd=repo.root)
+    found: dict[str, object] = json.loads(result.out)
+    return found
+
+
+def _s9_entry(found: Mapping[str, object], name: str) -> object:
+    entries = cast(list[dict[str, object]], found["checks"])
+    return next(entry for entry in entries if entry["name"] == name)
+
+
+def test_s9_scenarios_stay_sequential_head_then_base_and_product_support_files_runs_once(
+    js_repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _s9_branch(js_repo)
+    supports, runs = _s9_spies(monkeypatch)
+    memo: list[dict[str, object]] = []
+    for cpus in (2, 8):
+        monkeypatch.setattr(workers, "usable_cpus", lambda cpus=cpus: cpus)
+        supports.clear()
+        runs.clear()
+
+        found = _s9_gate(run_cli, js_repo)
+
+        for name in (*plan_checks.NAMES, locks.NAME):
+            assert cast(dict[str, object], _s9_entry(found, name))["status"] != "fail", name
+        scenario = cast(dict[str, object], _s9_entry(found, scenarios.NAME))
+        assert (scenario["status"], scenario["detail"]) == ("pass", _S9_PASS), scenario
+        # One computation serves plan_checks, locks.resolve and every scenarios lock group.
+        assert supports == [_S9_PROMOTED]
+        _s9_assert_sequential(runs, cpus)
+        memo.append(found)
+
+    def bypass(context: Context) -> frozenset[str]:
+        return gate_checks.product_support_files(context.root, context.settings, context.changed)
+
+    for module in _PROMOTED_USERS:
+        monkeypatch.setattr(module, "promoted_support", bypass)
+    supports.clear()
+    runs.clear()
+
+    bypassed = _s9_gate(run_cli, js_repo)
+
+    assert len(supports) > 1 and set(supports) == {_S9_PROMOTED}
+    _s9_assert_sequential(runs, 8)
+    for found in memo:
+        assert _s9_entry(found, scenarios.NAME) == _s9_entry(bypassed, scenarios.NAME)
+        assert found.get("approvalsUsed") == bypassed.get("approvalsUsed")
+
+
+# --- Part 4: S10 ------------------------------------------------------------------------------
+
+_LINT_SCRIPT = """\
+import os, pathlib, sys, time
+log, mode_file, pgid_file = sys.argv[1:4]
+mode = pathlib.Path(mode_file).read_text(encoding="utf-8").strip()
+def stamp(what):
+    with open(log, "a", encoding="utf-8") as out:
+        out.write(f"lint {what} {time.time():.6f}\\n")
+stamp("start")
+if mode == "hang":
+    pathlib.Path(pgid_file).write_text(str(os.getpgid(0)), encoding="utf-8")
+    time.sleep(4)
+    stamp("end")
+    sys.exit(0)
+time.sleep(0.4)
+if mode == "tracked":
+    with open("src/cart.ts", "a", encoding="utf-8") as out:
+        out.write("// reformatted\\n")
+os.makedirs("gen", exist_ok=True)
+pathlib.Path("gen/out.txt").write_text("generated\\n", encoding="utf-8")
+stamp("end")
+"""
+_FIVE = ("lint", "rules", "types", "deps", "deps-audit")
+_LANE_ONE = ("lint", "types", "deps-audit")
+
+
+class _Interrupt(BaseException):
+    """What a real interruption raises inside a lane: no ordinary `Exception`."""
+
+
+class _Lanes:
+    """Records when each pre-test check starts and ends, in wall-clock seconds, and lets a test
+    switch what the lint command and the wrapped checks do."""
+
+    def __init__(self, tmp_path: Path, root: Path) -> None:
+        self.root = root
+        self.log = tmp_path / "lanes.log"
+        self.mode_file = tmp_path / "lint.mode"
+        self.pgid_file = tmp_path / "lint.pgid"
+        self.script = tmp_path / "lint.py"
+        self.script.write_text(_LINT_SCRIPT, encoding="utf-8")
+        self.lock = threading.Lock()
+        self.mode = "ok"
+
+    @property
+    def lint(self) -> str:
+        args = (self.script, self.log, self.mode_file, self.pgid_file)
+        return f"{shlex.quote(sys.executable)} {' '.join(shlex.quote(str(a)) for a in args)}"
+
+    def reset(self, mode: str) -> None:
+        self.mode = mode
+        self.mode_file.write_text(mode, encoding="utf-8")
+        self.log.unlink(missing_ok=True)
+        self.pgid_file.unlink(missing_ok=True)
+        shutil.rmtree(self.root / "gen", ignore_errors=True)
+
+    def stamp(self, name: str, what: str) -> None:
+        with self.lock, self.log.open("a", encoding="utf-8") as out:
+            out.write(f"{name} {what} {time.time():.6f}\n")
+
+    def stamps(self) -> list[tuple[str, str, float]]:
+        rows = [line.split() for line in self.log.read_text(encoding="utf-8").splitlines()]
+        return [(name, what, float(at)) for name, what, at in rows]
+
+    def spans(self) -> dict[str, tuple[float, float]]:
+        found = self.stamps()
+        starts = {name: at for name, what, at in found if what == "start"}
+        ends = {name: at for name, what, at in found if what == "end"}
+        return {name: (starts[name], ends[name]) for name in starts if name in ends}
+
+    def started(self, name: str) -> int:
+        return sum(1 for who, what, _ in self.stamps() if who == name and what == "start")
+
+
+def _overlaps(one: tuple[float, float], other: tuple[float, float]) -> bool:
+    return one[0] < other[1] and other[0] < one[1]
+
+
+def _special(lanes: _Lanes, name: str) -> gate_checks.Result | None:
+    """What a wrapped check does instead of its real work in the mode the test set."""
+    if name == "rules" and lanes.mode == "hang":
+        ends = time.monotonic() + 10
+        while not lanes.pgid_file.exists() and time.monotonic() < ends:
+            time.sleep(0.02)
+        raise _Interrupt
+    if name == "types" and lanes.mode == "types-fail":
+        return gate_checks.Result(name, "fail", "the type checker found an error")
+    if name == "types" and not (lanes.root / "gen" / "out.txt").is_file():
+        return gate_checks.Result(name, "fail", "gen/out.txt is missing")
+    return None
+
+
+def _wrap(
+    lanes: _Lanes, name: str, real: Callable[..., gate_checks.Result], pause: float
+) -> Callable[..., gate_checks.Result]:
+    def wrapped(first: object, *rest: object) -> gate_checks.Result:
+        context = first if isinstance(first, Context) else cast(Scope, first).context
+        if context.root != lanes.root:
+            return real(first, *rest)
+        lanes.stamp(name, "start")
+        try:
+            time.sleep(pause)
+            return _special(lanes, name) or real(first, *rest)
+        finally:
+            lanes.stamp(name, "end")
+
+    return wrapped
+
+
+def _s10_lanes(js_repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Lanes:
+    lanes = _Lanes(tmp_path, js_repo.root)
+    publish(
+        js_repo,
+        {**settings(commands={"lint": lanes.lint}), ".gitignore": "node_modules/\ngen/\n"},
+    )
+    js_repo.story_branch(BRANCH)
+    js_repo.write(
+        "src/cart.ts", "export const total = (prices: number[]): number => prices.length;\n"
+    )
+    js_repo.commit("Count the prices")
+    monkeypatch.setattr(linters, "check", _wrap(lanes, "rules", linters.check, 0.5))
+    monkeypatch.setattr(type_checks, "check", _wrap(lanes, "types", type_checks.check, 0.2))
+    monkeypatch.setattr(dep_checks, "check", _wrap(lanes, "deps", dep_checks.check, 0.5))
+    monkeypatch.setattr(dep_audit, "check", _wrap(lanes, "deps-audit", dep_audit.check, 0.1))
+    monkeypatch.setattr(workers, "usable_cpus", lambda: 4)
+    return lanes
+
+
+def _status_lines(out: str) -> list[tuple[str, str, str]]:
+    found: list[tuple[str, str, str]] = []
+    for line in out.splitlines():
+        status, _, rest = line.partition(" ")
+        name, sep, detail = rest.partition(": ")
+        if status in ("PASS", "FAIL", "SKIP") and sep:
+            found.append((name, status, detail))
+    return found
+
+
+def _s10_assert_lanes(lanes: _Lanes) -> None:
+    spans = lanes.spans()
+    assert set(spans) == set(_FIVE), spans
+    assert spans["lint"][1] <= spans["types"][0]
+    assert spans["types"][1] <= spans["deps-audit"][0]
+    for own in ("rules", "deps"):
+        assert any(_overlaps(spans[own], spans[name]) for name in _LANE_ONE), (own, spans)
+
+
+def _s10_passing_in_order(lanes: _Lanes, run_cli: RunCli, js_repo: Repo) -> None:
+    lanes.reset("ok")
+    text = run_cli("gate", "--fast", cwd=js_repo.root)
+    shown = _status_lines(text.out)
+    assert [name for name, _, _ in shown] == list(gate.CHECKS), text.out
+    by_name = {name: (status, detail) for name, status, detail in shown}
+    # types always sees the gitignored file lint wrote in the same run.
+    assert by_name["types"][0] != "FAIL", by_name["types"]
+    assert by_name["lint"][0] == "PASS", by_name["lint"]
+    assert by_name["mutation"] == ("SKIP", "skipped by --fast")
+    _s10_assert_lanes(lanes)
+
+    lanes.reset("ok")
+    as_json = run_cli("gate", "--fast", "--json", cwd=js_repo.root)
+    entries = cast(list[dict[str, object]], json.loads(as_json.out)["checks"])
+    assert [entry["name"] for entry in entries] == list(gate.CHECKS)
+    assert {e["name"]: e["status"] for e in entries}["types"] != "fail"
+    _s10_assert_lanes(lanes)
+
+
+def _s10_failing_types_skips_later(lanes: _Lanes, run_cli: RunCli, js_repo: Repo) -> None:
+    lanes.reset("types-fail")
+    result = run_cli("gate", cwd=js_repo.root)
+    by_name = {name: (status, detail) for name, status, detail in _status_lines(result.out)}
+    assert by_name["types"] == ("FAIL", "the type checker found an error")
+    assert by_name[scenarios.NAME] == ("SKIP", "earlier checks failed")
+    for slow in harden.NAMES:
+        assert by_name[slow] == ("SKIP", "earlier checks failed"), slow
+
+
+def _s10_mutating_lint_fails_closed(
+    lanes: _Lanes, run_cli: RunCli, js_repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for cpus in (1, 4):
+        monkeypatch.setattr(workers, "usable_cpus", lambda cpus=cpus: cpus)
+        lanes.reset("tracked")
+        result = run_cli("gate", "--fast", cwd=js_repo.root)
+        by_name = {name: (status, detail) for name, status, detail in _status_lines(result.out)}
+        for name in _FIVE:
+            assert by_name[name][0] == "FAIL", (cpus, name, by_name[name])
+            assert "src/cart.ts" in by_name[name][1], (cpus, name, by_name[name])
+        assert by_name[scenarios.NAME] == ("SKIP", "earlier checks failed")
+        # Nothing reran: each check started once.
+        assert [lanes.started(name) for name in _FIVE] == [1, 1, 1, 1, 1], lanes.stamps()
+        js_repo.git("checkout", "--", "src/cart.ts")
+    monkeypatch.setattr(workers, "usable_cpus", lambda: 4)
+    # --only keeps today's single synchronous path: no guard.
+    lanes.reset("tracked")
+    alone = only(run_cli, js_repo, "lint")
+    assert [(n, s) for n, s, _ in _status_lines(alone.out)] == [("lint", "PASS")], alone.out
+    assert lanes.started("lint") == 1
+    js_repo.git("checkout", "--", "src/cart.ts")
+
+
+def _gone(pgid: int) -> bool:
+    ends = time.monotonic() + 5
+    while time.monotonic() < ends:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _s10_interrupt_stops_children(lanes: _Lanes, run_cli: RunCli, js_repo: Repo) -> None:
+    lanes.reset("hang")
+    with pytest.raises(_Interrupt):
+        run_cli("gate", "--fast", cwd=js_repo.root)
+    pgid = int(lanes.pgid_file.read_text(encoding="utf-8"))
+    assert _gone(pgid)
+    # The lint command was stopped, not left to finish.
+    assert ("lint", "end") not in [(name, what) for name, what, _ in lanes.stamps()]
+
+
+def test_s10_gate_runs_readonly_pre_test_checks_in_ordered_lanes_with_cancellation_and_dirty_guard(
+    js_repo: Repo, run_cli: RunCli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lanes = _s10_lanes(js_repo, tmp_path, monkeypatch)
+    _s10_passing_in_order(lanes, run_cli, js_repo)
+    _s10_failing_types_skips_later(lanes, run_cli, js_repo)
+    _s10_mutating_lint_fails_closed(lanes, run_cli, js_repo, monkeypatch)
+    _s10_interrupt_stops_children(lanes, run_cli, js_repo)
