@@ -698,13 +698,18 @@ def _readable(root: Path, name: str, homes: Sequence[Path]) -> bool:
     return any((root / name).resolve().is_relative_to(folder) for folder in homes)
 
 
+def _into_existing(source: Path, target: Path) -> bool:
+    # Only a folder merges into a folder the tree already has; anything else is kept as it is.
+    if source.is_dir() and target.is_dir() and not target.is_symlink():
+        return _merge_dir(source, target)
+    return False
+
+
 def _copy_one(source: Path, target: Path, inside: Path) -> bool:
     if not existing_parent(target.parent).resolve().is_relative_to(inside):
         return False
     if os.path.lexists(target):
-        if source.is_dir() and target.is_dir() and not target.is_symlink():
-            return _merge_dir(source, target)
-        return False
+        return _into_existing(source, target)
     target.parent.mkdir(parents=True, exist_ok=True)
     if source.is_dir():
         shutil.copytree(source, target, symlinks=True)
