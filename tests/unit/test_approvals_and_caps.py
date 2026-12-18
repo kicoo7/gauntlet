@@ -948,3 +948,31 @@ def test_s9_gate_counts_copy_branch_under_head_and_caps_counted_refuses_it(
     assert not state.has_counts(js_repo.root, "copy")
     with pytest.raises(UsageError, match="which still exists"):
         caps.counted(js_repo.root, "copy", None)
+
+
+def test_a_sibling_default_branch_at_the_same_base_is_not_flagged(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.git("update-ref", "refs/remotes/origin/master", "origin/main")
+    story(js_repo)
+
+    result = run(run_cli, js_repo, "clock", "status")
+
+    assert result.out.splitlines()[1] == source(js_repo)
+
+
+def test_a_sibling_default_branch_without_shared_history_is_flagged(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.git("switch", "--quiet", "--orphan", "stray")
+    js_repo.write("stray.txt", "stray\n")
+    js_repo.commit("Start elsewhere")
+    js_repo.git("update-ref", "refs/remotes/origin/master", "HEAD")
+    js_repo.git("switch", "--quiet", "main")
+    story(js_repo)
+
+    result = run(run_cli, js_repo, "clock", "status")
+
+    assert result.out.splitlines()[1] == (
+        f"{source(js_repo)[:-1]}, but origin/master also exists, sharing no commit with HEAD)"
+    )
