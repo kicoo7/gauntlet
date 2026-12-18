@@ -172,6 +172,16 @@ def _scenario_ids(plan: Plan) -> list[str]:
     return list(dict.fromkeys(scenario.id for scenario in plan.scenarios if scenario.id))
 
 
+def _part_scenario_ids(plan: Plan, part: int | None) -> list[str]:
+    """The scenario ids of the part a run looks at, picked as the `scenarios` check picks them:
+    every id of a plan without parts when no part is named, else the ids of the selected part."""
+    ids = _scenario_ids(plan)
+    if part is None and not plan.parts:
+        return ids
+    wanted = set(plan_file.scenario_ids_of(plan, plan_file.select_part(plan, part)))
+    return [scenario for scenario in ids if scenario in wanted]
+
+
 def _is_test_file(settings: Config, path: str) -> bool:
     return matches_any(settings.test_globs)(path) and ast_engine.supported(path)
 
@@ -379,6 +389,73 @@ def _is_stale_record(
     )
 
 
+def _default_base(root: Path, settings: Config) -> str | None:
+    """Where HEAD left the default branch of the `origin` remote, or None without one."""
+    target = f"refs/remotes/origin/{settings.default_branch}"
+    found = git_ops.try_git("merge-base", "HEAD", target, cwd=root)
+    return found.strip() if found else None
+
+
+def _holds_test(root: Path, commit: str, test: Locked) -> bool:
+    """Whether `commit` holds `test` in its file under its scenario and full name."""
+    names = [
+        found.full_name
+        for name, source in _read_at(root, commit, [test.file])
+        for found in _in_source_quiet(name, source, [test.scenario], commit)
+    ]
+    return test.full_name in names
+
+
+def _fork_lacks_test(root: Path, default_base: str, test: Locked) -> bool:
+    fork = git_ops.try_git("merge-base", test.commit, default_base, cwd=root)
+    return fork is not None and not _holds_test(root, fork.strip(), test)
+
+
+def _is_squash_delivered(
+    root: Path, settings: Config, default_base: str, test: Locked, promoted: frozenset[str]
+) -> bool:
+    """Whether the lock commit of `test` reached `default_base` squashed: it left HEAD, was not
+    rebased onto the base, still exists, and the test is on `default_base` but was not where
+    the lock commit forked from it."""
+    exists = git_ops.try_git("cat-file", "-e", f"{test.commit}^{{commit}}", cwd=root)
+    return (
+        exists is not None
+        and not _is_ancestor(root, test.commit, "HEAD")
+        and _rebased_commit(root, settings, default_base, test.commit, promoted) is None
+        and _holds_test(root, default_base, test)
+        and _fork_lacks_test(root, default_base, test)
+    )
+
+
+def _is_delivered_to_base(
+    root: Path, settings: Config, base: str, test: Locked, promoted: frozenset[str]
+) -> bool:
+    """Whether `test`'s lock commit is delivered onto the default branch of `origin`, merged or
+    squashed. Never with a base other than where HEAD left that branch, so `--base` cannot
+    drop a lock record."""
+    return base == _default_base(root, settings) and (
+        _is_ancestor(root, test.commit, base)
+        or _is_squash_delivered(root, settings, base, test, promoted)
+    )
+
+
+def _undelivered(
+    root: Path,
+    settings: Config,
+    base: str,
+    tests: Sequence[Locked],
+    promoted: frozenset[str],
+    selected: Iterable[str] = (),
+) -> list[Locked]:
+    """`tests` without the records outside the `selected` scenarios that are delivered."""
+    keep = set(selected)
+    return [
+        t
+        for t in tests
+        if t.scenario in keep or not _is_delivered_to_base(root, settings, base, t, promoted)
+    ]
+
+
 def _sync_records(
     root: Path,
     settings: Config,
@@ -388,15 +465,17 @@ def _sync_records(
     pure_firsts: Sequence[Locked],
     resolved_scenarios: set[str],
     promoted: frozenset[str],
+    selected: set[str],
 ) -> None:
     if branch is None:
         return
     raw_existing = recorded(root, branch)
-    kept = [
+    fresh = [
         t
         for t in raw_existing
         if not _is_stale_record(root, settings, base, t, plan_hash, promoted)
     ]
+    kept = _undelivered(root, settings, base, fresh, promoted, selected)
     retagged = [
         Locked(t.scenario, t.file, t.full_name, t.commit, plan_hash)
         if t.scenario in resolved_scenarios and t.plan_hash != plan_hash
@@ -607,13 +686,14 @@ def _settle_locked(
 
 
 def resolve(story: Story, *, persist: bool = False) -> Resolved:
-    """Resolve every scenario test lock point for `story` (which must have a valid `Plan`)."""
+    """Resolve every scenario test lock point of the part `story` looks at (`story` must have a
+    valid `Plan`)."""
     plan = story.plan
     assert isinstance(plan, Plan)
     scope = story.scope
     root, settings, base = scope.context.root, scope.context.settings, scope.context.base
     promoted = product_support_files(root, settings, scope.context.changed)
-    ids = _scenario_ids(plan)
+    ids = _part_scenario_ids(plan, story.part)
     record = [
         test
         for test in recorded(root, story.branch)
@@ -635,6 +715,7 @@ def resolve(story: Story, *, persist: bool = False) -> Resolved:
             pure_firsts,
             set(by_scenario),
             promoted,
+            set(ids),
         )
     return Resolved(
         locked=tuple([*record, *pure_firsts]),
@@ -829,11 +910,12 @@ def _save_new_locks(
     tests: Sequence[Locked],
     promoted: frozenset[str],
 ) -> Verdict:
-    active = [
+    fresh = [
         t
         for t in recorded(root, branch)
         if not _is_stale_record(root, settings, base, t, plan_hash, promoted)
     ]
+    active = _undelivered(root, settings, base, fresh, promoted)
     known_scenarios = {t.scenario for t in active}
     added = [t for t in tests if t.scenario not in known_scenarios]
     if not added:
@@ -848,6 +930,22 @@ def _save_new_locks(
     for test in added:
         print(f'  {test.scenario} {test.file} "{test.full_name}"', flush=True)
     return Verdict(True, "write the product code")
+
+
+def _new_tests(root: Path, base: str, files: Sequence[str], plan: Plan, head: str) -> list[Locked]:
+    """The scenario tests the changed `files` hold now, tagged with `head`, without the ones the
+    base commit holds already in the same file under the same scenario and name."""
+    ids = _scenario_ids(plan)
+    on_base = {
+        (t.file, t.scenario, t.full_name)
+        for name, source in _read_at(root, base, files)
+        for t in _in_source_quiet(name, source, ids, base)
+    }
+    return [
+        t
+        for t in current(root, files, ids, head, plan.content_hash)
+        if (t.file, t.scenario, t.full_name) not in on_base
+    ]
 
 
 def lock(root: Path, settings: Config, base_ref: str | None = None) -> Verdict:
@@ -870,7 +968,7 @@ def lock(root: Path, settings: Config, base_ref: str | None = None) -> Verdict:
             f"commit the test files first, then run {LOCK} again",
         )
     try:
-        tests = current(root, files, _scenario_ids(plan), head, plan.content_hash)
+        tests = _new_tests(root, base, files, plan, head)
     except ast_engine.SyntaxEngineError as error:
         return _refused(str(error), f"make the file parse, then run {LOCK} again")
     if not tests:
