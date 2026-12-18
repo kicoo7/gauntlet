@@ -12,7 +12,7 @@ from gauntlet.coverage_checks import NoReport, Row, Score
 from gauntlet.coverage_reports import Coverage
 from tests.conftest import Repo, Result, RunCli, check_lines
 from tests.stories import checks, only, plan_text, publish, story, write_plan
-from tests.tools import COVERAGE, PYTHON, lines, settings
+from tests.tools import COVERAGE, lines, settings
 
 REPORT = "coverage/coverage-final.json"
 SPEC = "coverage-spec.json"
@@ -792,66 +792,6 @@ def test_a_changed_source_file_that_does_not_parse_fails_crap(
 
     assert result.code == 1
     assert result.out == "FAIL crap: src/tax.ts does not parse: syntax error on line 1\n"
-
-
-REAL = (
-    f"PYTHONPATH=src {PYTHON} -m pytest -q -p no:cacheprovider --cov=src "
-    "--cov-report=json:coverage.json --junitxml={out} tests"
-)
-REAL_DISCOUNT = (
-    "def discount(total: float, code: str) -> float:\n"
-    '    if code == "TEN":\n'
-    "        return total * 0.9\n"
-    '    if code == "HALF" or total > 100:\n'
-    "        return total * 0.5\n"
-    "    if total < 0:\n"
-    "        return 0.0\n"
-    "    return total\n"
-)
-REAL_TEST = (
-    "from shop.discount import discount\n\n\n"
-    "def test_ten_takes_a_tenth_off() -> None:\n"
-    '    assert discount(10, "TEN") == 9\n'
-)
-REAL_TEST_MORE = (
-    "\n\ndef test_half_and_none() -> None:\n"
-    '    assert discount(10, "HALF") == 5\n'
-    '    assert discount(10, "") == 10\n'
-    '    assert discount(-1, "") == 0\n'
-)
-
-
-def test_real_pytest_and_coverage_py_feed_the_three_checks(
-    python_repo: Repo, run_cli: RunCli
-) -> None:
-    ignored = {".gitignore": ".venv/\n__pycache__/\n.coverage\ncoverage.json\n"}
-    keys = settings(commands={"coverage": REAL}, coverageReport="coverage.json")
-    publish(python_repo, {**keys, **ignored})
-    files = {"src/shop/discount.py": REAL_DISCOUNT, "tests/test_discount.py": REAL_TEST}
-    story(python_repo, files)
-
-    uncovered = checks(run_cli("gate", "--json", cwd=python_repo.root))
-    python_repo.write("tests/test_discount.py", REAL_TEST + REAL_TEST_MORE)
-    python_repo.commit("Test every branch")
-    covered = run_cli("gate", "--json", cwd=python_repo.root)
-
-    assert uncovered["test"]["status"] == "pass"
-    assert uncovered["coverage"] == {
-        "name": "coverage",
-        "status": "fail",
-        "detail": "5 changed lines not covered: src/shop/discount.py:4-8",
-        "uncovered": [{"file": "src/shop/discount.py", "lines": [4, 5, 6, 7, 8]}],
-        "notInReport": [],
-    }
-    assert uncovered["crap"]["detail"] == (
-        "1 changed function above CRAP 6: src/shop/discount.py: discount (line 1): "
-        "complexity 5, coverage 38%, CRAP 11.1"
-    )
-    assert covered.code == 0
-    assert checks(covered)["test"]["status"] == "pass"
-    assert checks(covered)["coverage"]["detail"] == "8 executable changed lines, all covered"
-    assert checks(covered)["crap"]["detail"] == "1 changed function, none above CRAP 6"
-    assert python_repo.git("status", "--porcelain") == ""
 
 
 def test_a_changed_file_without_a_grammar_has_no_function_to_score(

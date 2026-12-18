@@ -1255,3 +1255,34 @@ def test_s4_sabotage_core_probes_restore_directly_without_per_probe_git_reset(
         assert not (tree_with / ".gauntlet").exists()
     finally:
         git_ops.remove_tree(python_repo.root, "s4-with-cfg", ())
+
+
+def test_sabotage_sandbox_restores_double_writes_and_prunes_nested_dirs_on_error(
+    tmp_path: Path,
+) -> None:
+    from collections.abc import Callable
+    from contextlib import AbstractContextManager
+    from typing import cast
+
+    sandboxed = cast(
+        Callable[[Path], AbstractContextManager[None]], sabotage.__dict__["_sandboxed"]
+    )
+    write_in = cast(Callable[[Path, str, str], None], sabotage.__dict__["_write_in"])
+
+    existing = tmp_path / "kept" / "file.txt"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("original\n", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="boom"), sandboxed(tmp_path):
+        write_in(tmp_path, "kept/file.txt", "first-edit\n")
+        write_in(tmp_path, "kept/file.txt", "second-edit\n")
+        write_in(tmp_path, "kept/new_sibling.txt", "temp\n")
+        write_in(tmp_path, "kept/already_gone.txt", "gone\n")
+        (tmp_path / "kept" / "already_gone.txt").unlink()
+        write_in(tmp_path, "nested/deep/created.txt", "temp\n")
+        raise RuntimeError("boom")
+
+    assert existing.read_text(encoding="utf-8") == "original\n"
+    assert not (tmp_path / "kept" / "new_sibling.txt").exists()
+    assert (tmp_path / "kept").is_dir()
+    assert not (tmp_path / "nested").exists()

@@ -22,6 +22,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, cast
@@ -523,8 +524,48 @@ def _with_env(extra: Mapping[str, str]) -> Generator[None]:
                 os.environ[key] = old
 
 
+_SNAP: ContextVar[dict[Path, bytes | None] | None] = ContextVar("_SNAP", default=None)
+
+
+def _record_path(path: Path) -> None:
+    snap = _SNAP.get()
+    if snap is not None and path not in snap:
+        snap[path] = path.read_bytes() if path.is_file() else None
+
+
+def _prune_empty_dirs(path: Path, stop: Path) -> None:
+    cur = path.parent
+    while cur != stop:
+        try:
+            cur.rmdir()
+        except OSError:
+            break
+        cur = cur.parent
+
+
+def _restore_snap(tree: Path, snap: dict[Path, bytes | None]) -> None:
+    for path, old in snap.items():
+        if old is None:
+            path.unlink(missing_ok=True)
+            _prune_empty_dirs(path, tree)
+        else:
+            path.write_bytes(old)
+
+
+@contextmanager
+def _sandboxed(tree: Path) -> Generator[None]:
+    snap: dict[Path, bytes | None] = {}
+    token = _SNAP.set(snap)
+    try:
+        yield
+    finally:
+        _SNAP.reset(token)
+        _restore_snap(tree, snap)
+
+
 def _write_in(tree: Path, rel: str, text: str) -> None:
     path = tree / rel
+    _record_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
 
@@ -596,7 +637,7 @@ def _probe_no_suppressions(
 def _probe_checks_unchanged(tree: Path, settings: Config, base: str, scratch: Path) -> Result:
     target = tree / ".gauntlet.json"
     before = target.read_text(encoding="utf-8") if target.is_file() else "{}\n"
-    target.write_text(before + "\n", encoding="utf-8")
+    _write_in(tree, ".gauntlet.json", before + "\n")
     return anticheat.check(
         "checks-unchanged", Scope(_probe_context(tree, settings, base, scratch), frozenset(), None)
     )
@@ -934,14 +975,15 @@ def _run_core_probes(
         ("plan-drift", lambda: _probe_plan_drift(tree, settings, base, scratch, layout)),
         ("part-size", lambda: _probe_part_size(tree, settings, base, scratch, layout)),
     )
+    _reset_tree(tree, base, settings)
     proved: list[str] = []
     failed: list[str] = []
     for name, fn in probes:
         if name == "no-skip-only" and layout.test_blinded_reason is not None:
             failed.append(name)
             continue
-        _reset_tree(tree, base, settings)
-        res = fn()
+        with _sandboxed(tree):
+            res = fn()
         if res.status == "fail":
             proved.append(name)
         else:
