@@ -111,6 +111,44 @@ def product_support_files(root: Path, settings: Config, changed: Sequence[str]) 
     return frozenset(promoted)
 
 
+def _resolvable(root: Path, files: Sequence[str]) -> list[str]:
+    from gauntlet import ast_engine
+
+    return [path for path in files if ast_engine.supported(path) and (root / path).is_file()]
+
+
+def _step_support(
+    root: Path,
+    queue: Sequence[str],
+    is_test: Callable[[str], bool],
+    visited: set[str],
+    found: set[str],
+) -> list[str]:
+    next_queue: list[str] = []
+    for target in _edges_quiet(root, queue):
+        if target in visited:
+            continue
+        visited.add(target)
+        if is_test_support(target):
+            found.add(target)
+            next_queue.append(target)
+        elif is_test(target):
+            next_queue.append(target)
+    return next_queue
+
+
+def test_support_imports(root: Path, settings: Config, test_files: Sequence[str]) -> frozenset[str]:
+    """Test-support files reachable via imports/re-exports from `test_files` through test or
+    test-support files, without traversing product code."""
+    is_test = matches_any(settings.test_globs)
+    queue = _resolvable(root, test_files)
+    visited = set(queue)
+    found: set[str] = set()
+    while queue:
+        queue = _resolvable(root, _step_support(root, queue, is_test, visited, found))
+    return frozenset(found)
+
+
 ENV_DENY = (
     "AWS_*",
     "AZURE_*",
