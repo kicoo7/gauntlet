@@ -1,9 +1,11 @@
+import contextvars
 import json
 import os
 import sys
 import tempfile
 import time
 from collections.abc import Callable, Sequence
+from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import NamedTuple
 
@@ -25,6 +27,7 @@ from gauntlet import (
     sabotage,
     scenarios,
     tiers,
+    workers,
 )
 from gauntlet import plan as plan_file
 from gauntlet.agents.shared import contracts
@@ -64,6 +67,12 @@ _BEFORE_SLOW = tuple(
     name for name in CHECKS[: CHECKS.index(harden.NAMES[0])] if name not in _NON_BLOCKING
 )
 _AGAIN = "gauntlet-next gate"
+# The read-only checks before `test`, run together as one batch. The project's own commands
+# keep their order in one lane, and Gauntlet's `rules` and `deps` run in lanes of their own.
+_READ_ONLY = (LINT, linters.NAME, quality.TYPES, quality.DEPS, quality.DEPS_AUDIT)
+_LANES = ((LINT, quality.TYPES, quality.DEPS_AUDIT), (linters.NAME,), (quality.DEPS,))
+_GRACE = 2.0
+_MUTATED = "the pre-test checks changed the working tree:"
 
 
 class Verdict(NamedTuple):
@@ -283,6 +292,12 @@ _PLAN_BLOCKER_FIX = (
 )
 _DETAIL_FIXES: tuple[tuple[str, Callable[[str], bool], str], ...] = (
     (
+        LINT,
+        lambda detail: detail.startswith(_MUTATED),
+        "make the configured pre-test commands leave the working tree unchanged (drop --fix and "
+        "the like) and restore the files the failing '{name}' check names",
+    ),
+    (
         "clean-tree",
         lambda detail: detail.startswith("local Gauntlet path is tracked by git:"),
         "remove the tracked local Gauntlet paths with git rm --cached and commit that",
@@ -448,17 +463,122 @@ def _ensure_sabotage(root: Path, settings: Config, options: Options) -> sabotage
     return proof
 
 
+type _Timed = tuple[Result, float]
+
+
+def _lane(names: Sequence[str], run: _Run, groups: gate_checks.Groups) -> dict[str, _Timed]:
+    """Run the checks one after the other, stopping before the next once `groups` is stopped,
+    with the shell runs tracked in `groups`."""
+    found: dict[str, _Timed] = {}
+    with gate_checks.with_groups(groups):
+        for name in names:
+            with groups.held() as going:
+                if not going:
+                    break
+            t0 = time.monotonic()
+            found[name] = (_check(name, run, ()), time.monotonic() - t0)
+    return found
+
+
+def _lanes(run: _Run) -> dict[str, _Timed]:
+    """Each read-only check's result and seconds: the lanes in a worker each, or with 1 CPU
+    all five in one. An interruption stops every shell run of the lanes and waits up to
+    `_GRACE` seconds for the lanes to end before it goes on."""
+    cpus = workers.usable_cpus()
+    lanes = _LANES if cpus >= 2 else (_READ_ONLY,)
+    groups = gate_checks.Groups()
+    pool = ThreadPoolExecutor(max_workers=min(len(lanes), cpus))
+    jobs: list[Future[dict[str, _Timed]]] = []
+    try:
+        for lane in lanes:
+            jobs.append(pool.submit(contextvars.copy_context().run, _lane, lane, run, groups))
+        return _results(jobs)
+    except BaseException:
+        groups.stop(_GRACE)
+        raise
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+        wait(jobs, timeout=_GRACE)
+
+
+def _results(jobs: Sequence[Future[dict[str, _Timed]]]) -> dict[str, _Timed]:
+    """What every lane found, raising at once what the first lane to fail raised."""
+    ended, _ = wait(jobs, return_when=FIRST_EXCEPTION)
+    for job in ended:
+        job.result()
+    return {name: timed for job in jobs for name, timed in job.result().items()}
+
+
+type _State = dict[str, tuple[str, tuple[int, int] | None]]
+
+
+def _stat(path: Path) -> tuple[int, int] | None:
+    try:
+        found = path.lstat()
+    except OSError:
+        return None
+    return found.st_size, found.st_mtime_ns
+
+
+def _tree_state(root: Path) -> _State:
+    """{path: (its git status record, its size and mtime)} for every path git status names."""
+    state: _State = {}
+    for record in git_ops.status_records(root):
+        name = record[3:].split("\0")[0]
+        state[name] = (record, _stat(root / name))
+    return state
+
+
+def _mutated(before: _State, after: _State) -> str:
+    changed = sorted(name for name in {*before, *after} if before.get(name) != after.get(name))
+    return f"{_MUTATED} {', '.join(changed)}"
+
+
+def _batch(run: _Run) -> list[_Timed]:
+    """The read-only checks in `_READ_ONLY` order. When the working tree is not the same after
+    them, every one of them fails and none runs again."""
+    root = run.story.scope.context.root
+    before = _tree_state(root)
+    found = _lanes(run)
+    after = _tree_state(root)
+    if before != after:
+        detail = _mutated(before, after)
+        return [(Result(name, "fail", detail), found[name][1]) for name in _READ_ONLY]
+    return [found[name] for name in _READ_ONLY]
+
+
+def _steps(only: str | None) -> list[tuple[str, ...]]:
+    """What a run does one after the other: the check `--only` names, or every check, with the
+    read-only ones before `test` as one batch."""
+    if only:
+        return [(only,)]
+    steps: list[tuple[str, ...]] = []
+    for name in CHECKS:
+        if name == _READ_ONLY[0]:
+            steps.append(_READ_ONLY)
+        elif name not in _READ_ONLY:
+            steps.append((name,))
+    return steps
+
+
+def _step(names: tuple[str, ...], run: _Run, done: Sequence[Result]) -> list[_Timed]:
+    if names == _READ_ONLY:
+        return _batch(run)
+    t0 = time.monotonic()
+    return [(_check(name, run, done), time.monotonic() - t0) for name in names]
+
+
 def _run_checks(run: _Run, options: Options) -> tuple[list[Result], float, dict[str, float]]:
     done: list[Result] = []
     timings: dict[str, float] = {}
     started = time.monotonic()
     on = brand.coloured(sys.stdout, options.as_json)
-    for name in [options.only] if options.only else CHECKS:
-        t0 = time.monotonic()
-        done.append(_check(name, run, done))
-        timings[name] = time.monotonic() - t0
-        if not options.as_json:
-            _show(done[-1], on)
+    for names in _steps(options.only):
+        for result, seconds in _step(names, run, done):
+            done.append(result)
+            timings[result.name] = seconds
+            if not options.as_json:
+                _show(result, on)
     return done, time.monotonic() - started, timings
 
 

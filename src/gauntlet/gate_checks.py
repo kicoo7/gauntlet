@@ -9,8 +9,10 @@ import threading
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
+from functools import partial
 from pathlib import Path, PurePosixPath
 from subprocess import Popen
 from typing import IO, Literal, NamedTuple
@@ -188,6 +190,9 @@ class Result:
     facts: Mapping[str, object] = field(default_factory=dict[str, object])
 
 
+_MEMO_LOCK = threading.Lock()
+
+
 @dataclass(frozen=True)
 class Context:
     """What every check of one gate run works with. `changed` holds every changed file that
@@ -201,6 +206,28 @@ class Context:
     files: tuple[str, ...]
     tests: tuple[str, ...]
     scratch: Path
+    _memo: dict[str, frozenset[str]] = field(
+        default_factory=dict[str, frozenset[str]], init=False, repr=False, compare=False
+    )
+
+    def remembered(self, key: str, build: Callable[[], frozenset[str]]) -> frozenset[str]:
+        """What `build` returns, worked out once per `Context` under a lock shared by every
+        thread. A copy made with `dataclasses.replace` starts with nothing remembered."""
+        with _MEMO_LOCK:
+            found = self._memo.get(key)
+            if found is None:
+                found = build()
+                self._memo[key] = found
+            return found
+
+
+def promoted_support(context: Context) -> frozenset[str]:
+    """`product_support_files` of the context's changed files, worked out once for the
+    `Context` of one gate run and shared by every check that asks for it."""
+    return context.remembered(
+        "promoted",
+        lambda: product_support_files(context.root, context.settings, context.changed),
+    )
 
 
 class Ran(NamedTuple):
@@ -366,6 +393,29 @@ def _drain_pipes(proc: subprocess.Popen[bytes]) -> tuple[bytes, bytes]:
     return out, err
 
 
+def _popen(
+    line: str,
+    cwd: Path,
+    keep: Sequence[str],
+    stderr: int,
+    env: Mapping[str, str] | None,
+    piped: bool,
+) -> Popen[bytes]:
+    try:
+        return subprocess.Popen(
+            line,
+            shell=True,
+            cwd=cwd,
+            env=child_env(keep, env),
+            stdin=subprocess.PIPE if piped else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+            start_new_session=os.name == "posix",
+        )
+    except OSError as error:
+        raise UsageError(f"the shell could not start in {cwd}: {error}") from error
+
+
 def _shell(
     line: str,
     cwd: Path,
@@ -373,41 +423,49 @@ def _shell(
     stderr: int,
     env: Mapping[str, str] | None = None,
     stdin_bytes: bytes | None = None,
+    groups: "Groups | None" = None,
 ) -> subprocess.CompletedProcess[bytes]:
-    try:
-        proc = subprocess.Popen(
-            line,
-            shell=True,
-            cwd=cwd,
-            env=child_env(keep, env),
-            stdin=subprocess.PIPE if stdin_bytes is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=stderr,
-            start_new_session=os.name == "posix",
-        )
-    except OSError as error:
-        raise UsageError(f"the shell could not start in {cwd}: {error}") from error
+    held = groups or _GROUPS.get()
+    proc = _started(held, partial(_popen, line, cwd, keep, stderr, env, stdin_bytes is not None))
     with proc:
         try:
-            if stdin_bytes is not None:
-                raw_out, raw_err = proc.communicate(stdin_bytes)
-                stdout = raw_out or b""
-                err = raw_err or b""
-            else:
-                stdout, err = _drain_pipes(proc)
+            stdout, err = _collect(proc, stdin_bytes)
         except BaseException:
             _stop_group(proc)
             raise
+        finally:
+            _release(held, proc)
     return subprocess.CompletedProcess(line, proc.returncode, stdout, err)
 
 
+def _started(held: "Groups | None", begin: Callable[[], Popen[bytes]]) -> Popen[bytes]:
+    return held.launch(begin) if held is not None else begin()
+
+
+def _collect(proc: Popen[bytes], stdin_bytes: bytes | None) -> tuple[bytes, bytes]:
+    if stdin_bytes is None:
+        return _drain_pipes(proc)
+    raw_out, raw_err = proc.communicate(stdin_bytes)
+    return raw_out or b"", raw_err or b""
+
+
+def _release(held: "Groups | None", proc: Popen[bytes]) -> None:
+    if held is not None:
+        held.forget(proc.pid)
+
+
 def run_shell(
-    line: str, cwd: Path, keep: Sequence[str], env: Mapping[str, str] | None = None
+    line: str,
+    cwd: Path,
+    keep: Sequence[str],
+    env: Mapping[str, str] | None = None,
+    groups: "Groups | None" = None,
 ) -> Ran:
     """Run the command line with the shell in `cwd` and return its exit code with everything it
     wrote to stdout and stderr, in the order it was written. The command gets the environment
-    of `child_env`, where `keep` is the `envKeep` setting."""
-    done = _shell(line, cwd, keep, subprocess.STDOUT, env)
+    of `child_env`, where `keep` is the `envKeep` setting. `groups`, or else the one
+    `with_groups` set, tracks the run so that it can be stopped."""
+    done = _shell(line, cwd, keep, subprocess.STDOUT, env, groups=groups)
     return Ran(done.returncode, done.stdout.decode("utf-8", errors="replace"))
 
 
@@ -417,9 +475,10 @@ def run_shell_apart(
     keep: Sequence[str],
     env: Mapping[str, str] | None = None,
     stdin_bytes: bytes | None = None,
+    groups: "Groups | None" = None,
 ) -> RanApart:
     """Like `run_shell`, with what the command wrote to stderr kept apart from its stdout."""
-    done = _shell(line, cwd, keep, subprocess.PIPE, env, stdin_bytes)
+    done = _shell(line, cwd, keep, subprocess.PIPE, env, stdin_bytes, groups)
     return RanApart(
         done.returncode,
         done.stdout.decode("utf-8", errors="replace"),
@@ -472,6 +531,16 @@ class Groups:
             self._running.add(process.pid)
             return process
 
+    def launch(self, begin: Callable[[], Popen[bytes]]) -> Popen[bytes]:
+        """Start a process with `begin` and track its group, unless the runs were stopped,
+        when it raises UsageError and starts nothing."""
+        with self.held() as going:
+            if not going:
+                raise UsageError("the timed runs were stopped")
+            process = begin()
+            self._running.add(process.pid)
+            return process
+
     def forget(self, group: int) -> None:
         with self._lock:
             self._running.discard(group)
@@ -494,6 +563,20 @@ class Groups:
             time.sleep(0.05)
         for group in running:
             _signal_pgid(group, signal.SIGKILL)
+
+
+_GROUPS: ContextVar[Groups | None] = ContextVar("gauntlet_groups", default=None)
+
+
+@contextmanager
+def with_groups(groups: Groups) -> Generator[None]:
+    """Track every shell run of this context in `groups`, for code that runs the shell
+    without passing a `Groups` of its own."""
+    token = _GROUPS.set(groups)
+    try:
+        yield
+    finally:
+        _GROUPS.reset(token)
 
 
 def _wait(process: Popen[bytes], timeout: float) -> int | None:

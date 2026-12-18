@@ -39,6 +39,7 @@ from gauntlet.gate_checks import (
     is_test_support,
     matches_any,
     product_support_files,
+    promoted_support,
 )
 from gauntlet.git_ops import Commit
 from gauntlet.plan import Absent, Plan
@@ -805,7 +806,7 @@ def resolve(story: Story, *, persist: bool = False) -> Resolved:
     assert isinstance(plan, Plan)
     scope = story.scope
     root, settings, base = scope.context.root, scope.context.settings, scope.context.base
-    promoted = product_support_files(root, settings, scope.context.changed)
+    promoted = promoted_support(scope.context)
     ids = _part_scenario_ids(plan, story.part)
     record = [
         test

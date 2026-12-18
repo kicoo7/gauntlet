@@ -17,7 +17,7 @@ from gauntlet.gate_checks import (
     expand,
     is_test_support,
     matches_any,
-    product_support_files,
+    promoted_support,
     run_shell,
     tail,
     test_support_imports,
@@ -468,9 +468,12 @@ def _locked_helpers(
 
 
 def _run_group(
-    context: Context, line: str, lock_sha: str | None, group_files: tuple[str, ...]
+    context: Context,
+    line: str,
+    lock_sha: str | None,
+    group_files: tuple[str, ...],
+    promoted: frozenset[str],
 ) -> tuple[Report, _Base]:
-    promoted = product_support_files(context.root, context.settings, context.changed)
     if lock_sha is None:
         product_changed, product_added = _product_changes(context, promoted)
         head = _run(context, line, context.root, "HEAD", "head")
@@ -522,8 +525,9 @@ def _prove(story: Story, found: Sequence[Scenario], line: str) -> Result:
         return Result(NAME, "fail", "no changed test file", approvals=used)
     reasons: list[str] = []
     unloaded: list[str] = []
+    promoted = promoted_support(context)
     for lock_sha, group_scenarios, group_files in groups:
-        head, base = _run_group(context, line, lock_sha, group_files)
+        head, base = _run_group(context, line, lock_sha, group_files, promoted)
         hint = (
             " (runs in a throwaway tree; add gitignored generated files to linkPaths in "
             ".gauntlet.json)"

@@ -1,13 +1,21 @@
 import json
+import os
 import re
 import signal
-from collections.abc import Callable, Sequence
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
-from gauntlet import gate_checks
+from gauntlet import gate, gate_checks, harden, scenarios, workers
 from gauntlet.errors import UsageError
+from gauntlet.plan import Absent
+from gauntlet.plan_checks import Story
+from gauntlet.quality import Session
 from tests.conftest import Repo, Result, RunCli, check_lines
 from tests.stories import caps_line
 
@@ -525,6 +533,12 @@ def test_stderr_can_be_kept_apart_from_stdout(tmp_path: Path) -> None:
     assert ran == (3, "out\n", "err\n")
 
 
+def test_stdin_bytes_reach_the_command_and_both_streams_come_back(tmp_path: Path) -> None:
+    ran = gate_checks.run_shell_apart("cat; printf err >&2", tmp_path, (), stdin_bytes=b"in\n")
+
+    assert ran == (0, "in\n", "err")
+
+
 def test_exclude_local_command_keeps_plan_out_of_git_status(js_repo: Repo, run_cli: RunCli) -> None:
     result = run_cli("exclude-local", cwd=js_repo.root)
 
@@ -704,3 +718,335 @@ def test_background_child_writing_late_output_after_parent_exit_is_captured(
     assert "late-1" in ran.output
     assert "late-2" in ran.output
     assert elapsed < 5.0
+
+
+type _Behave = Callable[[str], gate_checks.Result | None]
+type _Ran = tuple[list[gate_checks.Result], float, dict[str, float]]
+_GATE = vars(gate)
+_READ_ONLY: tuple[str, ...] = _GATE["_READ_ONLY"]
+_LANES: tuple[tuple[str, ...], ...] = _GATE["_LANES"]
+_MUTATED: str = _GATE["_MUTATED"]
+_real_check: Callable[[str, object, Sequence[gate_checks.Result]], gate_checks.Result] = _GATE[
+    "_check"
+]
+_run_checks: Callable[[object, gate.Options], _Ran] = _GATE["_run_checks"]
+_new_run: Callable[[Story, Session, bool], object] = _GATE["_Run"]
+_fix: Callable[[gate_checks.Result], str] = _GATE["_fix"]
+
+
+class _Interrupt(BaseException):
+    """What a real interruption raises inside a lane."""
+
+
+class _Stamps:
+    """When each faked check started and ended."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.rows: list[tuple[str, str, float]] = []
+
+    def add(self, name: str, what: str) -> None:
+        with self.lock:
+            self.rows.append((name, what, time.monotonic()))
+
+    def spans(self) -> dict[str, tuple[float, float]]:
+        starts = {name: at for name, what, at in self.rows if what == "start"}
+        ends = {name: at for name, what, at in self.rows if what == "end"}
+        return {name: (at, ends[name]) for name, at in starts.items() if name in ends}
+
+    def started(self) -> list[str]:
+        return [name for name, what, _ in self.rows if what == "start"]
+
+
+def _no_change(_name: str) -> gate_checks.Result | None:
+    return None
+
+
+def _faked(
+    monkeypatch: pytest.MonkeyPatch,
+    durations: Mapping[str, float] | None = None,
+    behave: _Behave = _no_change,
+) -> _Stamps:
+    """Fake every check but `scenarios` and the slow ones, which decide their skips as in a
+    real run."""
+    stamps = _Stamps()
+
+    def fake(name: str, run: object, done: Sequence[gate_checks.Result]) -> gate_checks.Result:
+        if name == scenarios.NAME or name in harden.NAMES:
+            return _real_check(name, run, done)
+        stamps.add(name, "start")
+        try:
+            time.sleep((durations or {}).get(name, 0.0))
+            return behave(name) or gate_checks.Result(name, "pass", "ok")
+        finally:
+            stamps.add(name, "end")
+
+    monkeypatch.setattr(gate, "_check", fake)
+    return stamps
+
+
+def _checks_of(
+    root: Path, only: str | None = None, as_json: bool = False, fast: bool = True
+) -> tuple[list[gate_checks.Result], dict[str, float]]:
+    context = SimpleNamespace(root=root)
+    story = cast(
+        Story, SimpleNamespace(scope=SimpleNamespace(context=context), plan=Absent("no plan"))
+    )
+    run = _new_run(story, cast(Session, None), fast)
+    done, _, timings = _run_checks(run, gate.Options(only=only, as_json=as_json, fast=fast))
+    return done, timings
+
+
+def _overlap(one: tuple[float, float], other: tuple[float, float]) -> bool:
+    return one[0] < other[1] and other[0] < one[1]
+
+
+def test_read_only_checks_are_one_slice_of_checks_and_each_lane_keeps_checks_order() -> None:
+    start = gate.CHECKS.index(_READ_ONLY[0])
+    assert gate.CHECKS[start : start + len(_READ_ONLY)] == _READ_ONLY
+    named = [name for lane in _LANES for name in lane]
+    assert sorted(named) == sorted(_READ_ONLY)
+    assert len(named) == len(set(named))
+    for lane in _LANES:
+        assert list(lane) == sorted(lane, key=gate.CHECKS.index)
+    assert _LANES[0] == ("lint", "types", "deps-audit")
+
+
+_SHUFFLED = {"lint": 0.15, "rules": 0.05, "types": 0.05, "deps": 0.12, "deps-audit": 0.0}
+
+
+def _assert_lane_one_in_order(spans: Mapping[str, tuple[float, float]]) -> None:
+    assert spans["lint"][1] <= spans["types"][0]
+    assert spans["types"][1] <= spans["deps-audit"][0]
+
+
+def _assert_one_by_one(stamps: _Stamps) -> None:
+    spans = stamps.spans()
+    assert [name for name in stamps.started() if name in _READ_ONLY] == list(_READ_ONLY)
+    for one, other in zip(_READ_ONLY, _READ_ONLY[1:], strict=False):
+        assert spans[one][1] <= spans[other][0]
+
+
+@pytest.mark.parametrize("cpus", [1, 2, 3, 8])
+def test_the_batch_keeps_checks_order_and_the_command_lane_never_overlaps(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], cpus: int
+) -> None:
+    monkeypatch.setattr(workers, "usable_cpus", lambda: cpus)
+    stamps = _faked(monkeypatch, _SHUFFLED)
+
+    done, timings = _checks_of(repo.root)
+
+    assert [result.name for result in done] == list(gate.CHECKS)
+    assert list(timings) == list(gate.CHECKS)
+    shown = [line.split(":")[0].split(" ", 1)[1] for line in capsys.readouterr().out.splitlines()]
+    assert shown == list(gate.CHECKS)
+    spans = stamps.spans()
+    _assert_lane_one_in_order(spans)
+    if cpus == 1:
+        _assert_one_by_one(stamps)
+    else:
+        assert any(_overlap(spans["rules"], spans[name]) for name in _LANES[0])
+
+
+def test_json_runs_print_nothing_and_keep_checks_order(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(workers, "usable_cpus", lambda: 8)
+    stamps = _faked(monkeypatch, _SHUFFLED)
+
+    done, _ = _checks_of(repo.root, as_json=True)
+
+    assert [result.name for result in done] == list(gate.CHECKS)
+    assert capsys.readouterr().out == ""
+    spans = stamps.spans()
+    assert any(_overlap(spans["deps"], spans[name]) for name in _LANES[0])
+
+
+def _refused(*_args: object, **_kwargs: object) -> None:
+    raise AssertionError("an --only run starts no pool and takes no tree state")
+
+
+@pytest.mark.parametrize("name", ["lint", "rules", "deps"])
+def test_only_runs_the_check_alone_without_a_pool_or_a_guard(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    stamps = _faked(monkeypatch)
+    monkeypatch.setattr(gate, "ThreadPoolExecutor", _refused)
+    monkeypatch.setattr(gate, "_tree_state", _refused)
+
+    done, _ = _checks_of(repo.root, only=name)
+
+    assert [(result.name, result.status) for result in done] == [(name, "pass")]
+    assert stamps.started() == [name]
+
+
+def _fails(failing: str) -> _Behave:
+    def behave(name: str) -> gate_checks.Result | None:
+        return gate_checks.Result(name, "fail", "broken") if name == failing else None
+
+    return behave
+
+
+@pytest.mark.parametrize(("failing", "cpus"), [("types", 4), ("lint", 1), ("deps", 2)])
+def test_a_failing_batch_check_skips_scenarios_and_the_slow_checks(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, failing: str, cpus: int
+) -> None:
+    monkeypatch.setattr(workers, "usable_cpus", lambda: cpus)
+    _faked(monkeypatch, behave=_fails(failing))
+
+    done, _ = _checks_of(repo.root, fast=False)
+
+    found = {result.name: (result.status, result.detail) for result in done}
+    assert found[failing] == ("fail", "broken")
+    for name in (scenarios.NAME, *harden.NAMES):
+        assert found[name] == ("skip", "earlier checks failed"), name
+
+
+def _writes(root: Path, kind: str) -> tuple[str, _Behave]:
+    """The path the faked lint changes, and the behaviour that changes it."""
+    path = "notes/new.txt" if kind == "untracked" else "README.md"
+    if kind == "dirty":
+        (root / path).write_text("a\n", encoding="utf-8")
+
+    def behave(name: str) -> gate_checks.Result | None:
+        if name == "lint" and kind == "deleted":
+            (root / path).unlink()
+        elif name == "lint":
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text("b\n", encoding="utf-8")
+        return None
+
+    return path, behave
+
+
+@pytest.mark.parametrize("cpus", [1, 4])
+@pytest.mark.parametrize("kind", ["untracked", "tracked", "dirty", "deleted"])
+def test_a_check_that_changes_the_tree_fails_all_five_without_running_again(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, kind: str, cpus: int
+) -> None:
+    monkeypatch.setattr(workers, "usable_cpus", lambda: cpus)
+    path, behave = _writes(repo.root, kind)
+    stamps = _faked(monkeypatch, {"lint": 0.05}, behave)
+
+    done, _ = _checks_of(repo.root)
+
+    found = {result.name: result for result in done}
+    for name in _READ_ONLY:
+        assert found[name].status == "fail", name
+        assert found[name].detail == f"{_MUTATED} {path}", name
+    assert sorted(stamps.started()) == sorted(gate.CHECKS[: gate.CHECKS.index(scenarios.NAME)])
+    assert found[scenarios.NAME].detail == "earlier checks failed"
+    fix = _fix(found["lint"])
+    assert "leave the working tree unchanged" in fix
+    assert "drop --fix" in fix
+
+
+def test_with_groups_refuses_to_start_a_shell_once_stopped(tmp_path: Path) -> None:
+    groups = gate_checks.Groups()
+    groups.stop(0.0)
+
+    with gate_checks.with_groups(groups), pytest.raises(UsageError):
+        gate_checks.run_shell("true", tmp_path, ())
+    with pytest.raises(UsageError):
+        gate_checks.run_shell_apart("true", tmp_path, (), groups=groups)
+    assert gate_checks.run_shell("true", tmp_path, ()).code == 0
+
+
+def _hangs_then_interrupts(root: Path, pid_file: Path) -> _Behave:
+    def behave(name: str) -> gate_checks.Result | None:
+        if name == "lint":
+            line = f"echo $$ > {pid_file}; exec sleep 30"
+            ran = gate_checks.run_shell(line, root, ())
+            return gate_checks.Result(name, "fail", f"exit code {ran.code}")
+        if name == "rules":
+            ends = time.monotonic() + 10
+            while not pid_file.exists() and time.monotonic() < ends:
+                time.sleep(0.02)
+            raise _Interrupt
+        return None
+
+    return behave
+
+
+def _gone(group: int) -> bool:
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def test_an_interruption_stops_every_registered_group_and_joins_the_lanes(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(workers, "usable_cpus", lambda: 4)
+    pid_file = tmp_path / "lint.pid"
+    stamps = _faked(monkeypatch, behave=_hangs_then_interrupts(repo.root, pid_file))
+    started = time.monotonic()
+
+    with pytest.raises(_Interrupt):
+        _checks_of(repo.root)
+
+    assert time.monotonic() - started < 10
+    assert _gone(int(pid_file.read_text(encoding="utf-8")))
+    # The command lane ended before the run returned, and started nothing after lint.
+    assert ("lint", "end") in [(name, what) for name, what, _ in stamps.rows]
+    assert "types" not in stamps.started()
+    assert "deps-audit" not in stamps.started()
+
+
+class _HeldLanes:
+    """A stand-in for `_lane` whose first two lanes wait until released, and a stand-in for
+    `_results` that raises an interruption once both have begun."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.began: list[tuple[str, ...]] = []
+        self.ended = 0
+        self.release = threading.Event()
+
+    def lane(self, names: Sequence[str], _run: object, _groups: object) -> dict[str, object]:
+        with self.lock:
+            self.began.append(tuple(names))
+        try:
+            if tuple(names) in _LANES[:2]:
+                self.release.wait(5)
+            return {}
+        finally:
+            with self.lock:
+                self.ended += 1
+
+    def results(self, _jobs: object) -> dict[str, object]:
+        ends = time.monotonic() + 5
+        while len(self.began) < 2 and time.monotonic() < ends:
+            time.sleep(0.01)
+        raise _Interrupt
+
+    def settle(self) -> None:
+        self.release.set()
+        ends = time.monotonic() + 5
+        while self.ended < len(self.began) and time.monotonic() < ends:
+            time.sleep(0.01)
+        time.sleep(0.2)
+
+
+def test_an_interruption_neither_waits_past_the_grace_nor_starts_a_queued_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(workers, "usable_cpus", lambda: 2)
+    monkeypatch.setattr(gate, "_GRACE", 0.1)
+    held = _HeldLanes()
+    monkeypatch.setattr(gate, "_lane", held.lane)
+    monkeypatch.setattr(gate, "_results", held.results)
+    lanes: Callable[[object], object] = _GATE["_lanes"]
+    started = time.monotonic()
+
+    try:
+        with pytest.raises(_Interrupt):
+            lanes(None)
+        took = time.monotonic() - started
+    finally:
+        held.settle()
+
+    assert took < 2
+    assert sorted(held.began) == sorted(_LANES[:2])
