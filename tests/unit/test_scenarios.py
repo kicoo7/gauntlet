@@ -1185,6 +1185,7 @@ def test_promoted_support_is_worked_out_once_per_context_and_never_shared_with_a
     assert first == frozenset({"tests/support/rate.ts"})
     assert "_memo" not in shown
     assert repr(context) == shown
+    assert replace(context) == context
     assert gate_checks.promoted_support(context) is first
     assert len(calls) == 1
     assert gate_checks.promoted_support(replace(context, tests=())) == first
