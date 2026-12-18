@@ -1156,3 +1156,102 @@ def test_hook_ruff_parent_uses_stdin_filename_flag(
     res = run_cli("gate", "--hook", cwd=python_repo.root)
     assert res.code == 0
     assert any("--stdin-filename" in cmd for cmd in lines)
+
+
+def test_s4_sabotage_core_probes_restore_directly_without_per_probe_git_reset(
+    python_repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from collections.abc import Callable
+    from typing import cast
+
+    from gauntlet import config
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str((tmp_path / "xdg-cache").resolve()))
+    python_repo.write(".gitignore", ".venv/\n__pycache__/\n.gauntlet/\n")
+    python_repo.commit("Ignore .gauntlet directory")
+
+    orig_reset = cast(Callable[[Path, str, config.Config], None], sabotage.__dict__["_reset_tree"])
+    detect_layout = cast(
+        Callable[[Path, str, config.Config], object], sabotage.__dict__["_detect_layout"]
+    )
+    run_core = cast(
+        Callable[[Path, config.Config, str, Path, object], tuple[list[str], list[str]]],
+        sabotage.__dict__["_run_core_probes"],
+    )
+    reset_calls: list[Path] = []
+
+    def spy_reset(tree: Path, base: str, settings: config.Config) -> None:
+        reset_calls.append(tree)
+        orig_reset(tree, base, settings)
+
+    monkeypatch.setattr(sabotage, "_reset_tree", spy_reset)
+
+    probe_names = (
+        "_probe_clean_tree",
+        "_probe_secrets",
+        "_probe_no_skip_only",
+        "_probe_no_suppressions",
+        "_probe_checks_unchanged",
+        "_probe_plan",
+        "_probe_plan_drift",
+        "_probe_part_size",
+    )
+    dirty_before_probe: list[tuple[str, str]] = []
+
+    for attr in probe_names:
+        orig_fn = cast(Callable[..., object], sabotage.__dict__[attr])
+
+        def make_wrapper(name: str, fn: Callable[..., object]) -> Callable[..., object]:
+            def wrapped(tree: Path, *args: object, **kwargs: object) -> object:
+                status = git_ops.git("status", "--porcelain", "--ignored", cwd=tree)
+                if status:
+                    dirty_before_probe.append((name, status))
+                return fn(tree, *args, **kwargs)
+
+            return wrapped
+
+        monkeypatch.setattr(sabotage, attr, make_wrapper(attr, orig_fn))
+
+    # Case 1: repo without a pre-existing .gauntlet.json.
+    cfg_none = config.load(python_repo.root)
+    base_none = git_ops.resolve_commit(python_repo.root, "HEAD")
+    layout_none = detect_layout(python_repo.root, base_none, cfg_none)
+    tree_none = git_ops.create_tree(python_repo.root, base_none, "s4-no-cfg", (), ())
+    try:
+        scratch_none = tmp_path / "scratch-none"
+        scratch_none.mkdir()
+        proved, failed = run_core(tree_none, cfg_none, base_none, scratch_none, layout_none)
+        assert proved == list(sabotage.CORE_CHECKS)
+        assert failed == []
+        assert len(reset_calls) <= 1, f"expected <= 1 _reset_tree call, got {len(reset_calls)}"
+        assert dirty_before_probe == []
+        assert git_ops.git("status", "--porcelain", "--ignored", cwd=tree_none) == ""
+        assert not (tree_none / ".gauntlet.json").exists()
+        assert not (tree_none / ".gauntlet").exists()
+    finally:
+        git_ops.remove_tree(python_repo.root, "s4-no-cfg", ())
+
+    # Case 2: repo with a pre-existing .gauntlet.json.
+    orig_cfg = json.dumps({"maxDiffLines": 400}) + "\n"
+    python_repo.write(".gauntlet.json", orig_cfg)
+    python_repo.commit("Add pre-existing .gauntlet.json")
+    reset_calls.clear()
+    dirty_before_probe.clear()
+
+    cfg_with = config.load(python_repo.root)
+    base_with = git_ops.resolve_commit(python_repo.root, "HEAD")
+    layout_with = detect_layout(python_repo.root, base_with, cfg_with)
+    tree_with = git_ops.create_tree(python_repo.root, base_with, "s4-with-cfg", (), ())
+    try:
+        scratch_with = tmp_path / "scratch-with"
+        scratch_with.mkdir()
+        proved, failed = run_core(tree_with, cfg_with, base_with, scratch_with, layout_with)
+        assert proved == list(sabotage.CORE_CHECKS)
+        assert failed == []
+        assert len(reset_calls) <= 1, f"expected <= 1 _reset_tree call, got {len(reset_calls)}"
+        assert dirty_before_probe == []
+        assert git_ops.git("status", "--porcelain", "--ignored", cwd=tree_with) == ""
+        assert (tree_with / ".gauntlet.json").read_text(encoding="utf-8") == orig_cfg
+        assert not (tree_with / ".gauntlet").exists()
+    finally:
+        git_ops.remove_tree(python_repo.root, "s4-with-cfg", ())
