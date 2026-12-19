@@ -164,3 +164,189 @@ def test_a_file_that_does_not_parse_raises_with_its_line(path: str, source: str,
         scan(path, source, Config())
 
     assert (raised.value.path, raised.value.line) == (path, line)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            'def test_a(tmp_path):\n    target = tmp_path / "a.py"\n    target.read_text()\n\n\n'
+            'def test_b():\n    target = "src/a.py"\n',
+            [],
+        ),
+        (
+            'def test_b():\n    target = "src/a.py"\n    Path(target).read_text()\n\n\n'
+            'def test_a(tmp_path):\n    target = tmp_path / "a.py"\n',
+            [reads("src/a.py", 3)],
+        ),
+        (
+            'async def test_a(tmp_path):\n    p = tmp_path / "a.py"\n    open(p)\n\n\n'
+            'async def test_b():\n    p = "src/a.py"\n',
+            [],
+        ),
+        ('P = "src/a.py"\n\n\ndef test_a():\n    open(P)\n', [reads("src/a.py", 5)]),
+        (
+            'def test_a():\n    P = "src/a.py"\n\n    def inner():\n        open(P)\n',
+            [reads("src/a.py", 5)],
+        ),
+        ('P = "src/a.py"\n\n\ndef test_a(tmp_path):\n    P = tmp_path / "a.py"\n    open(P)\n', []),
+        ('P = "src/a.py"\n\n\ndef helper(P):\n    open(P)\n', []),
+        ('P = "src/a.py"\nlambda P: open(P)\nopen(P)\n', [reads("src/a.py", 3)]),
+        ('def test_a(tmp_path):\n    root = tmp_path\n    open(root / "a.py")\n', []),
+        ('class TestA:\n    P = "src/a.py"\n    open(P)\n', [reads("src/a.py", 3)]),
+        (
+            'P = "src/a.py"\n\n\nclass TestA:\n    P = "tests/data.txt"\n\n'
+            "    def test_a(self):\n        open(P)\n",
+            [reads("src/a.py", 8)],
+        ),
+    ],
+)
+def test_python_variables_are_looked_up_in_the_scope_that_uses_them(
+    source: str, expected: list[tuple[str, int, str]]
+) -> None:
+    assert found("tests/test_cart.py", source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            'test("b", () => { const p = path.join(os.tmpdir(), "a.ts"); fs.readFileSync(p); });\n'
+            'test("a", () => { const p = "src/a.ts"; expect(p).toBe("src/a.ts"); });\n',
+            [],
+        ),
+        (
+            'test("a", () => { const p = "src/a.ts"; fs.readFileSync(p); });\n'
+            'test("b", () => { const p = path.join(os.tmpdir(), "a.ts"); });\n',
+            [reads("src/a.ts")],
+        ),
+        (
+            '{ const p = join(tmpdir(), "a.ts"); readFileSync(p); }\n{ const p = "src/a.ts"; }\n',
+            [],
+        ),
+        ('const p = "src/a.ts";\ntest("a", () => { readFileSync(p); });\n', [reads("src/a.ts", 2)]),
+        (
+            'const p = "src/a.ts";\ntest("a", () => { const p = join(tmpdir(), "a.ts"); '
+            "readFileSync(p); });\n",
+            [],
+        ),
+        ('const p = "src/a.ts";\nfunction load(p) { return readFileSync(p); }\n', []),
+        ('const p = "src/a.ts";\nconst load = p => readFileSync(p);\n', []),
+        ('const p = "src/a.ts";\nclass A { load(p) { readFileSync(p); } }\n', []),
+        ('const p = "src/a.ts";\nconst load = (q) => readFileSync(p);\n', [reads("src/a.ts", 2)]),
+    ],
+)
+def test_javascript_variables_are_looked_up_in_the_block_or_function_that_uses_them(
+    source: str, expected: list[tuple[str, int, str]]
+) -> None:
+    assert found("src/cart.test.ts", source) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "expected"),
+    [
+        ("tests/test_a.py", 'subprocess.run(f"git show {sha}", shell=True)\n', [runs("git show")]),
+        ("tests/test_a.py", 'os.system(f"git log {ref}")\n', [runs("git log")]),
+        ("tests/test_a.py", 'subprocess.run(f"{binary} log", shell=True)\n', []),
+        ("tests/test_a.py", 'subprocess.run(["git", f"{ref}", "log"])\n', [runs("git")]),
+        ("tests/test_a.py", 'open(f"src/a.py")\n', [reads("src/a.py")]),
+        ("tests/test_a.py", 'open(f"src/{name}.py")\n', []),
+        ("tests/test_a.py", 'ROOT = "src"\nopen(f"{ROOT}/a.py")\n', [reads("src/a.py", 2)]),
+        ("src/a.test.ts", "execSync(`git show ${sha}`);\n", [runs("git show")]),
+        ("src/a.test.ts", "execSync(`${binary} show`);\n", []),
+        (
+            "src/a.test.ts",
+            'const dir = "src";\nreadFileSync(`${dir}/a.ts`);\n',
+            [reads("src/a.ts", 2)],
+        ),
+        ("src/a.test.ts", 'readFileSync("src/a.ts\\n");\n', [reads("src/a.ts")]),
+    ],
+)
+def test_the_literal_start_of_an_f_string_or_template_is_known_text(
+    path: str, source: str, expected: list[tuple[str, int, str]]
+) -> None:
+    assert found(path, source) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "expected"),
+    [
+        (
+            "tests/test_a.py",
+            'import subprocess as sp\nsp.run(["git", "log"])\n',
+            [runs("git log", 2)],
+        ),
+        (
+            "tests/test_a.py",
+            'from subprocess import run\nrun(["git", "log"])\n',
+            [runs("git log", 2)],
+        ),
+        ("tests/test_a.py", 'from os import system as sh\nsh("git log")\n', [runs("git log", 2)]),
+        ("tests/test_a.py", 'run(["git", "log"])\n', []),
+        ("tests/test_a.py", 'from unittest.mock import call\ncall(["git", "fetch"])\n', []),
+        ("tests/test_a.py", 'mock.call(["git", "fetch"])\n', []),
+        ("tests/test_a.py", 'import os.path\nos.system("git log")\n', [runs("git log", 2)]),
+        (
+            "src/a.test.ts",
+            'import cp from "node:child_process";\ncp.execSync("git log");\n',
+            [runs("git log", 2)],
+        ),
+        (
+            "src/a.test.ts",
+            'import * as cp from "child_process";\ncp.spawnSync("git", ["log"]);\n',
+            [runs("git log", 2)],
+        ),
+        (
+            "src/a.test.ts",
+            'const cp = require("child_process");\ncp.exec("git log");\n',
+            [runs("git log", 2)],
+        ),
+        (
+            "src/a.test.ts",
+            'require("node:child_process").execFileSync("git", ["log"]);\n',
+            [runs("git log")],
+        ),
+        ("src/a.test.ts", 'import cp from "child_process";\ncp.fork("git log");\n', []),
+        ("src/a.test.ts", 'import db from "./db";\ndb.exec("git log");\n', []),
+        ("src/a.test.ts", '/^git (\\S+)/.exec("git status");\n', []),
+        ("src/a.test.ts", 'const re = /^git/;\nre.exec("git status");\n', []),
+        ("src/a.test.ts", 'Bun.spawnSync(["git", "log"]);\n', [runs("git log")]),
+        ("src/a.test.ts", 'execa("git", ["log"]);\n', [runs("git log")]),
+        ("src/a.test.ts", 'execaSync("git", ["log"]);\n', [runs("git log")]),
+    ],
+)
+def test_git_runners_are_known_by_their_module_and_receiver(
+    path: str, source: str, expected: list[tuple[str, int, str]]
+) -> None:
+    assert found(path, source) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "expected"),
+    [
+        ("tests/test_a.py", 'subprocess.run(["git", "-C", str(tmp_path), "init"])\n', []),
+        ("tests/test_a.py", 'subprocess.run(["git", "-C", tmp_path / "repo", "init"])\n', []),
+        ("tests/test_a.py", 'subprocess.run(["git", "--git-dir", str(tmp_path), "log"])\n', []),
+        ("tests/test_a.py", 'subprocess.run(["git", f"--work-tree={tmp_path}", "log"])\n', []),
+        ("tests/test_a.py", 'subprocess.run(f"git -C {tmp_path} init", shell=True)\n', []),
+        ("tests/test_a.py", 'subprocess.run(["git", "-C", root, "init"])\n', [runs("git -C")]),
+        (
+            "tests/test_a.py",
+            'subprocess.run(f"git -C {root} init", shell=True)\n',
+            [runs("git -C")],
+        ),
+        ("tests/test_a.py", 'subprocess.run(["git", "log", str(tmp_path)])\n', [runs("git log")]),
+        (
+            "tests/test_a.py",
+            'subprocess.run(["git", "log", "-C", root, tmp_path])\n',
+            [runs("git log")],
+        ),
+        ("src/a.test.ts", 'execFile("git", ["-C", tmpdir(), "init"]);\n', []),
+        ("src/a.test.ts", "execSync(`git -C ${tmpdir()} init`);\n", []),
+        ("src/a.test.ts", 'spawn("git", ["-C", root, "init"]);\n', [runs("git -C")]),
+    ],
+)
+def test_git_run_in_a_temporary_folder_named_by_its_options_is_no_finding(
+    path: str, source: str, expected: list[tuple[str, int, str]]
+) -> None:
+    assert found(path, source) == expected

@@ -3,19 +3,22 @@
 mutant of that code without running it. Python is read with `ast` and JavaScript and TypeScript
 with the syntax engine, so text that only stands inside a string literal is never a call.
 
-A path is followed through the variables of the file, `/`, `Path(...)` and `join(...)`. One
-that starts at a temporary folder (`tmp_path`, `tmpdir()`, `repo.root`) or passes through a
-fixture or sample folder is no product file, and neither is a test file or a test helper."""
+A path is followed through the variables in scope, `/`, `Path(...)`, `join(...)` and the
+literal start of a template string. One that starts at a temporary folder (`tmp_path`,
+`tmpdir()`, `repo.root`) or passes through a fixture or sample folder is no product file, and
+neither is a test file or a test helper; git run in one (`cwd`, `-C`) reads no product history."""
 
 import ast
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
+from itertools import takewhile
 from pathlib import PurePosixPath
 
 from tree_sitter import Node
 
 from gauntlet.ast_engine import syntax
+from gauntlet.ast_engine.complexity import is_function
 from gauntlet.ast_engine.syntax import Parsed, ParseError
 from gauntlet.config import Config
 from gauntlet.gate_checks import is_test_support, matches_any
@@ -26,17 +29,22 @@ _FIXTURE_DIRS = frozenset(
     {"fixtures", "fixture", "__fixtures__", "samples", "sample", "testdata", "__snapshots__"}
 )
 _TEMP = re.compile(r"tmp|temp|(?:^|_)repo\.root\b", re.IGNORECASE)
-_PY_RUNNERS = ("run", "call", "check_call", "check_output", "Popen", "system", "popen")
-_PY_SHELLS = ("getoutput", "getstatusoutput")
-_JS_RUNNERS = ("exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync")
-_GIT_RUNNERS = frozenset((*_PY_RUNNERS, *_PY_SHELLS, *_JS_RUNNERS, "execa", "execaSync"))
+_GIT_DIRS = frozenset({"-C", "--git-dir", "--work-tree"})
+_PY_PROCESS = ("run", "call", "check_call", "check_output", "Popen", "getoutput", "getstatusoutput")
+_PY_RUNNERS = frozenset({"os.system", "os.popen", *(f"subprocess.{name}" for name in _PY_PROCESS)})
+_PY_SCOPES = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+_JS_RUNNERS = frozenset({"exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync"})
+_JS_NAMED = _JS_RUNNERS | {"execa", "execaSync", "Bun.spawn", "Bun.spawnSync"}
 _PY_SOURCE = frozenset({"getsource", "getsourcelines", "getsourcefile"})
 _PY_READS = frozenset({"read_text", "read_bytes", "open"})
 _PY_CHAINED = frozenset({"joinpath", "resolve", "absolute"})
 _PY_JOINS = frozenset({"Path", "PurePath", "PosixPath", "PurePosixPath", "join"})
 _JS_READS = frozenset({"readFileSync", "readFile", "readTextFile", "readTextFileSync"})
-_JS_JOINS = frozenset({"join", "resolve", "URL"})
+_JS_JOINS = frozenset({"join", "resolve", "URL", "require"})
 _JS_CALLS = frozenset({"call_expression", "new_expression"})
+_JS_IMPORTS = frozenset({"import_clause", "namespace_import"})
+type _Words = tuple[list[str], bool]
+_NO_WORDS: _Words = ([], False)
 
 
 @dataclass(frozen=True)
@@ -68,15 +76,26 @@ def _opaque(text: str) -> _Path:
     return _Path(temp=_TEMP.search(text) is not None)
 
 
-def _words(paths: Iterable[_Path]) -> list[str]:
+def _template(paths: Sequence[_Path]) -> _Path:
+    """A string with substitutions: its text up to the first piece not known, starting at a
+    temporary folder when one of its substitutions does."""
+    lead = "".join(_joined(takewhile(lambda path: path.parts, paths)).parts)
+    return _Path((lead,) if lead else (), any(path.temp for path in paths))
+
+
+def _words(paths: Iterable[_Path]) -> _Words:
     """The words of a command line given as one string or as a list, up to the first piece
-    that is not literal text."""
+    that is not literal text, and whether `-C`, `--git-dir` or `--work-tree` names a temporary
+    folder there."""
     found: list[str] = []
     for path in paths:
+        last = found[-1:]
+        found += "".join(path.parts).split()
+        if path.temp and _GIT_DIRS & {word.rstrip("=") for word in [*last, *found[-1:]]}:
+            return found, True
         if not path.parts:
             break
-        found += "".join(path.parts).split()
-    return found
+    return found, False
 
 
 def _git(first: Sequence[str], second: Sequence[str]) -> str | None:
@@ -87,11 +106,20 @@ def _git(first: Sequence[str], second: Sequence[str]) -> str | None:
     return None
 
 
-def _run(line: int, target: str | None, cwd: _Path) -> Finding | None:
-    """A git call, unless it runs in a temporary folder."""
-    if target is None or cwd.temp:
+def _run(line: int, words: Iterable[_Words], cwd: _Path) -> Finding | None:
+    """A git call, unless it runs in a temporary folder: its `cwd` or the folder of `-C`."""
+    (first, temp), (second, more), *_ = [*words, _NO_WORDS, _NO_WORDS]
+    target = _git(first, second)
+    if target is None or temp or more or cwd.temp:
         return None
     return Finding(RUNS_GIT, line, target)
+
+
+def _variable[K](
+    names: Container[tuple[K, str]], scopes: Iterable[K], name: str
+) -> tuple[K, str] | None:
+    """The variable `name` stands for: the one of the innermost scope that has it."""
+    return next(((scope, name) for scope in scopes if (scope, name) in names), None)
 
 
 def _in_fixtures(path: PurePosixPath) -> bool:
@@ -117,6 +145,8 @@ class _Product:
 
 
 def _py_assigned(node: ast.AST) -> list[tuple[ast.expr, ast.expr]]:
+    if isinstance(node, ast.arg):
+        return [(ast.Name(node.arg), ast.Name(node.arg))]
     if isinstance(node, ast.Assign):
         return [(target, node.value) for target in node.targets]
     if isinstance(node, ast.AnnAssign) and node.value is not None:
@@ -124,9 +154,38 @@ def _py_assigned(node: ast.AST) -> list[tuple[ast.expr, ast.expr]]:
     return []
 
 
-def _py_names(tree: ast.Module) -> dict[str, ast.expr]:
-    pairs = (pair for node in ast.walk(tree) for pair in _py_assigned(node))
-    return {target.id: value for target, value in pairs if isinstance(target, ast.Name)}
+def _py_scopes(parents: Mapping[ast.AST, ast.AST], node: ast.AST) -> list[ast.AST]:
+    """The scopes a name used at `node` is looked up in, innermost first. The body of a class
+    is seen only by the code directly in it."""
+    above = parents.get(node)
+    if above is None:
+        return []
+    outer = _py_scopes(parents, above)
+    if not isinstance(above, _PY_SCOPES):
+        return outer
+    return [above, *(scope for scope in outer if not isinstance(scope, ast.ClassDef))]
+
+
+def _py_names(
+    tree: ast.Module, parents: Mapping[ast.AST, ast.AST]
+) -> dict[tuple[ast.AST, str], ast.expr]:
+    """The variables of each scope; a parameter stands for itself."""
+    pairs = ((node, pair) for node in ast.walk(tree) for pair in _py_assigned(node))
+    return {
+        (_py_scopes(parents, node)[0], target.id): value
+        for node, (target, value) in pairs
+        if isinstance(target, ast.Name)
+    }
+
+
+def _py_imports(tree: ast.Module) -> dict[str, str]:
+    """The dotted name of each module or name the file imports, by the name it uses."""
+    found: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            module = f"{node.module}." if isinstance(node, ast.ImportFrom) else ""
+            found.update({alias.asname or alias.name: module + alias.name for alias in node.names})
+    return found
 
 
 def _py_name(func: ast.expr) -> str:
@@ -137,23 +196,29 @@ def _py_name(func: ast.expr) -> str:
 
 @dataclass(frozen=True)
 class _PyScope:
-    """The variables of a Python file, and those already followed to reach a value."""
+    """The variables of each scope of a Python file, the node each node is in, the names the
+    file imports, and the variables already followed to reach a value."""
 
-    names: Mapping[str, ast.expr]
-    seen: frozenset[str] = frozenset()
+    names: Mapping[tuple[ast.AST, str], ast.expr]
+    parents: Mapping[ast.AST, ast.AST]
+    imports: Mapping[str, str]
+    seen: frozenset[tuple[ast.AST, str]] = frozenset()
 
     def resolved(self, node: ast.expr) -> tuple["_PyScope", ast.expr]:
         name = node.id if isinstance(node, ast.Name) else ""
-        if name in self.names and name not in self.seen:
-            return _PyScope(self.names, self.seen | {name}).resolved(self.names[name])
-        return self, node
+        key = _variable(self.names, _py_scopes(self.parents, node), name)
+        if key is None or key in self.seen:
+            return self, node
+        return replace(self, seen=self.seen | {key}).resolved(self.names[key])
 
     def path(self, node: ast.expr) -> _Path:
         scope, node = self.resolved(node)
         if isinstance(node, ast.Constant):
             return _Path((node.value,)) if isinstance(node.value, str) else _Path()
+        if isinstance(node, ast.JoinedStr):
+            return scope.formatted(node)
         if isinstance(node, ast.BinOp):
-            return _joined(scope.path(side) for side in (node.left, node.right))
+            return _joined([scope.path(node.left), scope.path(node.right)])
         if isinstance(node, ast.Call):
             return scope.call(node)
         return _opaque(ast.unparse(node))
@@ -166,14 +231,24 @@ class _PyScope:
             return _joined(args)
         return _opaque(ast.unparse(node))
 
-    def words(self, node: ast.expr) -> list[str]:
+    def formatted(self, node: ast.JoinedStr) -> _Path:
+        pieces = (
+            part.value if isinstance(part, ast.FormattedValue) else part for part in node.values
+        )
+        return _template([self.path(piece) for piece in pieces])
+
+    def words(self, node: ast.expr) -> _Words:
         scope, node = self.resolved(node)
         items = node.elts if isinstance(node, ast.List | ast.Tuple) else [node]
         return _words(scope.path(item) for item in items)
 
-    def command(self, call: ast.Call) -> str | None:
-        first, second, *_ = [*(self.words(arg) for arg in call.args[:2]), [], []]
-        return _git(first, second)
+    def command(self, call: ast.Call) -> list[_Words]:
+        return [self.words(arg) for arg in call.args[:2]]
+
+    def runs(self, call: ast.Call) -> bool:
+        """Whether the call runs a command of `subprocess` or `os`, by any name imported."""
+        head, dot, rest = ast.unparse(call.func).partition(".")
+        return self.imports.get(head, head) + dot + rest in _PY_RUNNERS
 
     def cwd(self, call: ast.Call) -> _Path:
         found = next((word.value for word in call.keywords if word.arg == "cwd"), None)
@@ -197,7 +272,7 @@ def _py_finding(call: ast.Call, scope: _PyScope, product: _Product) -> Finding |
     read = _py_read(call)
     if read is not None:
         return product.read(call.lineno, scope.path(read))
-    if name in _GIT_RUNNERS and call.args:
+    if scope.runs(call):
         return _run(call.lineno, scope.command(call), scope.cwd(call))
     return None
 
@@ -209,21 +284,59 @@ def _py_tree(path: str, source: str) -> ast.Module:
         raise ParseError(path, error.lineno or 1) from error
 
 
+def _py_scope(tree: ast.Module) -> _PyScope:
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    return _PyScope(_py_names(tree, parents), parents, _py_imports(tree))
+
+
 def _python(path: str, source: str, product: _Product) -> list[Finding]:
     tree = _py_tree(path, source)
-    scope = _PyScope(_py_names(tree))
+    scope = _py_scope(tree)
     calls = (node for node in ast.walk(tree) if isinstance(node, ast.Call))
     found = [finding for call in calls if (finding := _py_finding(call, scope, product))]
     return sorted(found, key=lambda finding: finding.line)
 
 
-def _js_names(parsed: Parsed) -> dict[str, Node]:
-    found: dict[str, Node] = {}
-    for node in syntax.walk(parsed.root):
-        name, value = node.child_by_field_name("name"), node.child_by_field_name("value")
-        if node.type == "variable_declarator" and name is not None and value is not None:
-            found[parsed.text(name)] = value
-    return found
+def _js_scopes(parsed: Parsed, node: Node) -> Iterator[int]:
+    """The blocks and functions a name used at `node` is looked up in, innermost first."""
+    above = node.parent
+    while above is not None:
+        if above.type in ("program", "statement_block") or is_function(parsed, above):
+            yield above.id
+        above = above.parent
+
+
+def _js_variable(node: Node) -> list[tuple[Node, Node]]:
+    value = node.child_by_field_name("value")
+    return [] if value is None else [(syntax.field(node, "name"), value)]
+
+
+def _js_import(node: Node) -> list[tuple[Node, Node]]:
+    """The default and namespace names of an import, each standing for the module."""
+    source = syntax.field(node, "source")
+    return [
+        (name, source)
+        for part in syntax.walk(node)
+        if part.type in _JS_IMPORTS
+        for name in part.named_children
+        if name.type == "identifier"
+    ]
+
+
+def _js_bound(parsed: Parsed, node: Node) -> list[tuple[Node, Node]]:
+    """The names a node binds with their values; a parameter stands for itself."""
+    if is_function(parsed, node):
+        params = node.child_by_field_name("parameters") or syntax.field(node, "parameter")
+        return [
+            (name, name) for name in (params, *syntax.walk(params)) if name.type == "identifier"
+        ]
+    binds = {"variable_declarator": _js_variable, "import_statement": _js_import}.get(node.type)
+    return [] if binds is None else binds(node)
+
+
+def _js_names(parsed: Parsed) -> dict[tuple[int, str], Node]:
+    pairs = (pair for node in syntax.walk(parsed.root) for pair in _js_bound(parsed, node))
+    return {(next(_js_scopes(parsed, name)), parsed.text(name)): value for name, value in pairs}
 
 
 def _js_args(call: Node) -> list[Node]:
@@ -244,32 +357,26 @@ def _js_pairs(args: Sequence[Node]) -> list[Node]:
     return [pair for found in objects for pair in found.named_children if pair.type == "pair"]
 
 
-def _js_literal(parsed: Parsed, node: Node) -> _Path:
-    if any(child.type == "template_substitution" for child in node.named_children):
-        return _Path()
-    fragments = (child for child in node.named_children if child.type == "string_fragment")
-    return _Path(("".join(parsed.text(child) for child in fragments),))
-
-
 @dataclass(frozen=True)
 class _JsScope:
-    """The variables of a JavaScript or TypeScript file, and those already followed."""
+    """The variables of each block and function of a JavaScript or TypeScript file, and those
+    already followed."""
 
     parsed: Parsed
-    names: Mapping[str, Node]
-    seen: frozenset[str] = frozenset()
+    names: Mapping[tuple[int, str], Node]
+    seen: frozenset[tuple[int, str]] = frozenset()
 
     def resolved(self, node: Node) -> tuple["_JsScope", Node]:
         name = self.parsed.text(node) if node.type == "identifier" else ""
-        if name in self.names and name not in self.seen:
-            scope = _JsScope(self.parsed, self.names, self.seen | {name})
-            return scope.resolved(self.names[name])
-        return self, node
+        key = _variable(self.names, _js_scopes(self.parsed, node), name)
+        if key is None or key in self.seen:
+            return self, node
+        return replace(self, seen=self.seen | {key}).resolved(self.names[key])
 
     def path(self, node: Node) -> _Path:
         scope, node = self.resolved(node)
         if node.type in ("string", "template_string"):
-            return _js_literal(scope.parsed, node)
+            return scope.literal(node)
         if node.type == "binary_expression":
             return _joined(scope.path(side) for side in node.named_children)
         if node.type in _JS_CALLS:
@@ -281,14 +388,35 @@ class _JsScope:
             return _joined(self.path(arg) for arg in _js_args(node))
         return _opaque(self.parsed.text(node))
 
-    def words(self, node: Node) -> list[str]:
+    def literal(self, node: Node) -> _Path:
+        """A string or template literal; escape sequences are left out."""
+        pieces = (child for child in node.named_children if child.type != "escape_sequence")
+        return _template(
+            [
+                self.path(piece.named_children[0])
+                if piece.type == "template_substitution"
+                else _Path((self.parsed.text(piece),))
+                for piece in pieces
+            ]
+        )
+
+    def words(self, node: Node) -> _Words:
         scope, node = self.resolved(node)
         items = node.named_children if node.type == "array" else [node]
         return _words(scope.path(item) for item in items)
 
-    def command(self, args: Sequence[Node]) -> str | None:
-        first, second, *_ = [*(self.words(arg) for arg in args[:2]), [], []]
-        return _git(first, second)
+    def command(self, args: Sequence[Node]) -> list[_Words]:
+        return [self.words(arg) for arg in args[:2]]
+
+    def runs(self, func: Node) -> bool:
+        """Whether calling `func` runs a command: a runner by its name, or one of the module
+        `child_process`."""
+        text = self.parsed.text(func)
+        if func.type != "member_expression":
+            return text in _JS_NAMED
+        module = "".join(self.path(syntax.field(func, "object")).parts).removeprefix("node:")
+        method = self.parsed.text(syntax.field(func, "property"))
+        return text in _JS_NAMED or (module == "child_process" and method in _JS_RUNNERS)
 
     def cwd(self, args: Sequence[Node]) -> _Path:
         pairs = _js_pairs(args)
@@ -304,7 +432,7 @@ def _js_finding(call: Node, scope: _JsScope, product: _Product) -> Finding | Non
         return None
     if name in _JS_READS or callee == "Bun.file":
         return product.read(line, scope.path(args[0]))
-    if name in _GIT_RUNNERS:
+    if scope.runs(syntax.field(call, "function")):
         return _run(line, scope.command(args), scope.cwd(args))
     return None
 
