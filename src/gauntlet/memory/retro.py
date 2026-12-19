@@ -335,12 +335,31 @@ def _check_escaped_bugs(s: _Story) -> _Found:
     return {"escaped_bugs": count}, [Anomaly(6, "escaped-bugs", said, lines)]
 
 
-def _is_intervention(item: str, part: int) -> bool:
+def _lists(plan: plan_file.Plan, part: int, scenario: str) -> bool:
+    """Whether an `unlock-test` of the scenario counts on the part: the part lists the scenario,
+    or no part does, so that it stays visible on every part."""
+    holders = [
+        n for n in plan_file.part_numbers(plan) if scenario in plan_file.scenario_ids_of(plan, n)
+    ]
+    return part in holders or not holders
+
+
+def _is_intervention(item: str, part: int, plan: plan_file.Plan | None) -> bool:
+    if plan is not None and item.startswith(approvals.UNLOCK_TEST):
+        return _lists(plan, part, item.removeprefix(approvals.UNLOCK_TEST))
     return item.startswith(_INTERVENTIONS) or item == f"{approvals.EXTEND_CAPS}{part}"
 
 
+def _interventions(s: _Story) -> list[str]:
+    """The approvals that count on the part. The plan is read only for an `unlock-test`."""
+    given = [g.id for g in s.approved.given]
+    unlocks = any(item.startswith(approvals.UNLOCK_TEST) for item in given)
+    plan = plan_file.parse(s.plan_text) if unlocks else None
+    return [item for item in given if _is_intervention(item, s.part, plan)]
+
+
 def _check_interventions(s: _Story) -> _Found:
-    found = [g.id for g in s.approved.given if _is_intervention(g.id, s.part)]
+    found = _interventions(s)
     found += ["plan-blocker" for _ in _handoffs(s, None, "plan-blocker")]
     if not found:
         return {"interventions": 0}, []
