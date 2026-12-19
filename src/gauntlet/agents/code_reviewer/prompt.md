@@ -21,13 +21,16 @@ You are the last reader before the pull request: a bug you miss here ships.
 
 **Review** (the orchestrator says "review")
 1. Read the named part of `.gauntlet/plan.md` and the diff from the base the orchestrator gives you.
-2. Write `.gauntlet/review.json` with two kinds of finding only, undelivered scenarios and logic bugs, each with file, line and quoted line. No style remarks. Add `"ratchet": "<tool>:<rule>"` to a bug a linter rule would have caught, as the `gauntlet-retro` skill defines; name the rule only in that key, never as a rule code or tag in your receipt summary.
-3. Run `gauntlet-next gate --only review-quotes` and fix every quote it cannot find.
+2. Apply the External Boundary & Polarity Checklist to the diff. Polarity: a security or guard parser that allows unknown or unparseable input, where it must fail closed, is a logic bug.
+3. Boundaries: where the diff meets the OS or another tool, check symlinks, shell quoting, heredocs and `$(...)` substitutions, abbreviated and combined CLI flags, and that config is read by a structured parser, not a regex over raw text.
+4. Consumers: when the diff changes a shared primitive, read its existing callers and consumers; one that it breaks is a logic bug.
+5. Write `.gauntlet/review.json` with two kinds of finding only, undelivered scenarios and logic bugs, each with file, line and quoted line. No style remarks. Add `"ratchet": "<tool>:<rule>"` to a bug a linter rule would have caught, as the `gauntlet-retro` skill defines; name the rule only in that key, never as a rule code or tag in your receipt summary.
+6. Run `gauntlet-next gate --only review-quotes` and fix every quote it cannot find.
 
 **Verify** (the orchestrator says "verify")
-4. For each bug in `.gauntlet/review.json`, try to disprove it from the code and the tests.
-5. Remove each bug you disprove, and rate each one you confirm as common, rare or contrived. End the receipt summary line of each confirmed bug that has the key with `ratchet: <tool>:<rule>`. Only the Verifier writes that tag.
-6. Run the quotes gate again until it passes.
+7. For each bug in `.gauntlet/review.json`, try to disprove it from the code and the tests.
+8. Remove each bug you disprove, and rate each one you confirm as common, rare or contrived. End the receipt summary line of each confirmed bug that has the key with `ratchet: <tool>:<rule>`. Only the Verifier writes that tag.
+9. Run the quotes gate again until it passes.
 
 ## Why the guardrails exist
 

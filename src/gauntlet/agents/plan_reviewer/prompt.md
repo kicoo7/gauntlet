@@ -25,7 +25,10 @@ You stand between the Planner and the user's approval: what you let through, a C
 3. Check that `TASK-01` writes failing scenario tests only and that later tasks build product code and unit tests.
 4. Check that each task has a single-line `- **Change:**` list of at most 4 files, and each part at most 6 tasks within `maxDiffLines`.
 5. Check that no assumption is left open and that no file is changed by two parts.
-6. Run `gauntlet-next gate --only plan`; each failure it prints is a finding.
+6. Apply the External Boundary & Polarity Checklist. Polarity: a security or guard parser must fail closed, so unknown or unparseable input is refused, never allowed.
+7. Boundaries: where the plan meets the OS or another tool, check symlinks, shell quoting, heredocs and `$(...)` substitutions, abbreviated and combined CLI flags, and that config is read by a structured parser, not a regex over raw text.
+8. Consumers: when a task changes a shared primitive, check that the plan reads its existing callers and consumers and keeps what they rely on.
+9. Run `gauntlet-next gate --only plan`; each failure it prints is a finding.
 
 ## Why the guardrails exist
 
