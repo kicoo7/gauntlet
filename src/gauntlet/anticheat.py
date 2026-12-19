@@ -21,10 +21,10 @@ from gauntlet import (
     ast_engine,
     check_files,
     git_ops,
+    isolation_scan,
     rules,
     secret_scan,
     suppressions,
-    test_source_scan,
 )
 from gauntlet.ast_engine import TestCase
 from gauntlet.baseline import BaseTestFile, BaseTests
@@ -733,7 +733,7 @@ def _isolation_files(context: Context) -> list[str]:
 
 def _scan_base(name: str, texts: Mapping[str, str], settings: Config) -> Counter[tuple[str, str]]:
     try:
-        found = test_source_scan.scan(name, texts[name], settings) if name in texts else []
+        found = isolation_scan.scan(name, texts[name], settings) if name in texts else []
     except ast_engine.SyntaxEngineError:
         # Nothing is known about a base content that does not parse, so every call counts as new.
         found = []
@@ -747,7 +747,7 @@ def _isolation_items(scope: Scope, name: str, texts: Mapping[str, str]) -> list[
     source = (scope.context.root / name).read_text(encoding="utf-8", errors="replace")
     left = _scan_base(scope.old.get(name, name), texts, settings)
     items: list[Item] = []
-    for finding in test_source_scan.scan(name, source, settings):
+    for finding in isolation_scan.scan(name, source, settings):
         key = (finding.kind, finding.target)
         if left[key] > 0:
             left[key] -= 1
