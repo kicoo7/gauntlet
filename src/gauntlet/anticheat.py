@@ -1,6 +1,7 @@
 """The gate's checks against making the other checks pass without doing the work: a committed
 credential, a focused or skipped test, a suppression comment, a change to what decides how the
-checks run, a changed local secret file, a removed test and a removed assertion.
+checks run, a changed local secret file, a removed test, a removed assertion, and a test that
+reads product source or runs git.
 
 Each one compares the base commit with the checkout, uncommitted and untracked work included,
 and looks only at what the branch changed. Where a finding carries an approval id in square
@@ -16,12 +17,20 @@ from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from gauntlet import ast_engine, check_files, git_ops, rules, secret_scan, suppressions
+from gauntlet import (
+    ast_engine,
+    check_files,
+    git_ops,
+    rules,
+    secret_scan,
+    suppressions,
+    test_source_scan,
+)
 from gauntlet.ast_engine import TestCase
 from gauntlet.baseline import BaseTestFile, BaseTests
 from gauntlet.config import Config
 from gauntlet.errors import UsageError
-from gauntlet.gate_checks import Context, Result, glob_pattern
+from gauntlet.gate_checks import Context, Result, glob_pattern, is_test_support, promoted_support
 
 SECRETS = "secrets"
 NO_SKIP_ONLY = "no-skip-only"
@@ -30,6 +39,7 @@ CHECKS_UNCHANGED = "checks-unchanged"
 PROTECTED_FILES = "protected-files"
 TEST_COUNT = "test-count"
 ASSERTIONS_KEPT = "assertions-kept"
+TEST_ISOLATION = "test-isolation"
 NEED_BASELINE = (TEST_COUNT, ASSERTIONS_KEPT)
 NEVER_APPROVED = (SECRETS, NO_SKIP_ONLY, NO_SUPPRESSIONS)
 _EXTRA_CODE_EXTS = frozenset({".mts", ".cts", ".vue", ".svelte", ".pyi", ".astro"})
@@ -713,6 +723,61 @@ def _assertions_kept(scope: Scope) -> Result:
     )
 
 
+def _isolation_files(context: Context) -> list[str]:
+    """The changed test files and the changed test helpers no product file imports, of the
+    languages the syntax engine reads."""
+    promoted = promoted_support(context)
+    helpers = (name for name in context.changed if is_test_support(name) and name not in promoted)
+    return sorted(name for name in {*context.tests, *helpers} if ast_engine.supported(name))
+
+
+def _scan_base(name: str, texts: Mapping[str, str], settings: Config) -> Counter[tuple[str, str]]:
+    try:
+        found = test_source_scan.scan(name, texts[name], settings) if name in texts else []
+    except ast_engine.SyntaxEngineError:
+        # Nothing is known about a base content that does not parse, so every call counts as new.
+        found = []
+    return Counter((finding.kind, finding.target) for finding in found)
+
+
+def _isolation_items(scope: Scope, name: str, texts: Mapping[str, str]) -> list[Item]:
+    """The calls of the file that read product source or run git and that its content on the
+    base commit, under its old name for a renamed file, does not have as often."""
+    settings = scope.context.settings
+    source = (scope.context.root / name).read_text(encoding="utf-8", errors="replace")
+    left = _scan_base(scope.old.get(name, name), texts, settings)
+    items: list[Item] = []
+    for finding in test_source_scan.scan(name, source, settings):
+        key = (finding.kind, finding.target)
+        if left[key] > 0:
+            left[key] -= 1
+            continue
+        verb = finding.kind.split("-")[0]
+        text = f"{name}:{finding.line} {verb} {finding.target}"
+        items.append(Item(f"test-{finding.kind}:{name}", text))
+    return items
+
+
+def _test_isolation(scope: Scope) -> Result:
+    """No changed test file or test helper adds a call that reads product source text or runs
+    git, which makes every mutant look caught without running the code."""
+    files = _isolation_files(scope.context)
+    if not files:
+        return Result(TEST_ISOLATION, "skip", "no changed test file")
+    texts = scope.base_texts(scope.old.get(name, name) for name in files)
+    try:
+        items = [item for name in files for item in _isolation_items(scope, name, texts)]
+    except ast_engine.SyntaxEngineError as error:
+        return ast_engine.failed_check(TEST_ISOLATION, error)
+    return settled(
+        TEST_ISOLATION,
+        items,
+        scope,
+        f"no new product source read or git call in {many(len(files), 'changed test file')}",
+        "new product source reads or git calls in tests",
+    )
+
+
 _CHECKS: dict[str, Callable[[Scope], Result]] = {
     SECRETS: _secrets,
     NO_SKIP_ONLY: _no_skip_only,
@@ -721,6 +786,7 @@ _CHECKS: dict[str, Callable[[Scope], Result]] = {
     PROTECTED_FILES: _protected_files,
     TEST_COUNT: _test_count,
     ASSERTIONS_KEPT: _assertions_kept,
+    TEST_ISOLATION: _test_isolation,
 }
 NAMES = tuple(_CHECKS)
 
