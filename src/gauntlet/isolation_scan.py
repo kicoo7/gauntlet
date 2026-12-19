@@ -12,6 +12,7 @@ import ast
 import re
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from itertools import takewhile
 from pathlib import PurePosixPath
 
@@ -28,7 +29,9 @@ RUNS_GIT = "runs-git"
 _FIXTURE_DIRS = frozenset(
     {"fixtures", "fixture", "__fixtures__", "samples", "sample", "testdata", "__snapshots__"}
 )
-_TEMP = re.compile(r"tmp|temp|(?:^|_)repo\.root\b", re.IGNORECASE)
+_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+_TEMP_WORD = re.compile(r"(?:mk[ds]?|get)?te?mp(?:dir|file)?")
+_REPO_ROOT = re.compile(r"(?:^|_)repo\.root\b", re.IGNORECASE)
 _GIT_DIRS = frozenset({"-C", "--git-dir", "--work-tree"})
 _PY_PROCESS = ("run", "call", "check_call", "check_output", "Popen", "getoutput", "getstatusoutput")
 _PY_RUNNERS = frozenset({"os.system", "os.popen", *(f"subprocess.{name}" for name in _PY_PROCESS)})
@@ -73,14 +76,22 @@ def _joined(paths: Iterable[_Path]) -> _Path:
 
 
 def _opaque(text: str) -> _Path:
-    return _Path(temp=_TEMP.search(text) is not None)
+    """Something not known, starting at a temporary folder when one of the words of its names,
+    split at `_` and at camel case, is such as `tmp`, `temp`, `tmpdir` or `mkdtemp`, or when it
+    is `repo.root`: `template` and `attempt` hold no such word."""
+    words = (word.lower() for word in _WORDS.findall(text))
+    temp = any(_TEMP_WORD.fullmatch(word) for word in words) or _REPO_ROOT.search(text) is not None
+    return _Path(temp=temp)
 
 
 def _template(paths: Sequence[_Path]) -> _Path:
     """A string with substitutions: its text up to the first piece not known, starting at a
-    temporary folder when one of its substitutions does."""
-    lead = "".join(_joined(takewhile(lambda path: path.parts, paths)).parts)
-    return _Path((lead,) if lead else (), any(path.temp for path in paths))
+    temporary folder when that piece or one before it does. A later piece says nothing of the
+    folder `-C`, `--git-dir` or `--work-tree` names."""
+    known = len(list(takewhile(lambda path: path.parts, paths)))
+    head = _joined(paths[: known + 1])
+    lead = "".join(head.parts)
+    return _Path((lead,) if lead else (), head.temp)
 
 
 def _words(paths: Iterable[_Path]) -> _Words:
@@ -323,6 +334,21 @@ def _js_import(node: Node) -> list[tuple[Node, Node]]:
     ]
 
 
+def _js_renamed(node: Node, old: str, new: str) -> list[tuple[Node, Node]]:
+    """A renamed import or destructured property, `{ execSync as run }` or `{ execSync: run }`:
+    the new name stands for the name it renames."""
+    alias = node.child_by_field_name(new)
+    return [] if alias is None else [(alias, syntax.field(node, old))]
+
+
+_JS_BINDS: Mapping[str, Callable[[Node], list[tuple[Node, Node]]]] = {
+    "variable_declarator": _js_variable,
+    "import_statement": _js_import,
+    "import_specifier": partial(_js_renamed, old="name", new="alias"),
+    "pair_pattern": partial(_js_renamed, old="key", new="value"),
+}
+
+
 def _js_bound(parsed: Parsed, node: Node) -> list[tuple[Node, Node]]:
     """The names a node binds with their values; a parameter stands for itself."""
     if is_function(parsed, node):
@@ -330,7 +356,7 @@ def _js_bound(parsed: Parsed, node: Node) -> list[tuple[Node, Node]]:
         return [
             (name, name) for name in (params, *syntax.walk(params)) if name.type == "identifier"
         ]
-    binds = {"variable_declarator": _js_variable, "import_statement": _js_import}.get(node.type)
+    binds = _JS_BINDS.get(node.type)
     return [] if binds is None else binds(node)
 
 
@@ -409,11 +435,11 @@ class _JsScope:
         return [self.words(arg) for arg in args[:2]]
 
     def runs(self, func: Node) -> bool:
-        """Whether calling `func` runs a command: a runner by its name, or one of the module
-        `child_process`."""
+        """Whether calling `func` runs a command: a runner by its name or by the name it
+        renames, or one of the module `child_process`."""
         text = self.parsed.text(func)
         if func.type != "member_expression":
-            return text in _JS_NAMED
+            return text in _JS_NAMED or self.parsed.text(self.resolved(func)[1]) in _JS_NAMED
         module = "".join(self.path(syntax.field(func, "object")).parts).removeprefix("node:")
         method = self.parsed.text(syntax.field(func, "property"))
         return text in _JS_NAMED or (module == "child_process" and method in _JS_RUNNERS)

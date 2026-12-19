@@ -350,3 +350,106 @@ def test_git_run_in_a_temporary_folder_named_by_its_options_is_no_finding(
     path: str, source: str, expected: list[tuple[str, int, str]]
 ) -> None:
     assert found(path, source) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "expected"),
+    [
+        (
+            "tests/test_a.py",
+            'subprocess.run(f"git -C {root} log > {tmp_path}/out.txt", shell=True)\n',
+            [runs("git -C")],
+        ),
+        (
+            "tests/test_a.py",
+            'subprocess.run(f"git --git-dir={ROOT}/.git log {tmp_path}", shell=True)\n',
+            [runs("git --git-dir=")],
+        ),
+        ("tests/test_a.py", 'os.system(f"git -C {root}{tmp_path} log")\n', [runs("git -C")]),
+        ("tests/test_a.py", 'os.system(f"git -C {tmp_path} log > {root}/out.txt")\n', []),
+        ("tests/test_a.py", "open(f\"{tmp_path / 'src'}/a.py\")\n", []),
+        ("tests/test_a.py", "open(f\"{ROOT / 'src'}/a.py\")\n", [reads("src/a.py")]),
+        (
+            "src/a.test.ts",
+            "execSync(`git -C ${root} diff > ${tmpdir()}/patch`);\n",
+            [runs("git -C")],
+        ),
+        ("src/a.test.ts", "execSync(`git -C ${tmpdir()} diff > ${root}/patch`);\n", []),
+    ],
+)
+def test_a_temporary_folder_later_in_an_f_string_or_template_does_not_hide_its_start(
+    path: str, source: str, expected: list[tuple[str, int, str]]
+) -> None:
+    assert found(path, source) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "expected"),
+    [
+        ("tests/test_a.py", 'open(TEMPLATE_DIR / "a.py")\n', [reads("a.py")]),
+        (
+            "tests/test_a.py",
+            'def test_a(template_dir):\n    open(template_dir / "a.py")\n',
+            [reads("a.py", 2)],
+        ),
+        ("tests/test_a.py", 'open(attempt_root / "a.py")\n', [reads("a.py")]),
+        ("tests/test_a.py", 'open(temperature / "a.py")\n', [reads("a.py")]),
+        (
+            "tests/test_a.py",
+            'subprocess.run(["git", "log"], cwd=template_root)\n',
+            [runs("git log")],
+        ),
+        ("tests/test_a.py", 'open(tmpdir / "a.py")\n', []),
+        ("tests/test_a.py", 'open(TMPDIR / "a.py")\n', []),
+        ("tests/test_a.py", 'open(tempdir / "a.py")\n', []),
+        ("tests/test_a.py", 'open(tmpfile.parent / "a.py")\n', []),
+        ("tests/test_a.py", 'open(Path(tempfile.mkdtemp()) / "a.py")\n', []),
+        ("tests/test_a.py", 'open(Path(mkstemp()[1]).parent / "a.py")\n', []),
+        ("tests/test_a.py", 'open(Path(gettempdir()) / "a.py")\n', []),
+        ("tests/test_a.py", 'open(tmp_path_factory.mktemp("x") / "a.py")\n', []),
+        ("tests/test_a.py", 'subprocess.run(["git", "log"], cwd=work_tmp2)\n', []),
+        ("src/a.test.ts", 'readFileSync(join(templateDir, "cart.ts"));\n', [reads("cart.ts")]),
+        ("src/a.test.ts", 'readFileSync(join(attemptDir, "cart.ts"));\n', [reads("cart.ts")]),
+        ("src/a.test.ts", 'readFileSync(join(tmpDir, "cart.ts"));\n', []),
+        ("src/a.test.ts", 'readFileSync(join(testTempRoot, "cart.ts"));\n', []),
+        ("src/a.test.ts", 'readFileSync(join(TMPDir, "cart.ts"));\n', []),
+        ("src/a.test.ts", 'readFileSync(join(fs.mkdtempSync("x"), "cart.ts"));\n', []),
+    ],
+)
+def test_a_temporary_folder_is_named_by_a_whole_word_not_by_part_of_one(
+    path: str, source: str, expected: list[tuple[str, int, str]]
+) -> None:
+    assert found(path, source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            'import { execSync as run } from "child_process";\nrun("git log");\n',
+            [runs("git log", 2)],
+        ),
+        (
+            'import { spawnSync as sh } from "node:child_process";\nsh("git", ["log"]);\n',
+            [runs("git log", 2)],
+        ),
+        (
+            'const { execSync: run } = require("child_process");\nrun("git log");\n',
+            [runs("git log", 2)],
+        ),
+        (
+            'import { execSync } from "child_process";\nexecSync("git log");\n',
+            [runs("git log", 2)],
+        ),
+        (
+            'const exec = promisify(cp.exec);\nexec("git log");\n',
+            [runs("git log", 2)],
+        ),
+        ('import { render as run } from "./ui";\nrun("git log");\n', []),
+        ('const { format: run } = require("util");\nrun("git log");\n', []),
+    ],
+)
+def test_a_renamed_child_process_runner_is_followed_to_the_name_it_renames(
+    source: str, expected: list[tuple[str, int, str]]
+) -> None:
+    assert found("src/a.test.ts", source) == expected
