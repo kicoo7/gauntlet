@@ -1,0 +1,17 @@
+id: gauntlet-no-argparse-abbrev
+valid:
+  - parser = argparse.ArgumentParser(prog="tool", allow_abbrev=False)
+  - parser = ArgumentParser(allow_abbrev=False)
+  - gate = commands.add_parser("gate", help="run the checks", allow_abbrev=False)
+  - |
+    gate = commands.add_parser(
+        "gate",
+        allow_abbrev=False,
+    )
+  - parser.add_argument("--force")
+invalid:
+  - parser = argparse.ArgumentParser(prog="tool")
+  - parser = ArgumentParser()
+  - gate = commands.add_parser("gate", help="run the checks")
+  - parser = argparse.ArgumentParser(allow_abbrev=True)
+  - add, lst = ep.add_parser("add"), ep.add_parser("list", allow_abbrev=False)
