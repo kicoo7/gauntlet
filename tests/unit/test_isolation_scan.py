@@ -405,6 +405,7 @@ def test_a_temporary_folder_later_in_an_f_string_or_template_does_not_hide_its_s
         ("tests/test_a.py", 'open(f"{ROOT}/src/a.md")\n', []),
         ("tests/test_a.py", 'subprocess.run(["git", f"{ref}x", "log"])\n', [runs("git")]),
         ("tests/test_a.py", 'os.system("git " + f"-C {tmp_path} log")\n', []),
+        ("tests/test_a.py", 'os.system("git " + f"-C {root} log")\n', [runs("git -C")]),
         (
             "tests/test_a.py",
             'os.system(f"git -C {root} log" + f" > {tmp_path}/out")\n',
