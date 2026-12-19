@@ -3,14 +3,17 @@
 mutant of that code without running it. Python is read with `ast` and JavaScript and TypeScript
 with the syntax engine, so text that only stands inside a string literal is never a call.
 
-A path is followed through the variables in scope, `/`, `Path(...)`, `join(...)` and the
-literal text of a template string; a command line only up to the first substitution not known.
-One that starts at a temporary folder (`tmp_path`,
-`tmpdir()`, `repo.root`) or passes through a fixture or sample folder is no product file, and
-neither is a test file or a test helper; git run in one (`cwd`, `-C`) reads no product history."""
+A path is followed through the variables in scope, each read standing for the value last
+given to the variable before it, `/`, `Path(...)`, `join(...)` and the literal text of a
+template string; a command line only up to the first substitution not known. One that starts
+at a temporary folder (`tmp_path`, `tmpdir()`, `repo.root`) or passes through a fixture or
+sample folder is no product file, and neither is a test file or a test helper; git run in one
+(`cwd`, `-C`) reads no product history."""
 
 import ast
 import re
+from bisect import bisect_right
+from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
@@ -48,6 +51,7 @@ _JS_JOINS = frozenset({"join", "resolve", "URL", "require"})
 _JS_CALLS = frozenset({"call_expression", "new_expression"})
 _JS_IMPORTS = frozenset({"import_clause", "namespace_import"})
 type _Words = tuple[list[str], bool]
+type _Point = tuple[int, int]
 _NO_WORDS: _Words = ([], False)
 
 
@@ -147,6 +151,21 @@ def _variable[K](
     return next(((scope, name) for scope in scopes if (scope, name) in names), None)
 
 
+def _bindings[K, V](found: Iterable[tuple[K, _Point, V]]) -> dict[K, list[tuple[_Point, V]]]:
+    """The values given to each variable, with where each assignment ends, in that order."""
+    grouped: defaultdict[K, list[tuple[_Point, V]]] = defaultdict(list)
+    for key, end, value in sorted(found, key=lambda item: item[1]):
+        grouped[key].append((end, value))
+    return dict(grouped)
+
+
+def _latest[V](values: Sequence[tuple[_Point, V]], at: _Point) -> V:
+    """The value last given before `at`; with none before it, as in a loop that sets the
+    variable after it reads it, the last value given."""
+    before = bisect_right(values, at, key=lambda item: item[0])
+    return values[before - 1 if before else -1][1]
+
+
 def _in_fixtures(path: PurePosixPath) -> bool:
     return any(part.lower() in _FIXTURE_DIRS for part in path.parts[:-1])
 
@@ -169,13 +188,17 @@ class _Product:
         return Finding(READS_SOURCE, line, name)
 
 
-def _py_assigned(node: ast.AST) -> list[tuple[ast.expr, ast.expr]]:
+def _py_end(node: ast.stmt | ast.arg) -> _Point:
+    return (node.end_lineno or node.lineno, node.end_col_offset or 0)
+
+
+def _py_assigned(node: ast.AST) -> list[tuple[ast.stmt | ast.arg, ast.expr, ast.expr]]:
     if isinstance(node, ast.arg):
-        return [(ast.Name(node.arg), ast.Name(node.arg))]
+        return [(node, ast.Name(node.arg), ast.Name(node.arg))]
     if isinstance(node, ast.Assign):
-        return [(target, node.value) for target in node.targets]
+        return [(node, target, node.value) for target in node.targets]
     if isinstance(node, ast.AnnAssign) and node.value is not None:
-        return [(node.target, node.value)]
+        return [(node, node.target, node.value)]
     return []
 
 
@@ -193,14 +216,14 @@ def _py_scopes(parents: Mapping[ast.AST, ast.AST], node: ast.AST) -> list[ast.AS
 
 def _py_names(
     tree: ast.Module, parents: Mapping[ast.AST, ast.AST]
-) -> dict[tuple[ast.AST, str], ast.expr]:
-    """The variables of each scope; a parameter stands for itself."""
-    pairs = ((node, pair) for node in ast.walk(tree) for pair in _py_assigned(node))
-    return {
-        (_py_scopes(parents, node)[0], target.id): value
-        for node, (target, value) in pairs
+) -> dict[tuple[ast.AST, str], list[tuple[_Point, ast.expr]]]:
+    """The values given to the variables of each scope; a parameter stands for itself."""
+    found = (assigned for node in ast.walk(tree) for assigned in _py_assigned(node))
+    return _bindings(
+        ((_py_scopes(parents, node)[0], target.id), _py_end(node), value)
+        for node, target, value in found
         if isinstance(target, ast.Name)
-    }
+    )
 
 
 def _py_imports(tree: ast.Module) -> dict[str, str]:
@@ -221,20 +244,23 @@ def _py_name(func: ast.expr) -> str:
 
 @dataclass(frozen=True)
 class _PyScope:
-    """The variables of each scope of a Python file, the node each node is in, the names the
-    file imports, and the variables already followed to reach a value."""
+    """The values given to the variables of each scope of a Python file, the node each node is
+    in, the names the file imports, and the values already followed."""
 
-    names: Mapping[tuple[ast.AST, str], ast.expr]
+    names: Mapping[tuple[ast.AST, str], Sequence[tuple[_Point, ast.expr]]]
     parents: Mapping[ast.AST, ast.AST]
     imports: Mapping[str, str]
-    seen: frozenset[tuple[ast.AST, str]] = frozenset()
+    seen: frozenset[ast.expr] = frozenset()
 
     def resolved(self, node: ast.expr) -> tuple["_PyScope", ast.expr]:
         name = node.id if isinstance(node, ast.Name) else ""
         key = _variable(self.names, _py_scopes(self.parents, node), name)
-        if key is None or key in self.seen:
+        if key is None:
             return self, node
-        return replace(self, seen=self.seen | {key}).resolved(self.names[key])
+        value = _latest(self.names[key], (node.lineno, node.col_offset))
+        if value in self.seen:
+            return self, node
+        return replace(self, seen=self.seen | {value}).resolved(value)
 
     def path(self, node: ast.expr) -> _Path:
         scope, node = self.resolved(node)
@@ -363,6 +389,14 @@ _JS_BINDS: Mapping[str, Callable[[Node], list[tuple[Node, Node]]]] = {
 }
 
 
+def _js_assigned(node: Node) -> list[tuple[Node, Node]]:
+    """The variable an assignment such as `p = ...` gives a new value."""
+    if node.type != "assignment_expression":
+        return []
+    left = syntax.field(node, "left")
+    return [(left, syntax.field(node, "right"))] if left.type == "identifier" else []
+
+
 def _js_bound(parsed: Parsed, node: Node) -> list[tuple[Node, Node]]:
     """The names a node binds with their values; a parameter stands for itself."""
     if is_function(parsed, node):
@@ -374,9 +408,24 @@ def _js_bound(parsed: Parsed, node: Node) -> list[tuple[Node, Node]]:
     return [] if binds is None else binds(node)
 
 
-def _js_names(parsed: Parsed) -> dict[tuple[int, str], Node]:
-    pairs = (pair for node in syntax.walk(parsed.root) for pair in _js_bound(parsed, node))
-    return {(next(_js_scopes(parsed, name)), parsed.text(name)): value for name, value in pairs}
+def _js_key(parsed: Parsed, declared: Container[tuple[int, str]], name: Node) -> tuple[int, str]:
+    """The variable `name` stands for: the one declared nearest, or one of its own block."""
+    text = parsed.text(name)
+    found = _variable(declared, _js_scopes(parsed, name), text)
+    return found or (next(_js_scopes(parsed, name)), text)
+
+
+def _js_names(parsed: Parsed) -> dict[tuple[int, str], list[tuple[_Point, Node]]]:
+    """The values given to the variables of each block and function, by their declarations
+    and by later assignments."""
+    nodes = list(syntax.walk(parsed.root))
+    bound = [(node, pair) for node in nodes for pair in _js_bound(parsed, node)]
+    declared = {(next(_js_scopes(parsed, name)), parsed.text(name)) for _, (name, _) in bound}
+    assigned = [(node, pair) for node in nodes for pair in _js_assigned(node)]
+    return _bindings(
+        (_js_key(parsed, declared, name), node.end_point, value)
+        for node, (name, value) in bound + assigned
+    )
 
 
 def _js_args(call: Node) -> list[Node]:
@@ -399,19 +448,22 @@ def _js_pairs(args: Sequence[Node]) -> list[Node]:
 
 @dataclass(frozen=True)
 class _JsScope:
-    """The variables of each block and function of a JavaScript or TypeScript file, and those
-    already followed."""
+    """The values given to the variables of each block and function of a JavaScript or
+    TypeScript file, and the values already followed."""
 
     parsed: Parsed
-    names: Mapping[tuple[int, str], Node]
-    seen: frozenset[tuple[int, str]] = frozenset()
+    names: Mapping[tuple[int, str], Sequence[tuple[_Point, Node]]]
+    seen: frozenset[int] = frozenset()
 
     def resolved(self, node: Node) -> tuple["_JsScope", Node]:
         name = self.parsed.text(node) if node.type == "identifier" else ""
         key = _variable(self.names, _js_scopes(self.parsed, node), name)
-        if key is None or key in self.seen:
+        if key is None:
             return self, node
-        return replace(self, seen=self.seen | {key}).resolved(self.names[key])
+        value = _latest(self.names[key], node.start_point)
+        if value.id in self.seen:
+            return self, node
+        return replace(self, seen=self.seen | {value.id}).resolved(value)
 
     def path(self, node: Node) -> _Path:
         scope, node = self.resolved(node)

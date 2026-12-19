@@ -503,3 +503,85 @@ def test_a_renamed_child_process_runner_is_followed_to_the_name_it_renames(
     source: str, expected: list[tuple[str, int, str]]
 ) -> None:
     assert found("src/a.test.ts", source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "ROOT = Path(__file__).parents[1]\n\n\ndef test_a(tmp_path):\n"
+            '    path = ROOT / "src" / "a.py"\n    text = path.read_text()\n'
+            '    path = tmp_path / "a.py"\n    path.write_text(text)\n',
+            [reads("src/a.py", 6)],
+        ),
+        (
+            'def test_a(tmp_path):\n    path = tmp_path / "a.py"\n    path.read_text()\n'
+            '    path = ROOT / "src" / "a.py"\n',
+            [],
+        ),
+        (
+            'def test_a(tmp_path):\n    path = ROOT + "/src/a.py"\n    open(path).read()\n'
+            '    path = tmp_path / "copy.py"\n',
+            [reads("/src/a.py", 3)],
+        ),
+        (
+            'def test_a(tmp_path):\n    path = tmp_path / "a.py"\n'
+            '    path = ROOT / "src" / "a.py"\n    path.read_text()\n',
+            [reads("src/a.py", 4)],
+        ),
+        (
+            'def test_a(tmp_path):\n    path = ROOT / "src" / "a.py"\n'
+            '    path = tmp_path / "a.py"\n    path.read_text()\n',
+            [],
+        ),
+        ('path = ROOT / "src"\npath = path / "a.py"\nopen(path)\n', [reads("src/a.py", 3)]),
+        (
+            'path = ROOT / "src" / "a.py"\npath = tmp_path / copy(\n    open(path).read())\n',
+            [reads("src/a.py", 3)],
+        ),
+        (
+            'for name in names:\n    if name:\n        open(p)\n    p = "src/a.py"\n',
+            [reads("src/a.py", 3)],
+        ),
+        ('def helper(p):\n    open(p)\n    p = "src/a.py"\n', []),
+    ],
+)
+def test_a_python_variable_read_stands_for_its_last_assignment_before_the_read(
+    source: str, expected: list[tuple[str, int, str]]
+) -> None:
+    assert found("tests/test_a.py", source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            'let p = "src/a.ts";\nfs.readFileSync(p);\np = path.join(os.tmpdir(), "a.ts");\n',
+            [reads("src/a.ts", 2)],
+        ),
+        ('let p = path.join(os.tmpdir(), "a.ts");\nfs.readFileSync(p);\np = "src/a.ts";\n', []),
+        (
+            'let p = join(tmpdir(), "x.ts");\np = join(__dirname, "../src/cart.ts");\n'
+            "readFileSync(p);\n",
+            [reads("../src/cart.ts", 3)],
+        ),
+        ('let p = "src/a.ts";\np = join(tmpdir(), "a.ts");\nreadFileSync(p);\n', []),
+        (
+            'let p = join(tmpdir(), "a.ts");\nif (x) { p = "src/a.ts"; }\nreadFileSync(p);\n',
+            [reads("src/a.ts", 3)],
+        ),
+        (
+            'let p = "src/a.ts";\n'
+            'test("a", () => { p = join(tmpdir(), "a.ts"); readFileSync(p); });\n',
+            [],
+        ),
+        ('let p = "src";\np = join(p, "a.ts");\nreadFileSync(p);\n', [reads("src/a.ts", 3)]),
+        ('p = "src/a.ts";\nreadFileSync(p);\n', [reads("src/a.ts", 2)]),
+        ('let p = join(tmpdir(), "a.ts");\nobj.p = "src/a.ts";\nreadFileSync(p);\n', []),
+        ('function load(p) { readFileSync(p); p = "src/a.ts"; }\n', []),
+    ],
+)
+def test_a_javascript_variable_read_stands_for_its_last_assignment_before_the_read(
+    source: str, expected: list[tuple[str, int, str]]
+) -> None:
+    assert found("src/a.test.ts", source) == expected
