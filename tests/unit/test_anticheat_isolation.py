@@ -1,10 +1,11 @@
 """Which files the `test-isolation` check scans, and how it treats a test file that does not
 parse on the branch or on the base commit."""
 
+from gauntlet import anticheat
 from tests.conftest import Repo, RunCli
 from tests.stories import only, publish, story
 
-NAME = "test-isolation"
+NAME = anticheat.TEST_ISOLATION
 GIT_TEST = (
     "import subprocess\n"
     "\n"

@@ -112,6 +112,10 @@ def test_python_calls_that_read_product_source_or_run_git_are_found(
         ("const a = b;\nconst b = a;\nreadFileSync(a);\n", []),
         ('const CART: string = "src/cart.ts";\nreadFileSync(CART);\n', [reads("src/cart.ts", 2)]),
         ("const { cart } = paths;\nreadFileSync(cart);\n", []),
+        (
+            'const CART = "src/cart.ts";\ntype CART = number;\nreadFileSync(CART);\n',
+            [reads("src/cart.ts", 3)],
+        ),
         ('execSync("git status");\n', [runs("git status")]),
         ('exec("git log", done);\n', [runs("git log")]),
         ('execFile("git", ["log"]);\n', [runs("git log")]),
