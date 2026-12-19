@@ -767,7 +767,7 @@ def test_weights_are_three_for_a_rejection_two_for_a_named_check_and_one_otherwi
         _fail("ruff E102 under Types and rules", "b#p1", "blocked"),
         _fail("ruff E103", "a#p1"),
         _fail("ruff E103 linting", "b#p1"),
-        _rejected("ruff E104", "a#p1"),
+        _rejected("ruff E104", "c#p1"),
         _fail("ruff E104", "b#p1"),
     ]
 
