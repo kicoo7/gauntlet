@@ -3,11 +3,11 @@ import posixpath
 import re
 import secrets
 import shutil
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
-from gauntlet import git_ops, locks, test_reports
+from gauntlet import git_ops, locks, rules, test_reports
 from gauntlet import plan as plan_file
 from gauntlet.config import Config
 from gauntlet.errors import UsageError
@@ -300,14 +300,31 @@ def _place_test(source: Path, target: Path, inside: Path) -> None:
     shutil.copyfile(source, target)
 
 
+def _is_rule_config(root: Path) -> Callable[[str], bool]:
+    """Whether a path is a YAML file in a folder `sgconfig.yml` names for ast-grep's rules,
+    utilities or rule tests. Such a file is rule configuration the story delivers, so it is
+    never a test-support file, even inside `__tests__`. Without `sgconfig.yml` nothing is."""
+    if not (root / rules.CONFIG_FILE).is_file():
+        return lambda _path: False
+    prefixes = tuple(f"{folder}/" for folder in rules.folders(root))
+
+    def matches(path: str) -> bool:
+        return path.startswith(prefixes) and PurePosixPath(path).suffix in (".yml", ".yaml")
+
+    return matches
+
+
+def _is_support(root: Path, promoted: frozenset[str]) -> Callable[[str], bool]:
+    """Whether a path is a test-support file that is neither promoted to product code nor
+    ast-grep rule configuration."""
+    rule_config = _is_rule_config(root)
+    return lambda path: is_test_support(path) and path not in promoted and not rule_config(path)
+
+
 def _copy_tests(context: Context, tree: Path, promoted: frozenset[str]) -> None:
     inside = tree.resolve()
-    names = dict.fromkeys(
-        [
-            *context.tests,
-            *(n for n in context.changed if is_test_support(n) and n not in promoted),
-        ]
-    )
+    is_support = _is_support(context.root, promoted)
+    names = dict.fromkeys([*context.tests, *filter(is_support, context.changed)])
     for name in names:
         try:
             _place_test(context.root / name, tree / name, inside)
@@ -344,11 +361,8 @@ def _test_and_support_at(
     root: Path, settings: Config, commit: str, promoted: frozenset[str] = frozenset()
 ) -> set[str]:
     is_test = matches_any(settings.test_globs)
-    return {
-        p
-        for p in git_ops.files_at(root, commit)
-        if is_test(p) or (is_test_support(p) and p not in promoted)
-    }
+    is_support = _is_support(root, promoted)
+    return {p for p in git_ops.files_at(root, commit) if is_test(p) or is_support(p)}
 
 
 def _run_locked_tree(
