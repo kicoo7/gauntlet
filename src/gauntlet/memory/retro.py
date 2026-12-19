@@ -107,7 +107,21 @@ def _plan_text(root: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 
 
+def _names(root: Path, branch: str) -> tuple[str, ...]:
+    """The kept branch, then HEAD's current branch when it has another name."""
+    return tuple(dict.fromkeys(filter(None, (branch, git_ops.current_branch(root)))))
+
+
+def _approved(root: Path, names: Sequence[str]) -> approvals.Approvals:
+    """The approvals of every name of the story: `given` of the kept name, then of the current."""
+    given = tuple(g for name in names for g in approvals.load(root, name).given)
+    return approvals.Approvals(items=frozenset(g.id for g in given), given=given)
+
+
 def _gather(root: Path, settings: Config, branch: str, part: int) -> _Story:
+    """The records of the story under its kept branch and HEAD's current branch; the clock, the
+    attempts and the gate run stay keyed by the kept branch."""
+    names = _names(root, branch)
     return _Story(
         settings,
         part,
@@ -116,9 +130,9 @@ def _gather(root: Path, settings: Config, branch: str, part: int) -> _Story:
         state.attempts(root, branch, part),
         gate_runs.last_pass(root, branch, part),
         _diff_lines(root, settings),
-        tuple(x for x in episodes.read_all(root) if x.branch == branch),
-        tuple(e for e in records.events(root) if e.branch == branch),
-        approvals.load(root, branch),
+        tuple(x for x in episodes.read_all(root) if x.branch in names),
+        tuple(e for e in records.events(root) if e.branch in names),
+        _approved(root, names),
         _plan_text(root),
     )
 
