@@ -384,15 +384,16 @@ def _is_stale_record(
     plan_hash: str,
     promoted: frozenset[str],
 ) -> bool:
-    """Whether `test` is a stale record from an earlier merged or squash-merged story on the
-    same branch name."""
+    """Whether `test` is a stale record: one an earlier story on the same branch name delivered
+    onto the default branch, merged into the base or squashed onto where HEAD left
+    `origin/<default branch>`. A changed plan alone never makes a record stale."""
     if _is_merged_old(root, base, test, plan_hash):
         return True
     return (
         test.plan_hash is not None
         and test.plan_hash != plan_hash
-        and not _is_ancestor(root, test.commit, "HEAD")
-        and _rebased_commit(root, settings, base, test.commit, promoted) is None
+        and base == _default_base(root, settings)
+        and _is_squash_delivered(root, settings, base, test, promoted)
     )
 
 
