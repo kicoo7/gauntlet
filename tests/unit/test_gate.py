@@ -31,6 +31,7 @@ ANTI_CHEAT = [
     "SKIP protected-files: no plan approval recorded",
     "PASS test-count: 1 test, 1 on the base commit",
     "PASS assertions-kept: no test file has fewer assertions than on the base commit",
+    "SKIP test-isolation: no changed test file",
 ]
 PLAN_CHECKS = [
     *(
@@ -383,10 +384,10 @@ def test_only_refuses_an_unknown_check(js_repo: Repo, run_cli: RunCli) -> None:
     assert result.code == 2
     assert (
         "clean-tree, secrets, no-skip-only, no-suppressions, checks-unchanged, protected-files, "
-        "test-count, assertions-kept, plan, plan-unchanged, plan-drift, part-size, "
-        "scenario-tests-locked, role-receipts, branch-name, commit-format, pr-template, lint, "
-        "rules, types, deps, deps-audit, test, coverage, crap, scenarios, mutation, unit-repeat, "
-        "bench, review-quotes, review-receipt"
+        "test-count, assertions-kept, test-isolation, plan, plan-unchanged, plan-drift, "
+        "part-size, scenario-tests-locked, role-receipts, branch-name, commit-format, "
+        "pr-template, lint, rules, types, deps, deps-audit, test, coverage, crap, scenarios, "
+        "mutation, unit-repeat, bench, review-quotes, review-receipt"
     ) in result.err.replace("'", "")
     assert result.out == ""
 

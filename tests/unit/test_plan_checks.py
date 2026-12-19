@@ -165,7 +165,7 @@ def test_a_story_that_keeps_to_its_plan_passes_every_plan_check_in_gate_order(
 
 def test_the_plan_checks_are_named_in_the_order_the_gate_runs_them() -> None:
     assert plan_checks.NAMES == ("plan", "plan-unchanged", "plan-drift", "part-size")
-    assert gate.CHECKS[8:13] == tuple(NAMES)
+    assert gate.CHECKS[9:14] == tuple(NAMES)
     assert gate.ONLY[:-2] == gate.CHECKS
     assert gate.ONLY[-2:] == ("review-quotes", "review-receipt")
 
