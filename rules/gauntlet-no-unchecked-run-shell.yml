@@ -1,0 +1,13 @@
+id: gauntlet-no-unchecked-run-shell
+language: Python
+severity: error
+message: The result of run_shell(...) is discarded, so a failed command goes unnoticed
+note: Bind the result of run_shell(...) to a name, or return it, and check its exit code.
+metadata:
+  why: run_shell never raises on a non-zero exit code, so a bare call treats a command that failed as one that worked.
+rule:
+  kind: expression_statement
+  has:
+    any:
+      - pattern: run_shell($$$ARGS)
+      - pattern: $MODULE.run_shell($$$ARGS)
