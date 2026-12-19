@@ -99,7 +99,7 @@ def test_python_calls_that_read_product_source_or_run_git_are_found(
         ('zip.file("src/cart.ts");\n', []),
         ("readFileSync();\n", []),
         ("readFileSync(`src/cart.ts`);\n", [reads("src/cart.ts")]),
-        ("readFileSync(`${dir}/cart.ts`);\n", []),
+        ("readFileSync(`${dir}/cart.ts`);\n", [reads("cart.ts")]),
         ('readFileSync("src/" + "cart.ts");\n', [reads("src/cart.ts")]),
         ('readFileSync(path.resolve(__dirname, "../src/cart.ts"));\n', [reads("../src/cart.ts")]),
         ('readFileSync(new URL("../src/cart.ts", import.meta.url));\n', [reads("../src/cart.ts")]),
@@ -378,6 +378,41 @@ def test_git_run_in_a_temporary_folder_named_by_its_options_is_no_finding(
     ],
 )
 def test_a_temporary_folder_later_in_an_f_string_or_template_does_not_hide_its_start(
+    path: str, source: str, expected: list[tuple[str, int, str]]
+) -> None:
+    assert found(path, source) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "expected"),
+    [
+        (
+            "src/a.test.ts",
+            'readFileSync(`${__dirname}/../src/cart.ts`, "utf8");\n',
+            [reads("../src/cart.ts")],
+        ),
+        ("src/a.test.ts", "readFileSync(`${tmpdir()}/src/cart.ts`);\n", []),
+        ("src/a.test.ts", "readFileSync(`${root}/src/${name}.ts`);\n", []),
+        ("tests/test_a.py", 'open(f"{ROOT}/src/a.py")\n', [reads("src/a.py")]),
+        (
+            "tests/test_a.py",
+            'ROOT = Path(__file__).parent.parent\nPath(f"{ROOT}/src/a.py").read_text()\n',
+            [reads("src/a.py", 2)],
+        ),
+        ("tests/test_a.py", 'open(f"src/{name}/a.py")\n', [reads("src/a.py")]),
+        ("tests/test_a.py", 'open(Path(f"{ROOT}/src") / "a.py")\n', [reads("src/a.py")]),
+        ("tests/test_a.py", 'open(f"{tmp_path}/src/a.py")\n', []),
+        ("tests/test_a.py", 'open(f"{ROOT}/src/a.md")\n', []),
+        ("tests/test_a.py", 'subprocess.run(["git", f"{ref}x", "log"])\n', [runs("git")]),
+        ("tests/test_a.py", 'os.system("git " + f"-C {tmp_path} log")\n', []),
+        (
+            "tests/test_a.py",
+            'os.system(f"git -C {root} log" + f" > {tmp_path}/out")\n',
+            [runs("git -C")],
+        ),
+    ],
+)
+def test_the_literal_tail_of_an_f_string_or_template_path_after_an_unknown_root_is_kept(
     path: str, source: str, expected: list[tuple[str, int, str]]
 ) -> None:
     assert found(path, source) == expected

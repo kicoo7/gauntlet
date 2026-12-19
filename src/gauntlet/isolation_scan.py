@@ -4,7 +4,8 @@ mutant of that code without running it. Python is read with `ast` and JavaScript
 with the syntax engine, so text that only stands inside a string literal is never a call.
 
 A path is followed through the variables in scope, `/`, `Path(...)`, `join(...)` and the
-literal start of a template string. One that starts at a temporary folder (`tmp_path`,
+literal text of a template string; a command line only up to the first substitution not known.
+One that starts at a temporary folder (`tmp_path`,
 `tmpdir()`, `repo.root`) or passes through a fixture or sample folder is no product file, and
 neither is a test file or a test helper; git run in one (`cwd`, `-C`) reads no product history."""
 
@@ -62,17 +63,28 @@ class Finding:
 
 @dataclass(frozen=True)
 class _Path:
-    """What is known of a path: its literal parts in order, and whether it starts at a
-    temporary folder. A path built from something unknown has no parts for that piece."""
+    """What is known of a path: its literal parts in order, whether it starts at a temporary
+    folder, and how many of the parts come before the first piece not known of a template
+    (`None`: all of them). A path built from something unknown has no parts for that piece."""
 
     parts: tuple[str, ...] = ()
     temp: bool = False
+    lead: int | None = None
+
+    @property
+    def command(self) -> tuple[str, ...]:
+        """The parts a command line is read from: those before a piece not known."""
+        return self.parts[: self.lead]
 
 
 def _joined(paths: Iterable[_Path]) -> _Path:
+    """The paths one after the other; a temporary folder after a template's piece not known
+    says nothing of where the path starts."""
     found = list(paths)
+    known = list(takewhile(lambda path: path.lead is None, found))
     parts = tuple(part for path in found for part in path.parts)
-    return _Path(parts, any(path.temp for path in found))
+    lead = None if known == found else len(_joined(known).parts) + len(found[len(known)].command)
+    return _Path(parts, any(path.temp for path in found[: len(known) + 1]), lead)
 
 
 def _opaque(text: str) -> _Path:
@@ -85,13 +97,15 @@ def _opaque(text: str) -> _Path:
 
 
 def _template(paths: Sequence[_Path]) -> _Path:
-    """A string with substitutions: its text up to the first piece not known, starting at a
-    temporary folder when that piece or one before it does. A later piece says nothing of the
-    folder `-C`, `--git-dir` or `--work-tree` names."""
-    known = len(list(takewhile(lambda path: path.parts, paths)))
-    head = _joined(paths[: known + 1])
-    lead = "".join(head.parts)
-    return _Path((lead,) if lead else (), head.temp)
+    """A string with substitutions: its text up to the first piece not known, then the literal
+    text after it as a relative path, starting at a temporary folder when that piece or one
+    before it does. A later piece says nothing of the folder `-C`, `--git-dir` or
+    `--work-tree` names, and a command line ends at the piece not known."""
+    known = len(list(takewhile(lambda path: path.parts and path.lead is None, paths)))
+    head, after = _joined(paths[: known + 1]), _joined(paths[known + 1 :])
+    tail = "".join((*head.parts[len(head.command) :], *after.parts)).lstrip("/")
+    parts = tuple(text for text in ("".join(head.command), tail) if text)
+    return _Path(parts, head.temp, len(parts) - 1 if tail else None)
 
 
 def _words(paths: Iterable[_Path]) -> _Words:
@@ -101,10 +115,10 @@ def _words(paths: Iterable[_Path]) -> _Words:
     found: list[str] = []
     for path in paths:
         last = found[-1:]
-        found += "".join(path.parts).split()
+        found += "".join(path.command).split()
         if path.temp and _GIT_DIRS & {word.rstrip("=") for word in [*last, *found[-1:]]}:
             return found, True
-        if not path.parts:
+        if not path.command:
             break
     return found, False
 
