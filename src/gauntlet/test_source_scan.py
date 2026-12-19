@@ -219,11 +219,15 @@ def _py_finding(call: ast.Call, scope: _PyScope, product: _Product) -> Finding |
     return None
 
 
-def _python(path: str, source: str, product: _Product) -> list[Finding]:
+def _py_tree(path: str, source: str) -> ast.Module:
     try:
-        tree = ast.parse(source, filename=path)
+        return ast.parse(source, filename=path)
     except SyntaxError as error:
         raise ParseError(path, error.lineno or 1) from error
+
+
+def _python(path: str, source: str, product: _Product) -> list[Finding]:
+    tree = _py_tree(path, source)
     scope = _PyScope(_py_names(tree))
     calls = (node for node in ast.walk(tree) if isinstance(node, ast.Call))
     found = [finding for call in calls if (finding := _py_finding(call, scope, product))]
@@ -285,9 +289,14 @@ class _JsScope:
             return _js_literal(scope.parsed, node)
         if node.type == "binary_expression":
             return _joined(scope.path(side) for side in node.named_children)
-        if node.type in _JS_CALLS and _js_callee(scope.parsed, node)[0] in _JS_JOINS:
-            return _joined(scope.path(arg) for arg in _js_args(node))
+        if node.type in _JS_CALLS:
+            return scope.call(node)
         return _opaque(scope.parsed.text(node))
+
+    def call(self, node: Node) -> _Path:
+        if _js_callee(self.parsed, node)[0] in _JS_JOINS:
+            return _joined(self.path(arg) for arg in _js_args(node))
+        return _opaque(self.parsed.text(node))
 
     def words(self, node: Node) -> list[str]:
         scope, node = self.resolved(node)
