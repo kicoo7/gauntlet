@@ -415,13 +415,20 @@ def _js_key(parsed: Parsed, declared: Container[tuple[int, str]], name: Node) ->
     return found or (next(_js_scopes(parsed, name)), text)
 
 
+def _js_found(
+    nodes: Iterable[Node], find: Callable[[Node], list[tuple[Node, Node]]]
+) -> list[tuple[Node, tuple[Node, Node]]]:
+    """Each node with each (name, value) pair `find` gives for it."""
+    return [(node, pair) for node in nodes for pair in find(node)]
+
+
 def _js_names(parsed: Parsed) -> dict[tuple[int, str], list[tuple[_Point, Node]]]:
     """The values given to the variables of each block and function, by their declarations
     and by later assignments."""
     nodes = list(syntax.walk(parsed.root))
-    bound = [(node, pair) for node in nodes for pair in _js_bound(parsed, node)]
+    bound = _js_found(nodes, partial(_js_bound, parsed))
     declared = {(next(_js_scopes(parsed, name)), parsed.text(name)) for _, (name, _) in bound}
-    assigned = [(node, pair) for node in nodes for pair in _js_assigned(node)]
+    assigned = _js_found(nodes, _js_assigned)
     return _bindings(
         (_js_key(parsed, declared, name), node.end_point, value)
         for node, (name, value) in bound + assigned
