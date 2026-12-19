@@ -153,7 +153,7 @@ def test_a_story_that_keeps_to_its_plan_passes_every_plan_check_in_gate_order(
 
     shown = check_lines(result)
     assert result.code == 0
-    assert shown[8:13] == [
+    assert shown[9:14] == [
         "PASS plan: 2 scenarios, 2 tasks in 1 part",
         "PASS plan-unchanged: the scenarios and tasks are as the user approved",
         "PASS plan-drift: 3 changed files, each one listed by a task of part 1 or a new test file",
