@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import shlex
@@ -7,6 +8,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -133,7 +135,7 @@ def cache(repo: Repo) -> list[str]:
 
 def entry(repo: Repo, commit: str, chosen: Config | None = None) -> Path:
     cfg = chosen if chosen is not None else config.load(repo.root)
-    return baseline.cache_file(repo.root, commit, baseline.config_hash(cfg))
+    return baseline.cache_file(repo.root, commit, baseline.config_hash(cfg, repo.root))
 
 
 def stored(repo: Repo, commit: str, chosen: Config | None = None) -> dict[str, object]:
@@ -676,7 +678,9 @@ def test_a_tree_that_cannot_be_created_leaves_types_and_imports_unmeasured(
 def test_the_tree_is_removed_when_measuring_breaks_off(
     js_repo: Repo, monkeypatch: pytest.MonkeyPatch, created: list[str]
 ) -> None:
-    def broken(text: str, root: Path, origin: Path | None = None) -> list[type_reports.Diagnostic]:
+    def broken(
+        text: str, root: Path, origin: Path | None = None, dep_dirs: Sequence[str] = ()
+    ) -> list[type_reports.Diagnostic]:
         raise RuntimeError(f"cannot read the output in {root}")
 
     base = publish(js_repo, JS_BASE)
@@ -699,7 +703,7 @@ def test_the_cache_file_holds_every_part_with_its_totals(js_repo: Repo) -> None:
     assert stored(js_repo, base) == {
         "schema": 2,
         "sha": base,
-        "configHash": baseline.config_hash(with_types),
+        "configHash": baseline.config_hash(with_types, js_repo.root),
         "seconds": found.seconds,
         "tests": {
             "files": [
@@ -797,10 +801,10 @@ def test_a_cache_of_other_settings_is_ignored_and_replaced(
     measured = baseline.load(repo.root, after, base)
     cached = baseline.load(repo.root, after, base)
 
-    assert baseline.config_hash(after) != baseline.config_hash(before)
+    assert baseline.config_hash(after, repo.root) != baseline.config_hash(before, repo.root)
     assert (measured.cached, cached.cached) == (False, True)
     assert len(created) == 2
-    assert stored(repo, base, after)["configHash"] == baseline.config_hash(after)
+    assert stored(repo, base, after)["configHash"] == baseline.config_hash(after, repo.root)
     assert cache(repo) == sorted([entry(repo, base, before).name, entry(repo, base, after).name])
 
 
@@ -1181,8 +1185,6 @@ def test_tampering_any_part_or_deleting_the_seal_forces_remeasure(
     forged["tests"] = {"files": [], "totals": {"tests": 0, "assertions": 0}}
     path.write_text(json.dumps(forged), encoding="utf-8")
     payload = {key: value for key, value in forged.items() if key != "seconds"}
-    import hashlib
-
     seal.write_text(hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest())
     after_forged_tests = baseline.load(js_repo.root, chosen, base)
 
@@ -1202,6 +1204,9 @@ def test_linked_worktrees_share_the_cached_baseline(js_repo: Repo, created: list
     chosen = settings(js_repo)
     first = baseline.load(js_repo.root, chosen, base)
     linked = js_repo.linked_worktree("feat/linked")
+    # The linked worktree shares the dependency folder of the main one, so its dependency
+    # state is the same and so is its cache entry.
+    (linked / js_repo.dep_dir).symlink_to(js_repo.root / js_repo.dep_dir)
 
     second = baseline.load(linked, chosen, base)
 
@@ -1262,3 +1267,200 @@ def test_baseline_types_run_omits_uv_no_sync_when_venv_is_not_linked(
 
     assert found.types == BaseTypes(())
     assert log.read_text(encoding="utf-8").splitlines() == ["unset"]
+
+
+def _resealed(path: Path, change: Callable[[dict[str, object]], object]) -> None:
+    """Change the cache file at `path` and write the seal its changed content would get, the
+    way a forger who knows how the seal is made would."""
+    record = json.loads(path.read_text(encoding="utf-8"))
+    change(record)
+    counted = [file for file in _test_files(record) if "error" not in file]
+    cast(dict[str, object], record["tests"])["totals"] = {
+        "tests": sum(cast(int, file["tests"]) for file in counted),
+        "assertions": sum(cast(int, file["assertions"]) for file in counted),
+    }
+    path.write_text(json.dumps(record), encoding="utf-8")
+    payload = {key: value for key, value in record.items() if key != "seconds"}
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    path.with_suffix(".sha256").write_text(digest, encoding="utf-8")
+
+
+def _test_files(record: dict[str, object]) -> list[dict[str, object]]:
+    return cast(dict[str, list[dict[str, object]]], record["tests"])["files"]
+
+
+def _fewer_tests_in_tax(record: dict[str, object]) -> None:
+    for file in _test_files(record):
+        if file["path"] == "src/tax.spec.tsx":
+            file.update(tests=1, names=["tax > adds the tax"], skipped=[])
+
+
+def _without_old_test(record: dict[str, object]) -> None:
+    files = _test_files(record)
+    files[:] = [file for file in files if file["path"] != "src/old.test.ts"]
+
+
+OLD_TEST = 'test("stays", () => {\n  expect(1).toBe(1);\n});\n'
+
+
+def test_s10_cached_baseline_skips_untouched_blobs_and_catches_forged_touched_test(
+    js_repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = publish(js_repo, {**JS_BASE, "src/old.test.ts": OLD_TEST})
+    chosen = settings(js_repo)
+    measured = baseline.load(js_repo.root, chosen, base)
+    files = git_ops.files_at(js_repo.root, base)
+    path = entry(js_repo, base, chosen)
+    read: list[list[str]] = []
+    real = git_ops.read_blobs
+
+    def counted(root: Path, blobs: Sequence[str]) -> list[bytes]:
+        read.append(list(blobs))
+        return real(root, blobs)
+
+    monkeypatch.setattr(git_ops, "read_blobs", counted)
+    touched = ["src/tax.spec.tsx", "src/cart.ts", "src/added.test.ts"]
+
+    whole = baseline.load(js_repo.root, chosen, base)
+    one = baseline.load(js_repo.root, chosen, base, touched=touched)
+
+    assert (whole.cached, one.cached) == (True, True)
+    assert one == replace(measured, cached=True)
+    assert read == [[files["src/tax.spec.tsx"]]]
+
+    _resealed(path, _fewer_tests_in_tax)
+    forged_touched = baseline.load(js_repo.root, chosen, base, touched=touched)
+    _resealed(path, _without_old_test)
+    dropped_untouched = baseline.load(js_repo.root, chosen, base, touched=touched)
+    _resealed(path, _without_old_test)
+    dropped_whole = baseline.load(js_repo.root, chosen, base)
+
+    assert [found.cached for found in (forged_touched, dropped_untouched, dropped_whole)] == [
+        False,
+        False,
+        False,
+    ]
+    assert dropped_whole.tests == measured.tests
+
+
+def test_s10_the_gate_loads_the_baseline_with_the_paths_the_branch_touched(
+    js_repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = publish(js_repo, {**JS_BASE, ".gauntlet.json": "{}\n"})
+    js_repo.story_branch()
+    js_repo.write("src/tax.spec.tsx", JS_BASE["src/tax.spec.tsx"] + "// touched\n")
+    js_repo.git("mv", "src/rates.ts", "src/rate.ts")
+    js_repo.git("rm", "--quiet", "tools/check_types.py")
+    js_repo.commit("Touch one test file")
+    asked: list[Sequence[str] | None] = []
+    real = baseline.load
+
+    def spy(
+        root: Path,
+        chosen: Config,
+        base_sha: str,
+        fresh: bool = False,
+        touched: Sequence[str] | None = None,
+    ) -> baseline.Baseline:
+        asked.append(touched)
+        return real(root, chosen, base_sha, fresh, touched=touched)
+
+    monkeypatch.setattr(baseline, "load", spy)
+
+    result = run_cli("gate", "--only", "test-count", cwd=js_repo.root)
+
+    assert result.out.splitlines()[0].startswith(f"baseline {base[:12]}: measured in ")
+    assert [sorted(touched or ()) for touched in asked] == [
+        ["src/rate.ts", "src/rates.ts", "src/tax.spec.tsx", "tools/check_types.py"]
+    ]
+
+
+def test_s11_cache_keys_on_dep_state_and_scales_with_worktrees(
+    js_repo: Repo, created: list[str]
+) -> None:
+    base = publish(js_repo, JS_BASE)
+    chosen = settings(js_repo)
+    root = js_repo.root
+    keyed = baseline.config_hash(chosen, root)
+    baseline.load(root, chosen, base)
+
+    shared = js_repo.linked_worktree("feat/shared")
+    (shared / "node_modules").symlink_to(root / "node_modules")
+    elsewhere = root.parent / "elsewhere"
+    js_repo.git("worktree", "add", "-b", "feat/elsewhere", str(elsewhere), "origin/main")
+    shutil.copytree(root / "node_modules", root.parent / "other-deps")
+    (elsewhere / "node_modules").symlink_to(root.parent / "other-deps")
+    bare = root.parent / "bare"
+    js_repo.git("worktree", "add", "-b", "feat/bare", str(bare), "origin/main")
+
+    assert baseline.config_hash(chosen, shared) == keyed
+    assert baseline.load(shared, chosen, base).cached is True
+    assert baseline.config_hash(chosen, elsewhere) != keyed
+    assert [baseline.load(elsewhere, chosen, base).cached for _ in range(2)] == [False, True]
+    assert baseline.config_hash(chosen, bare) == baseline.config_hash(chosen)
+
+    (shared / "package-lock.json").write_text('{"lockfileVersion": 3}\n', encoding="utf-8")
+    locked = baseline.config_hash(chosen, shared)
+    assert [baseline.load(shared, chosen, base).cached for _ in range(2)] == [False, True]
+    (shared / "package-lock.json").write_text('{"lockfileVersion": 2}\n', encoding="utf-8")
+    relocked = baseline.config_hash(chosen, shared)
+
+    assert len({keyed, locked, relocked, baseline.config_hash(chosen, elsewhere)}) == 4
+    assert baseline.load(shared, chosen, base).cached is False
+    assert baseline.load(root, chosen, base).cached is True
+    assert len(created) == 4
+
+
+def test_s11_cache_retention_scales_with_active_linked_worktrees(repo: Repo) -> None:
+    base = repo.head()
+    for index in range(6):
+        folder = str(repo.root.parent / f"wt{index}")
+        repo.git("worktree", "add", "-b", f"feat/wt{index}", folder, "origin/main")
+    # Seven worktrees keep 7 + KEPT - 1 = 11 baselines, so none evicts another's.
+    others = [aged(repo, f"baseline-{age:x}{UNKNOWN[1:]}.json", age) for age in range(1, 12)]
+
+    baseline.load(repo.root, config.Config(), base)
+
+    assert cache(repo) == sorted(
+        [entry(repo, base, config.Config()).name, *[other.name for other in others[:10]]]
+    )
+
+
+def test_cached_tests_that_could_not_be_read_are_used_until_they_can_be_read(
+    js_repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_blobs(root: Path, blobs: Sequence[str]) -> list[bytes]:
+        raise UsageError("no blobs")
+
+    base = publish(js_repo, JS_BASE)
+    chosen = settings(js_repo)
+    with monkeypatch.context() as patched:
+        patched.setattr(git_ops, "read_blobs", no_blobs)
+        unread = baseline.load(js_repo.root, chosen, base)
+        still_unread = baseline.load(js_repo.root, chosen, base, touched=["src/tax.spec.tsx"])
+
+    readable = baseline.load(js_repo.root, chosen, base)
+
+    assert unread.tests == BaseTests(unmeasured="no blobs")
+    assert (unread.cached, still_unread.cached, readable.cached) == (False, True, False)
+    assert readable.tests.unmeasured is None
+
+
+def test_dep_digest_is_empty_for_a_checkout_without_lockfiles_or_dependency_folders(
+    tmp_path: Path,
+) -> None:
+    assert baseline.dep_digest(tmp_path, ("node_modules", ".venv")) == ""
+
+
+def test_dep_digest_does_not_depend_on_the_order_of_the_dependency_folders(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / ".venv").mkdir()
+    (tmp_path / ".venv" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+
+    forward = baseline.dep_digest(tmp_path, ("node_modules", ".venv"))
+    backward = baseline.dep_digest(tmp_path, (".venv", "node_modules"))
+
+    assert forward == backward
+    assert forward != baseline.dep_digest(tmp_path, ("node_modules",))

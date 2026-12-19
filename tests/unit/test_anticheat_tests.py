@@ -1,4 +1,5 @@
 import json
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -348,7 +349,13 @@ def test_a_file_the_syntax_engine_does_not_read_is_no_test_file(
 def test_tests_that_could_not_be_measured_on_the_base_commit_fail_the_check(
     js_repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch, check: str
 ) -> None:
-    def unmeasured(root: Path, settings: Config, base_sha: str, fresh: bool = False) -> Baseline:
+    def unmeasured(
+        root: Path,
+        settings: Config,
+        base_sha: str,
+        fresh: bool = False,
+        touched: Sequence[str] | None = None,
+    ) -> Baseline:
         no = "not measured"
         tests = BaseTests(unmeasured="git ls-tree failed: not a tree")
         return Baseline(base_sha, False, 0.0, tests, BaseTypes(unmeasured=no), BaseImports())

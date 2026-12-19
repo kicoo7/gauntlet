@@ -2,10 +2,10 @@ import json
 import tempfile
 from pathlib import Path
 
-from gauntlet import config, gate_checks, quality, type_checks
+from gauntlet import config, gate_checks, quality, type_checks, type_reports
 from gauntlet.anticheat import Scope
 from gauntlet.baseline import BaseTypes
-from tests.conftest import Repo, RunCli, check_lines
+from tests.conftest import Repo, RunCli, check_lines, run_git
 from tests.stories import checks, only, publish, story
 from tests.tools import TYPE_CHECKER, settings
 
@@ -257,3 +257,24 @@ def test_a_run_that_did_not_load_the_baseline_is_judged_by_the_exit_code(js_repo
         "could not be measured, the baseline was not loaded)"
     )
     assert (compared.status, compared.detail) == ("pass", "1 error, none new")
+
+
+def test_s13_external_dep_symlink_fingerprint_and_clone_link_paths(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    bad = js_repo.root / "node_modules" / "badlib" / "index.d.ts"
+    bad.parent.mkdir(parents=True)
+    bad.write_text("export type X = Missing;\n", encoding="utf-8")
+    error = f"{bad.resolve()}(1,1): error TS2304: Cannot find name 'Missing'."
+    publish(js_repo, settings(commands={"types": f'echo "{error}" && exit 1'}))
+    linked = js_repo.linked_worktree()
+    (linked / "node_modules").symlink_to(js_repo.root / "node_modules")
+    (linked / "src/tax.ts").write_text("export const tax = 0.2;\n", encoding="utf-8")
+    run_git(linked, "add", "src/tax.ts")
+    run_git(linked, "commit", "--message", "Add the tax")
+
+    result = run_cli("gate", "--only", "types", cwd=linked)
+
+    assert check_lines(result) == ["PASS types: 1 error, none new"]
+    found = type_reports.diagnostics(error, linked, dep_dirs=("node_modules",))
+    assert type_reports.fingerprint(found) == ["node_modules/badlib/index.d.ts: TS2304"]

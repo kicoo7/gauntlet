@@ -11,7 +11,8 @@ from typing import cast
 
 import pytest
 
-from gauntlet import gate, gate_checks, harden, scenarios, workers
+from gauntlet import baseline, gate, gate_checks, git_ops, harden, scenarios, workers
+from gauntlet.config import Config
 from gauntlet.errors import UsageError
 from gauntlet.plan import Absent
 from gauntlet.plan_checks import Story
@@ -414,7 +415,13 @@ def test_json_prints_one_object_and_keeps_the_next_line_on_stderr(
     assert payload == {
         "ok": False,
         "base": fork,
-        "baseline": {"sha": fork, "cached": False},
+        "baseline": {
+            "sha": fork,
+            "cached": False,
+            "unmeasured": {
+                "types": "commands.types printed no error the gate can read and exited with code 2"
+            },
+        },
         "tier": {"level": 1, "files": []},
         "checks": [
             {
@@ -718,6 +725,58 @@ def test_background_child_writing_late_output_after_parent_exit_is_captured(
     assert "late-1" in ran.output
     assert "late-2" in ran.output
     assert elapsed < 5.0
+
+
+def test_s12_unmeasured_baseline_parts_are_shown_and_dead_cache_path_removed(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    base = story(js_repo, types="echo 'tsc: not found'; exit 127")
+    reason = "commands.types printed no error the gate can read and exited with code 127"
+
+    text = run_cli("gate", cwd=js_repo.root)
+    as_json = run_cli("gate", "--json", cwd=js_repo.root)
+
+    assert re.fullmatch(
+        rf"baseline {base[:12]}: measured in \d+\.\ds \(unmeasured: types\)",
+        text.out.splitlines()[0],
+    )
+    assert json.loads(as_json.out)["baseline"] == {
+        "sha": base,
+        "cached": True,
+        "unmeasured": {"types": reason},
+    }
+    assert "/.gauntlet/cache/" not in git_ops.LOCAL_PATHS
+    assert not git_ops.is_local_path(".gauntlet/cache/baseline.json")
+
+
+def test_the_gate_loads_the_baseline_with_each_path_changed_deleted_or_renamed_away(
+    repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("docs/kept.md", "docs/old.md", "docs/gone.md"):
+        repo.write(name, f"# {name}\n\nA page long enough for git to see it renamed.\n")
+    story(repo)
+    repo.write("docs/kept.md", "# Kept\n")
+    repo.git("mv", "docs/old.md", "docs/new.md")
+    repo.git("rm", "--quiet", "docs/gone.md")
+    repo.commit("Touch the docs")
+    asked: list[Sequence[str] | None] = []
+    real = baseline.load
+
+    def spy(
+        root: Path,
+        chosen: Config,
+        base_sha: str,
+        fresh: bool = False,
+        touched: Sequence[str] | None = None,
+    ) -> baseline.Baseline:
+        asked.append(touched)
+        return real(root, chosen, base_sha, fresh, touched=touched)
+
+    monkeypatch.setattr(baseline, "load", spy)
+
+    run_cli("gate", "--only", "test-count", cwd=repo.root)
+
+    assert asked == [("docs/gone.md", "docs/kept.md", "docs/new.md", "docs/old.md", repo.source)]
 
 
 type _Behave = Callable[[str], gate_checks.Result | None]

@@ -24,7 +24,6 @@ LOCAL_PATHS = (
     "/.gauntlet/approvals.json",
     "/.gauntlet/review.json",
     "/.gauntlet/pr.md",
-    "/.gauntlet/cache/",
     "/.gauntlet/qa/",
 )
 SCRUBBED_GIT_ENV = (
@@ -697,15 +696,36 @@ def _merge_dir(source: Path, target: Path) -> bool:
     return changed
 
 
-def _copy_one(source: Path, target: Path, home: Path, inside: Path) -> bool:
-    if not source.exists() or not source.resolve().is_relative_to(home):
+def main_worktree(root: Path) -> Path:
+    """The main worktree of the clone the checkout at `root` belongs to, or `root` itself when
+    the clone has none (a bare clone) or git cannot say."""
+    listed = try_git("worktree", "list", "--porcelain", cwd=root) or ""
+    first = listed.split("\n\n", 1)[0].splitlines()
+    if not first or "bare" in first or not first[0].startswith("worktree "):
+        return root.resolve()
+    return Path(first[0].removeprefix("worktree ")).resolve()
+
+
+def _readable(root: Path, name: str, homes: Sequence[Path]) -> bool:
+    """Whether the local path `name` exists and lies inside the checkout, read without
+    following links so a "../" never leaves it, and any link on the way leads into `homes`."""
+    home = homes[0]
+    if not Path(os.path.normpath(home / name)).is_relative_to(home) or not (root / name).exists():
         return False
+    return any((root / name).resolve().is_relative_to(folder) for folder in homes)
+
+
+def _into_existing(source: Path, target: Path) -> bool:
+    # Only a folder merges into a folder the tree already has; anything else is kept as it is.
+    merges = source.is_dir() and target.is_dir() and not target.is_symlink()
+    return merges and _merge_dir(source, target)
+
+
+def _copy_one(source: Path, target: Path, inside: Path) -> bool:
     if not existing_parent(target.parent).resolve().is_relative_to(inside):
         return False
     if os.path.lexists(target):
-        if source.is_dir() and target.is_dir() and not target.is_symlink():
-            return _merge_dir(source, target)
-        return False
+        return _into_existing(source, target)
     target.parent.mkdir(parents=True, exist_ok=True)
     if source.is_dir():
         shutil.copytree(source, target, symlinks=True)
@@ -717,9 +737,15 @@ def _copy_one(source: Path, target: Path, home: Path, inside: Path) -> bool:
 def copy_local(root: Path, tree: Path, link_paths: Sequence[str]) -> list[str]:
     """Copy each local file or folder of `link_paths` that the checkout at `root` has into the
     throwaway tree, and return the ones copied. Existing folders are merge-copied without
-    overwriting tracked files, and nothing is read or written through a link outside the tree."""
-    home, inside = root.resolve(), tree.resolve()
-    return [name for name in link_paths if _copy_one(root / name, tree / name, home, inside)]
+    overwriting tracked files. A path must lie inside the checkout, and a link there is
+    followed only into the checkout or the clone's main worktree (where a linked worktree
+    often links its local files from); nothing is written through a link outside the tree."""
+    homes, inside = (root.resolve(), main_worktree(root)), tree.resolve()
+    return [
+        name
+        for name in link_paths
+        if _readable(root, name, homes) and _copy_one(root / name, tree / name, inside)
+    ]
 
 
 def create_tree(

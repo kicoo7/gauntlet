@@ -38,7 +38,7 @@ def test_exclude_local_paths_appends_once_and_keeps_what_was_there(repo: Repo) -
     assert once == (
         "*.log\n/.gauntlet/qa/\nscratch\n"
         "/.gauntlet/plan.md\n/.gauntlet/approvals.json\n/.gauntlet/review.json\n"
-        "/.gauntlet/pr.md\n/.gauntlet/cache/\n"
+        "/.gauntlet/pr.md\n"
     )
     assert exclude.read_text(encoding="utf-8") == once
     assert (repo.root / ".gitignore").read_text(encoding="utf-8") == ignore_file
@@ -1277,3 +1277,73 @@ def test_tree_create_prints_export_env_on_stderr_when_venv_is_linked(
     assert "export the variables above" in created.next_lines[0]
     assert run_cli("tree", "remove", "pyt", cwd=python_repo.root).code == 0
     assert not (tree.parent / ".pyt.py").exists()
+
+
+def test_s13_external_dep_symlink_fingerprint_and_clone_link_paths(
+    repo: Repo, tmp_path: Path
+) -> None:
+    repo.write(".env.local", "KEY=main\n")
+    repo.write("secret.txt", "main secret\n")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside\n", encoding="utf-8")
+    linked = repo.linked_worktree()
+    (linked / ".env.local").symlink_to(repo.root / ".env.local")
+    (linked / "external.txt").symlink_to(outside)
+    tree = tmp_path / "trees" / "tree"
+    tree.mkdir(parents=True)
+    traversals = [f"../{repo.root.name}/secret.txt", f"sub/../../{repo.root.name}/secret.txt"]
+
+    copied = git_ops.copy_local(linked, tree, [".env.local", "external.txt", *traversals])
+
+    assert copied == [".env.local"]
+    assert (tree / ".env.local").read_text(encoding="utf-8") == "KEY=main\n"
+    assert not (tree / ".env.local").is_symlink()
+    assert not os.path.lexists(tree / "external.txt")
+    assert not (tmp_path / "trees" / repo.root.name).exists()
+    assert sorted(path.name for path in tree.iterdir()) == [".env.local"]
+
+
+def test_main_worktree_is_the_first_worktree_or_the_checkout_itself(
+    repo: Repo, tmp_path: Path
+) -> None:
+    linked = repo.linked_worktree()
+    outside = tmp_path / "not-a-repo"
+    outside.mkdir()
+
+    assert git_ops.main_worktree(linked) == repo.root.resolve()
+    assert git_ops.main_worktree(repo.root) == repo.root.resolve()
+    assert git_ops.main_worktree(repo.origin) == repo.origin.resolve()
+    assert git_ops.main_worktree(outside) == outside.resolve()
+
+
+def test_main_worktree_of_a_worktree_of_a_bare_clone_is_that_worktree(
+    repo: Repo, tmp_path: Path
+) -> None:
+    linked = tmp_path / "from-bare"
+    run_git(repo.origin, "worktree", "add", str(linked), "main")
+
+    assert git_ops.main_worktree(linked) == linked.resolve()
+
+
+def test_copy_local_names_a_folder_it_merged_into_and_never_mixes_a_file_with_a_folder(
+    repo: Repo, tmp_path: Path
+) -> None:
+    tree = tmp_path / "tree"
+    for name in ("merged/tracked.txt", "full/a.txt", "file-here"):
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text("of the commit\n", encoding="utf-8")
+    (tree / "folder-here").mkdir()
+    repo.write("merged/tracked.txt", "local\n")
+    repo.write("merged/new.txt", "new\n")
+    repo.write("full/a.txt", "local\n")
+    repo.write("folder-here", "a local file\n")
+    repo.write("file-here/inner.txt", "a local folder\n")
+
+    copied = git_ops.copy_local(repo.root, tree, ["merged", "full", "folder-here", "file-here"])
+
+    assert copied == ["merged"]
+    assert (tree / "merged/tracked.txt").read_text(encoding="utf-8") == "of the commit\n"
+    assert (tree / "merged/new.txt").read_text(encoding="utf-8") == "new\n"
+    assert (tree / "full/a.txt").read_text(encoding="utf-8") == "of the commit\n"
+    assert list((tree / "folder-here").iterdir()) == []
+    assert (tree / "file-here").read_text(encoding="utf-8") == "of the commit\n"

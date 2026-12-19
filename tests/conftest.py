@@ -265,7 +265,9 @@ class Result(NamedTuple):
         return [line for line in self.err.splitlines() if line.startswith("next: ")]
 
 
-_BASELINE_LINE = re.compile(r"baseline [0-9a-f]{12}: (cached|measured in \d+\.\ds)")
+_BASELINE_LINE = re.compile(
+    r"baseline [0-9a-f]{12}: (cached|measured in \d+\.\ds)(?: \(unmeasured: [a-z, ]+\))?"
+)
 _TIER_LINE = re.compile(r"tier [012]: ")
 _CAPS_LINE = re.compile(r"caps from |built-in caps: ")
 
