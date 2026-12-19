@@ -157,19 +157,25 @@ def _item(args: argparse.Namespace) -> str:
     return item
 
 
+def _refuse_stray_part(args: argparse.Namespace) -> None:
+    if args.part is not None and args.item != "extend-caps":
+        raise UsageError("--part goes with approve extend-caps only")
+
+
 def _approve(args: argparse.Namespace) -> Outcome:
     root = config.repo_root()
     settings = config.load(root)
     branch = _approval_branch(root, settings)
     head = git_ops.git("rev-parse", "HEAD", cwd=root).strip()
-    if args.part is not None and args.item != "extend-caps":
-        raise UsageError("--part goes with approve extend-caps only")
+    _refuse_stray_part(args)
     if args.item == "plan" and args.scenario is None:
         return _approve_plan(root, settings, branch, head)
     if args.item == "extend-caps" and args.scenario is None:
         return _extend_caps(root, branch, head, args.part)
     item = _item(args)
     approvals.approve_item(root, branch, item, head)
+    if item.startswith(approvals.UNLOCK_TEST):
+        locks.forget_corrections(root, branch, item)
     print(f"approved {item} on '{branch}' at {head[:12]}", flush=True)
     return Outcome(EXIT_OK, f"run {PROG} gate again, it lists the approval under Approvals used")
 

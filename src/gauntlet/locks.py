@@ -18,7 +18,9 @@ files leaves every test and test-support file as the recorded correction did.
 A rebase onto a newer base commit keeps the approval: it then counts from the commit of HEAD's
 history that makes the same change as A, with the same test and test-support files. Each
 recorded correction is mirrored in `corrections.json` in the git directory, which no checkout
-shows, and the mirror wins over what `.gauntlet/approvals.json` says of it."""
+shows, and the mirror wins over what `.gauntlet/approvals.json` says of it. A new approval of
+the same id, given with `gauntlet-next approve`, drops its mirrored correction; a hand edit of
+`.gauntlet/approvals.json` drops nothing."""
 
 import hashlib
 import json
@@ -629,6 +631,18 @@ def _mirror_correction(root: Path, branch: str, given: Given, correction: str, t
         records = _mirror(root)
         records[branch] = [*_mirror_entries(records, branch), entry]
         atomic.write(_mirror_file(root), json.dumps(records, indent=2) + "\n")
+
+
+def forget_corrections(root: Path, branch: str, item: str) -> None:
+    """Drop the corrections mirrored for the approval id `item` on the branch: the user
+    approved it again, so the new approval allows a new correction."""
+    with atomic.exclusive(git_ops.state_dir(root) / approvals.LOCK_FILE):
+        records = _mirror(root)
+        entries = _mirror_entries(records, branch)
+        kept = [entry for entry in entries if entry.get("id") != item]
+        if len(kept) < len(entries):
+            records[branch] = kept
+            atomic.write(_mirror_file(root), json.dumps(records, indent=2) + "\n")
 
 
 def _mirrored(root: Path, branch: str | None, given: Given) -> Given:
