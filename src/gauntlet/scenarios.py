@@ -441,17 +441,18 @@ def _summary(found: Sequence[Scenario], unloaded: Sequence[str]) -> str:
 
 def _group_by_lock(
     found: Sequence[Scenario],
-    by_scenario: Mapping[str, tuple[str | None, tuple[str, ...]]],
+    by_scenario: Mapping[str, tuple[tuple[str, tuple[str, ...]], ...]],
 ) -> list[tuple[str | None, list[Scenario], tuple[str, ...]]]:
+    """(lock commit, its scenarios, their locked test files) groups: a scenario joins the group
+    of each of its lock points, or the `None` group, run as HEAD holds it, without one."""
     groups: dict[str | None, list[Scenario]] = {}
     files: dict[str | None, list[str]] = {}
+    unlocked: tuple[tuple[str | None, tuple[str, ...]], ...] = ((None, ()),)
     for scenario in found:
-        point = by_scenario.get(scenario.id)
-        sha = point[0] if point is not None else None
-        groups.setdefault(sha, []).append(scenario)
-        if point is not None and sha is not None:
-            files.setdefault(sha, []).extend(point[1])
-    return [(sha, items, tuple(dict.fromkeys(files.get(sha, ())))) for sha, items in groups.items()]
+        for sha, point_files in by_scenario.get(scenario.id) or unlocked:
+            groups.setdefault(sha, []).append(scenario)
+            files.setdefault(sha, []).extend(point_files)
+    return [(sha, items, tuple(dict.fromkeys(files[sha]))) for sha, items in groups.items()]
 
 
 def _locked_helpers(
@@ -546,8 +547,8 @@ def _prove(story: Story, found: Sequence[Scenario], line: str) -> Result:
         ]
         unloaded += _unloaded_entries(group_scenarios, head, base)
     if reasons:
-        return Result(NAME, "fail", "; ".join(reasons), approvals=used)
-    return Result(NAME, "pass", _summary(found, unloaded), approvals=used)
+        return Result(NAME, "fail", "; ".join(dict.fromkeys(reasons)), approvals=used)
+    return Result(NAME, "pass", _summary(found, list(dict.fromkeys(unloaded))), approvals=used)
 
 
 def _wanted(plan: Plan, part: int | None) -> tuple[list[Scenario], str | None]:
