@@ -26,27 +26,10 @@ _FIXTURE_DIRS = frozenset(
     {"fixtures", "fixture", "__fixtures__", "samples", "sample", "testdata", "__snapshots__"}
 )
 _TEMP = re.compile(r"tmp|temp|(?:^|_)repo\.root\b", re.IGNORECASE)
-_GIT_RUNNERS = frozenset(
-    {
-        "run",
-        "call",
-        "check_call",
-        "check_output",
-        "Popen",
-        "system",
-        "popen",
-        "getoutput",
-        "getstatusoutput",
-        "exec",
-        "execSync",
-        "execFile",
-        "execFileSync",
-        "spawn",
-        "spawnSync",
-        "execa",
-        "execaSync",
-    }
-)
+_PY_RUNNERS = ("run", "call", "check_call", "check_output", "Popen", "system", "popen")
+_PY_SHELLS = ("getoutput", "getstatusoutput")
+_JS_RUNNERS = ("exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync")
+_GIT_RUNNERS = frozenset((*_PY_RUNNERS, *_PY_SHELLS, *_JS_RUNNERS, "execa", "execaSync"))
 _PY_SOURCE = frozenset({"getsource", "getsourcelines", "getsourcefile"})
 _PY_READS = frozenset({"read_text", "read_bytes", "open"})
 _PY_CHAINED = frozenset({"joinpath", "resolve", "absolute"})
