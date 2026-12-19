@@ -449,14 +449,22 @@ class _JsScope:
         return [self.words(arg) for arg in args[:2]]
 
     def runs(self, func: Node) -> bool:
-        """Whether calling `func` runs a command: a runner by its name or by the name it
-        renames, or one of the module `child_process`."""
+        """Whether calling `func` runs a command: a runner by its name, by the name it renames
+        or wrapped in `promisify(...)`, or one of the module `child_process`."""
         text = self.parsed.text(func)
         if func.type != "member_expression":
-            return text in _JS_NAMED or self.parsed.text(self.resolved(func)[1]) in _JS_NAMED
+            scope, value = self.resolved(func)
+            return text in _JS_NAMED or scope.wrapped(value)
         module = "".join(self.path(syntax.field(func, "object")).parts).removeprefix("node:")
         method = self.parsed.text(syntax.field(func, "property"))
         return text in _JS_NAMED or (module == "child_process" and method in _JS_RUNNERS)
+
+    def wrapped(self, node: Node) -> bool:
+        """Whether `node` is a runner by its name, or `promisify(...)` of a runner."""
+        if node.type != "call_expression":
+            return self.parsed.text(node) in _JS_NAMED
+        args = _js_args(node)
+        return _js_callee(self.parsed, node)[0] == "promisify" and bool(args) and self.runs(args[0])
 
     def cwd(self, args: Sequence[Node]) -> _Path:
         pairs = _js_pairs(args)

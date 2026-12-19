@@ -480,6 +480,20 @@ def test_a_temporary_folder_is_named_by_a_whole_word_not_by_part_of_one(
             'const exec = promisify(cp.exec);\nexec("git log");\n',
             [runs("git log", 2)],
         ),
+        (
+            'import { exec } from "child_process";\nconst execAsync = promisify(exec);\n'
+            'await execAsync("git log");\n',
+            [runs("git log", 3)],
+        ),
+        (
+            'const cp = require("child_process");\nconst run = util.promisify(cp.execFile);\n'
+            'await run("git", ["log"]);\n',
+            [runs("git log", 3)],
+        ),
+        ('const run = promisify(readFile);\nrun("git log");\n', []),
+        ('const run = wrap(execSync);\nrun("git log");\n', []),
+        ('const run = promisify();\nrun("git log");\n', []),
+        ('const run = promisify(run);\nrun("git log");\n', []),
         ('import { render as run } from "./ui";\nrun("git log");\n', []),
         ('const { format: run } = require("util");\nrun("git log");\n', []),
     ],
