@@ -9,6 +9,7 @@ advises: it lists lint rules for the user to approve and is never an anomaly."""
 import json
 import re
 from argparse import ArgumentParser, Namespace
+from bisect import bisect_left
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -72,7 +73,8 @@ class Report:
 
 @dataclass(frozen=True)
 class _Story:
-    """Everything the metrics read for one part. `items` and `events` are the branch's."""
+    """Everything the metrics read for one part. `items` are the story's, `events` only the
+    part's (every event of the story when it has no receipt to scope them by)."""
 
     settings: Config
     part: int
@@ -107,6 +109,50 @@ def _plan_text(root: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 
 
+def _agent(event: records.Event) -> tuple[str | None, str]:
+    return event.agent_id or event.agent_type, event.session
+
+
+type _Pair = tuple[records.Event, records.Event]
+
+
+def _pairs(events: Iterable[records.Event]) -> tuple[list[_Pair], list[records.Event]]:
+    """(each start with the stop that closed it, each start no stop closed), sorted by `at`: a
+    stop closes the earliest open start of the same agent id (else agent type) and session."""
+    open_starts: dict[tuple[str | None, str], list[records.Event]] = {}
+    closed: list[_Pair] = []
+    for e in sorted(events, key=lambda found: found.at):
+        starts = open_starts.setdefault(_agent(e), [])
+        if e.kind == "start":
+            starts.append(e)
+        elif e.kind == "stop" and starts:
+            closed.append((starts.pop(0), e))
+    return closed, list(chain.from_iterable(open_starts.values()))
+
+
+def _receipts(items: Iterable[Episode | Handoff]) -> list[Handoff]:
+    """The receipts of every role, by `at`: the sort is stable, so file order breaks a tie."""
+    return sorted((x for x in items if isinstance(x, Handoff)), key=lambda ho: ho.at)
+
+
+def _parts(events: Sequence[records.Event], receipts: Sequence[Handoff]) -> list[int]:
+    """The part of each event: that of the first receipt at or after it, else of the last
+    receipt. A stop that closed a start takes the part of that start, so a turn stays whole.
+    Stops are told apart by identity, since two stops can be equal."""
+    ats, last = [ho.at for ho in receipts], len(receipts) - 1
+    began = {id(stop): start.at for start, stop in _pairs(events)[0]}
+    return [receipts[min(bisect_left(ats, began.get(id(e), e.at)), last)].part for e in events]
+
+
+def _scoped(
+    events: Sequence[records.Event], items: Iterable[Episode | Handoff], part: int
+) -> tuple[records.Event, ...]:
+    """The events of the part. With no receipt nothing can be scoped, so every event stays."""
+    if not (receipts := _receipts(items)):
+        return tuple(events)
+    return tuple(e for e, p in zip(events, _parts(events, receipts), strict=True) if p == part)
+
+
 def _names(root: Path, branch: str) -> tuple[str, ...]:
     """The kept branch, then HEAD's current branch when it has another name."""
     return tuple(dict.fromkeys(filter(None, (branch, git_ops.current_branch(root)))))
@@ -122,6 +168,8 @@ def _gather(root: Path, settings: Config, branch: str, part: int) -> _Story:
     """The records of the story under its kept branch and HEAD's current branch; the clock, the
     attempts and the gate run stay keyed by the kept branch."""
     names = _names(root, branch)
+    items = tuple(x for x in episodes.read_all(root) if x.branch in names)
+    events = [e for e in records.events(root) if e.branch in names]
     return _Story(
         settings,
         part,
@@ -130,8 +178,8 @@ def _gather(root: Path, settings: Config, branch: str, part: int) -> _Story:
         state.attempts(root, branch, part),
         gate_runs.last_pass(root, branch, part),
         _diff_lines(root, settings),
-        tuple(x for x in episodes.read_all(root) if x.branch in names),
-        tuple(e for e in records.events(root) if e.branch in names),
+        items,
+        _scoped(events, items, part),
         _approved(root, names),
         _plan_text(root),
     )
@@ -339,23 +387,11 @@ def _check_tool_failures(s: _Story) -> _Found:
     return facts, [Anomaly(9, "tool-failures", said, _tally(e.tool or "-" for e in failed))]
 
 
-def _agent(event: records.Event) -> tuple[str | None, str]:
-    return event.agent_id or event.agent_type, event.session
-
-
 def _turns(s: _Story) -> tuple[list[tuple[records.Event, float]], list[records.Event]]:
-    """(each closed subagent turn with its seconds, each start no stop followed), pairing a stop
-    with the earliest open start of the same agent id (else agent type) and session."""
-    open_starts: dict[tuple[str | None, str], list[records.Event]] = {}
-    closed: list[tuple[records.Event, float]] = []
-    for e in sorted(s.events, key=lambda found: found.at):
-        starts = open_starts.setdefault(_agent(e), [])
-        if e.kind == "start":
-            starts.append(e)
-        elif e.kind == "stop" and starts:
-            began = starts.pop(0)
-            closed.append((began, e.at - began.at))
-    return closed, list(chain.from_iterable(open_starts.values()))
+    """(each closed subagent turn with its seconds, each start no stop followed), as `_pairs`
+    pairs them."""
+    closed, crashed = _pairs(s.events)
+    return [(start, stop.at - start.at) for start, stop in closed], crashed
 
 
 def _slow_turns(closed: list[tuple[records.Event, float]], limit: float) -> list[Anomaly]:
