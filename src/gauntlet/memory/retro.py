@@ -3,7 +3,8 @@ already keeps (`caps.json`, `gate-runs.json`, `episodes.jsonl`, the hook records
 `.gauntlet/approvals.json` and the plan), each compared with the `retro` thresholds of
 `.gauntlet.json`. Nothing here asks a model. `run` records the part in the trend ledger and
 logs each newly proposed anomaly as a repo-level episode, so no story proposes it again; it
-drafts a GitHub issue for the user and never files one."""
+drafts a GitHub issue for the user and never files one. Metric 11 (`lint_candidates`) only
+advises: it lists lint rules for the user to approve and is never an anomaly."""
 
 import json
 import re
@@ -21,7 +22,7 @@ from gauntlet.agents.shared import records, roles
 from gauntlet.config import Config
 from gauntlet.errors import EXIT_OK
 from gauntlet.gate_checks import is_test_support, matches_any
-from gauntlet.memory import episodes, gate_runs, retro_ledger, story
+from gauntlet.memory import episodes, gate_runs, lint_candidates, retro_ledger, story
 from gauntlet.memory.episodes import Episode, Handoff
 from gauntlet.memory.gate_runs import GateRun
 
@@ -33,6 +34,13 @@ _PART = re.compile(r"^#{3,6}\s*Part\s+(\d+)\b", re.IGNORECASE)
 _ESTIMATE = re.compile(r"Estimated non-test diff:\s*~\s*(\d+)\s*lines", re.IGNORECASE)
 ISSUE_NEXT = "ask the user whether to open a GitHub issue with gh issue create"
 DONE_NEXT = "go on with the delivery; retro has no new issue to propose"
+CANDIDATES_NEXT = (
+    "show the lint-rule candidates to the user and ask which, if any, they approve; "
+    "edit no linter config or rule file without that approval"
+)
+CANDIDATES_HEADING = (
+    "Lint-rule candidates (advisory: nothing was changed; each needs the user's approval):"
+)
 
 
 @dataclass(frozen=True)
@@ -50,13 +58,16 @@ class Anomaly:
 
 @dataclass(frozen=True)
 class Report:
-    """The retrospective of one part: what each metric measured and what exceeded a threshold."""
+    """The retrospective of one part: what each metric measured, what exceeded a threshold, and
+    the advisory lint-rule candidates of the repository with the notes on configs left unread."""
 
     branch: str
     part: int
     head: str
     facts: Mapping[str, Fact] = field(default_factory=dict[str, Fact])
     anomalies: tuple[Anomaly, ...] = ()
+    candidates: tuple[lint_candidates.Candidate, ...] = ()
+    candidate_notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -391,7 +402,9 @@ def analyze(root: Path, settings: Config, part: int | None = None) -> Report:
     found = [check(s) for check in _CHECKS]
     facts = {key: value for f, _ in found for key, value in f.items()}
     head = git_ops.git("rev-parse", "HEAD", cwd=root).strip()
-    return Report(branch, number, head, facts, tuple(a for _, al in found for a in al))
+    anomalies = tuple(a for _, al in found for a in al)
+    candidates, notes = lint_candidates.rank(root, settings, episodes.read_all(root))
+    return Report(branch, number, head, facts, anomalies, candidates, notes)
 
 
 def signature(anomaly: Anomaly) -> str:
@@ -488,8 +501,24 @@ def _report_lines(report: Report) -> list[str]:
     return lines
 
 
+def _candidate_line(c: lint_candidates.Candidate) -> str:
+    e = c.evidence
+    said = f"score {c.score}; {e.count} items; stories {', '.join(e.stories)}"
+    said += f"; checks {', '.join(e.checks) or 'none'}"
+    return f"{c.rank}. [{c.tool}] {c.rule_id} — {c.summary} ({said}) — {c.rationale}"
+
+
+def format_candidates(
+    candidates: Sequence[lint_candidates.Candidate], notes: Sequence[str]
+) -> list[str]:
+    """The advisory Metric 11 block: each candidate by rank, or none, then each note."""
+    lines = [CANDIDATES_HEADING] if candidates else ["Lint-rule candidates: none"]
+    return lines + [f"  {_candidate_line(c)}" for c in candidates] + list(notes)
+
+
 def _text(report: Report, trend: retro_ledger.Trend, issue: Issue | None) -> str:
-    lines = _report_lines(report) + retro_ledger.lines(trend)
+    lines = _report_lines(report) + format_candidates(report.candidates, report.candidate_notes)
+    lines += retro_ledger.lines(trend)
     if issue is not None:
         lines += ["GitHub issue draft, not filed:", f"title: {issue.title}", issue.body]
     elif report.anomalies:
@@ -518,13 +547,23 @@ def _json(
             "newAnomalies": [signature(a) for a in new],
             "trend": {"priorParts": trend.prior_parts, "metrics": metrics},
             "issue": issue._asdict() if issue else None,
+            "lintCandidates": [c.to_dict() for c in report.candidates],
+            "lintCandidateNotes": list(report.candidate_notes),
         }
     )
 
 
+def _next(issue: Issue | None, report: Report) -> str:
+    """What the orchestrator does next. Lint-rule candidates go to the user, never to a config."""
+    if not report.candidates:
+        return ISSUE_NEXT if issue else DONE_NEXT
+    return f"{ISSUE_NEXT}; {CANDIDATES_NEXT}" if issue else CANDIDATES_NEXT
+
+
 def run(args: Namespace) -> tuple[int, str]:
     """Audit the part, record it in the trend ledger and draft an issue for what is new. It
-    exits 0 whatever it finds and never runs `gh`: only the user decides to file the issue."""
+    exits 0 whatever it finds and never runs `gh` or a linter: only the user decides to file the
+    issue or to add a lint rule."""
     root = config.repo_root()
     settings = caps.committed(root).settings
     report = analyze(root, settings, args.part)
@@ -535,4 +574,4 @@ def run(args: Namespace) -> tuple[int, str]:
     issue = format_issue(report, new, trend) if new else None
     out = _json(report, trend, new, issue) if args.json else _text(report, trend, issue)
     print(out, flush=True)
-    return EXIT_OK, ISSUE_NEXT if issue else DONE_NEXT
+    return EXIT_OK, _next(issue, report)

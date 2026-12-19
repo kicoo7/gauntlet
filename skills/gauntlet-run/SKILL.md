@@ -26,7 +26,7 @@ You are the main agent, the orchestrator. You plan with the user, start the role
 3. When the gate passes, start a fresh `gauntlet-code-reviewer` and tell it "review", the part and the base.
 4. If it reports bugs, start another fresh `gauntlet-code-reviewer` and tell it "verify". On a confirmed bug or a missing scenario, run `gauntlet-next attempt review --part <n>`, send it to a Coder, and go back to step 2.
 5. Run `gauntlet-next gate --only review-receipt`. It must pass before the push.
-6. Run `gauntlet-next retro --part <n>`. If it drafts a GitHub issue, show it to the user and ask whether to open it; never run `gh issue create` without their confirmation.
+6. Run `gauntlet-next retro --part <n>`. If it drafts a GitHub issue, show it to the user and ask whether to open it; never run `gh issue create` without their confirmation. If it lists lint-rule candidates, show them to the user; never edit a linter config or rule file without their approval. Follow the `gauntlet-retro` skill for the candidates.
 
 ## Deliver
 

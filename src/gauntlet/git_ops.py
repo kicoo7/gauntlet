@@ -207,6 +207,23 @@ def uncommitted(root: Path) -> list[str]:
     return names
 
 
+def status_records(root: Path) -> tuple[str, ...]:
+    """The raw records of `git status --porcelain=v1 -z --untracked-files=all`: two status
+    letters, a space and the name, with the old name of a renamed or copied file after a NUL
+    in the same record. Ignored files have none."""
+    out = git(
+        "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", cwd=root
+    )
+    fields = iter(out.split("\0"))
+    records: list[str] = []
+    for entry in fields:
+        if entry and (entry[0] in "RC" or entry[1] in "RC"):
+            records.append(f"{entry}\0{next(fields, '')}")
+        elif entry:
+            records.append(entry)
+    return tuple(records)
+
+
 def _untracked(root: Path) -> list[str]:
     out = git("ls-files", "-z", "--others", "--exclude-standard", cwd=root)
     return [name for name in out.split("\0") if name and not name.endswith("/")]
