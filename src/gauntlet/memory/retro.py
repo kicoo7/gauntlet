@@ -164,11 +164,17 @@ def _approved(root: Path, names: Sequence[str]) -> approvals.Approvals:
     return approvals.Approvals(items=frozenset(g.id for g in given), given=given)
 
 
+def _of_story(items: Iterable[Episode | Handoff], names: Sequence[str]) -> list[Episode | Handoff]:
+    return [x for x in items if x.branch in names]
+
+
 def _gather(root: Path, settings: Config, branch: str, part: int) -> _Story:
     """The records of the story under its kept branch and HEAD's current branch; the clock, the
-    attempts and the gate run stay keyed by the kept branch."""
+    attempts and the gate run stay keyed by the kept branch. The items are the verified history,
+    but the events are scoped by every receipt, a Review the Verifier answered included."""
     names = _names(root, branch)
-    items = tuple(x for x in episodes.read_all(root) if x.branch in names)
+    everything = episodes.read_all(root)
+    items = tuple(_of_story(episodes.verified(everything), names))
     events = [e for e in records.events(root) if e.branch in names]
     return _Story(
         settings,
@@ -179,7 +185,7 @@ def _gather(root: Path, settings: Config, branch: str, part: int) -> _Story:
         gate_runs.last_pass(root, branch, part),
         _diff_lines(root, settings),
         items,
-        _scoped(events, items, part),
+        _scoped(events, _of_story(everything, names), part),
         _approved(root, names),
         _plan_text(root),
     )
@@ -324,8 +330,9 @@ def _handoffs(s: _Story, role: str | None, verdict: str) -> list[Handoff]:
 
 
 def _check_escaped_bugs(s: _Story) -> _Found:
-    """A rejection by the code reviewer counts even after the Coder fixed it and the gate passed
-    again, since that later pass replaces the part's entry in `gate-runs.json`."""
+    """A rejection is one the Verifier confirmed or nobody verified (`episodes.verified`). It
+    counts even after the Coder fixed it and the gate passed again, since that later pass
+    replaces the part's entry in `gate-runs.json`."""
     rejected = _handoffs(s, "code-reviewer", "changes")
     count = max(len(rejected), s.attempts.of("review"))
     if not count:
