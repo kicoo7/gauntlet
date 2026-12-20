@@ -109,12 +109,22 @@ def _module_path(specifier: str) -> str:
     return "/".join(part for part in specifier.split(".") if part) or "."
 
 
+def _start_targets(root: Path, start: Path, found: Import, own: str) -> list[str]:
+    """The files the import `found` reads when its module path starts at `start`, without the
+    importing file `own`."""
+    place = join(start, _module_path(found.specifier))
+    return [name for name in _module_files(root, place, found.names) if name != own]
+
+
 def _python_targets(project: Project, importer: Path, found: Import, *, nearest: bool) -> list[str]:
-    path = _module_path(found.specifier)
+    """The targets of the first start that has any; with `nearest`, those of every start, as
+    the lock path cannot tell which same-named module pytest loads and over-locking is safe."""
     own = importer.relative_to(project.root).as_posix()
-    for start in _python_start(project.root, importer, found.specifier, nearest):
-        place = join(start, path)
-        targets = [name for name in _module_files(project.root, place, found.names) if name != own]
+    starts = _python_start(project.root, importer, found.specifier, nearest)
+    hits = (_start_targets(project.root, start, found, own) for start in starts)
+    if nearest:
+        return list(dict.fromkeys(chain.from_iterable(hits)))
+    for targets in hits:
         if targets:
             return targets
     return []
@@ -157,9 +167,10 @@ def resolve_imports(root: StrPath, files: Iterable[str], *, nearest: bool = Fals
     - a relative import, from the folder of the importing file
     - an absolute import of a module that exists under the root or under a `src` folder at or
       above the importing file
-    - with `nearest`, an absolute import first tries each folder from the importing file's
-      folder up to the root, nearest first, as pytest's rootdir import path lets a test import
-      a module beside it; it is off by default, as the resolver for product imports is #23's
+    - with `nearest`, an absolute import also tries each folder from the importing file's
+      folder up to the root, as pytest's rootdir import path lets a test import a module
+      beside it, and leads to the matching module in every one of those folders and bases,
+      not only the first; it is off by default, as the resolver for product imports is #23's
 
     `from package import name` leads to `package/name.py` when that is a module, else to
     `package/__init__.py`.

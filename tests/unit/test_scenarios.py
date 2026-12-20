@@ -1307,6 +1307,28 @@ def test_only_locked_helpers_resolve_a_python_import_from_the_folder_beside_the_
     assert "src/shop/tests/__mocks__/api.py" in locked
 
 
+def test_locked_helpers_hold_a_basedir_module_shadowed_by_a_decoy_in_the_test_package(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "tests/pkg/__init__.py": "",
+        "tests/pkg/test_x.py": "from helpers import E\n",
+        "tests/pkg/helpers.py": "E = 1\n",
+        "tests/helpers.py": "E = 2\n",
+    }
+    for rel, content in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    settings = config.load(tmp_path)
+
+    locked = gate_checks.test_support_imports(tmp_path, settings, ["tests/pkg/test_x.py"])
+    product_edges = ast_engine.resolve_imports(tmp_path, ["tests/pkg/test_x.py"])
+
+    assert {"tests/pkg/helpers.py", "tests/helpers.py"} <= locked
+    assert product_edges == []
+
+
 def test_locked_helpers_skips_extra_tree_when_promoted_is_empty(
     js_repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
 ) -> None:
