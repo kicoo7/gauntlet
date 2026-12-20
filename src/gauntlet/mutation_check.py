@@ -610,11 +610,15 @@ def _target_err(
     if bad & set(t.tests):
         return found
     assert ran.report is not None and ran.timed is not None
-    executed, failed, late = _need(t, reqs)
-    each_late = all(passed & set(stage) for stage in late)
-    if executed <= set(ran.report.files) and failed <= passed and each_late:
+    if _holds(set(ran.report.files), passed, _need(t, reqs)):
         return None
     return Baseline(ran.timed.seconds, NO_PASS, _printed(ran))
+
+
+def _holds(files: AbstractSet[str], passed: AbstractSet[str], need: _Need) -> bool:
+    """Whether a recheck that reported `files` and passed a test in `passed` holds `need`."""
+    executed, failed, late = need
+    return executed <= files and failed <= passed and all(passed & set(st) for st in late)
 
 
 def _need(t: Target, reqs: _Reqs) -> _Need:
