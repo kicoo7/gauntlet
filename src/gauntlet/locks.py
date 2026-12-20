@@ -1,6 +1,8 @@
 """Locked scenario tests. A scenario test is a test whose name carries a scenario id of the
 plan as a whole word. It is locked at a commit: either the first commit of the branch that adds
 it (which must change no product file), or the commit recorded by `gauntlet-next lock tests`.
+Each commit that first holds a test of a scenario locks that test, so a scenario whose tests
+were added in several commits has one lock point for each of them.
 
 The `scenarios` check proves every locked scenario by running the locked commit's test and
 test-support files against the base commit and against a throwaway tree of HEAD. Later edits to
@@ -18,7 +20,9 @@ files leaves every test and test-support file as the recorded correction did.
 A rebase onto a newer base commit keeps the approval: it then counts from the commit of HEAD's
 history that makes the same change as A, with the same test and test-support files. Each
 recorded correction is mirrored in `corrections.json` in the git directory, which no checkout
-shows, and the mirror wins over what `.gauntlet/approvals.json` says of it."""
+shows, and the mirror wins over what `.gauntlet/approvals.json` says of it. A new approval of
+the same id, given with `gauntlet-next approve`, drops its mirrored correction; a hand edit of
+`.gauntlet/approvals.json` drops nothing."""
 
 import hashlib
 import json
@@ -75,15 +79,20 @@ class _First(NamedTuple):
     product: tuple[str, ...]
 
 
+type _Points = dict[str, tuple[tuple[str, tuple[str, ...]], ...]]
+
+
 @dataclass(frozen=True)
 class Resolved:
-    """Lock resolution for a story with a valid Plan."""
+    """Lock resolution for a story with a valid Plan. `by_scenario` holds, for each scenario,
+    one `(commit, test files)` point for each commit that locks one of its tests, in the
+    order first seen."""
 
     locked: tuple[Locked, ...]
     mixed: tuple[_First, ...]
     invalid: tuple[str, ...]
     unlocked: tuple[str, ...]
-    by_scenario: Mapping[str, tuple[str | None, tuple[str, ...]]]
+    by_scenario: Mapping[str, tuple[tuple[str, tuple[str, ...]], ...]]
     notes: tuple[str, ...] = ()
 
 
@@ -281,14 +290,12 @@ def _first_commits(
     return found
 
 
-def _add_scenario_point(
-    by_scenario: dict[str, tuple[str | None, tuple[str, ...]]], test: Locked
-) -> None:
-    existing = by_scenario.get(test.scenario)
-    if existing is None:
-        by_scenario[test.scenario] = (test.commit, (test.file,))
-    elif existing[0] == test.commit and test.file not in existing[1]:
-        by_scenario[test.scenario] = (existing[0], (*existing[1], test.file))
+def _add_scenario_point(by_scenario: _Points, test: Locked) -> None:
+    """Add the file of `test` to the point of its lock commit, made when the scenario has
+    none at that commit yet."""
+    points = dict(by_scenario.get(test.scenario, ()))
+    points[test.commit] = tuple(dict.fromkeys((*points.get(test.commit, ()), test.file)))
+    by_scenario[test.scenario] = tuple(points.items())
 
 
 def _is_merged_old(root: Path, base: str, test: Locked, plan_hash: str) -> bool:
@@ -384,15 +391,16 @@ def _is_stale_record(
     plan_hash: str,
     promoted: frozenset[str],
 ) -> bool:
-    """Whether `test` is a stale record from an earlier merged or squash-merged story on the
-    same branch name."""
+    """Whether `test` is a stale record: one an earlier story on the same branch name delivered
+    onto the default branch, merged into the base or squashed onto where HEAD left
+    `origin/<default branch>`. A changed plan alone never makes a record stale."""
     if _is_merged_old(root, base, test, plan_hash):
         return True
     return (
         test.plan_hash is not None
         and test.plan_hash != plan_hash
-        and not _is_ancestor(root, test.commit, "HEAD")
-        and _rebased_commit(root, settings, base, test.commit, promoted) is None
+        and base == _default_base(root, settings)
+        and _is_squash_delivered(root, settings, base, test, promoted)
     )
 
 
@@ -630,6 +638,18 @@ def _mirror_correction(root: Path, branch: str, given: Given, correction: str, t
         atomic.write(_mirror_file(root), json.dumps(records, indent=2) + "\n")
 
 
+def forget_corrections(root: Path, branch: str, item: str) -> None:
+    """Drop the corrections mirrored for the approval id `item` on the branch: the user
+    approved it again, so the new approval allows a new correction."""
+    with atomic.exclusive(git_ops.state_dir(root) / approvals.LOCK_FILE):
+        records = _mirror(root)
+        entries = _mirror_entries(records, branch)
+        kept = [entry for entry in entries if entry.get("id") != item]
+        if len(kept) < len(entries):
+            records[branch] = kept
+            atomic.write(_mirror_file(root), json.dumps(records, indent=2) + "\n")
+
+
 def _mirrored(root: Path, branch: str | None, given: Given) -> Given:
     """`given` with the correction the mirror holds for it, whatever `.gauntlet/approvals.json`
     says of it now."""
@@ -721,9 +741,6 @@ def _scenario_files(
     return tuple(dict.fromkeys(found))
 
 
-type _Points = dict[str, tuple[str | None, tuple[str, ...]]]
-
-
 class _Relocked(NamedTuple):
     """The scenarios `unlock-test` approvals lock again, with their new lock commits and test
     files, why an approval cannot lock its scenario again, and notes on approvals that do not
@@ -766,7 +783,7 @@ def _relocked(
             found.refused[scenario] = refused or ""
             continue
         files = _scenario_files(root, settings, base, point, scenario) or old
-        found.points[scenario] = (point, tuple(dict.fromkeys(files)))
+        found.points[scenario] = ((point, tuple(dict.fromkeys(files))),)
     return found
 
 
@@ -839,9 +856,9 @@ def resolve(story: Story, *, persist: bool = False) -> Resolved:
         by_scenario=by_scenario,
         notes=(
             *(
-                f"{scenario} locked again at {point[0][:12]} by unlock-test:{scenario}"
-                for scenario, point in relocked.points.items()
-                if point[0]
+                f"{scenario} locked again at {points[0][0][:12]} by unlock-test:{scenario}"
+                for scenario, points in relocked.points.items()
+                if points[0][0]
             ),
             *relocked.notes,
         ),
