@@ -362,9 +362,51 @@ def _more_markers(scope: Scope, name: str, text: str, texts: Mapping[str, str]) 
     return found
 
 
-def _suppression_files(context: Context) -> list[str]:
+def _suppression_files(scope: Scope) -> list[str]:
+    """The changed source files, and every changed source path that is a link, even one that
+    leads nowhere."""
+    context = scope.context
     exts = set(context.settings.source_exts) | _EXTRA_CODE_EXTS
-    return [name for name in context.changed if PurePosixPath(name).suffix in exts]
+    links = [name for name in scope.changes[0] if (context.root / name).is_symlink()]
+    names = sorted({*context.changed, *links})
+    return [name for name in names if PurePosixPath(name).suffix in exts]
+
+
+def _source_text(root: Path, name: str) -> str | None:
+    """The decoded text of a source file. A link is read through its target only when that is
+    a regular file inside the repository; None for any other link and an unreadable file."""
+    path = root / name
+    if not path.is_symlink():
+        return _decoded_text(path)
+    target = Path(os.path.realpath(path))
+    if not target.is_relative_to(os.path.realpath(root)) or not target.is_file():
+        return None
+    try:
+        return target.read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _sources(scope: Scope) -> tuple[list[str], dict[str, str]]:
+    """(the changed source links that cannot be read through a file of the repository,
+    {path: text} of the changed source files that can be read)."""
+    root = scope.context.root
+    sources = {name: _source_text(root, name) for name in _suppression_files(scope)}
+    now = {name: text for name, text in sources.items() if text is not None}
+    return _broken_links(root, sources), now
+
+
+def _broken_links(root: Path, sources: Mapping[str, str | None]) -> list[str]:
+    """The links among `sources` that could not be read through a file of the repository."""
+    return sorted(
+        name for name, text in sources.items() if text is None and (root / name).is_symlink()
+    )
+
+
+def _new_markers(scope: Scope, now: Mapping[str, str]) -> list[_More]:
+    """The markers the source files `now` have more of than their content on the base commit."""
+    texts = scope.base_texts(scope.old.get(name, name) for name in now)
+    return [more for name, text in now.items() for more in _more_markers(scope, name, text, texts)]
 
 
 def _named_marker(more: _More) -> str:
@@ -383,17 +425,26 @@ def _marker_lines(context: Context, found: Sequence[_More]) -> str | None:
 
 
 def _no_suppressions(scope: Scope) -> Result:
-    """No changed source file adds or widens a suppression marker."""
-    context = scope.context
-    sources = {name: _decoded_text(context.root / name) for name in _suppression_files(context)}
-    now = {name: text for name, text in sources.items() if text is not None}
+    """No changed source file adds or widens a suppression marker. A changed source link is
+    scanned through its target when that is a regular file inside the repository; any other
+    source link fails the check, and a regular file that cannot be read is skipped."""
+    broken, now = _sources(scope)
+    if broken:
+        named = ", ".join(broken)
+        return Result(
+            NO_SUPPRESSIONS, "fail", f"source links that are no file of the repository: {named}"
+        )
     if not now:
         return Result(NO_SUPPRESSIONS, "skip", "no changed source file")
-    texts = scope.base_texts(scope.old.get(name, name) for name in now)
-    found = [more for name, text in now.items() for more in _more_markers(scope, name, text, texts)]
+    found = _new_markers(scope, now)
     if not found:
         checked = many(len(now), "changed source file")
         return Result(NO_SUPPRESSIONS, "pass", f"no new suppression marker in {checked}")
+    return _markers_failed(scope.context, found)
+
+
+def _markers_failed(context: Context, found: Sequence[_More]) -> Result:
+    """The failed result that names the new markers `found` and where they stand."""
     added = many(sum(len(more.lines) - more.base for more in found), "new suppression marker")
     named = "; ".join(_named_marker(more) for more in found)
     return Result(NO_SUPPRESSIONS, "fail", f"{added}: {named}", _marker_lines(context, found))
@@ -424,6 +475,19 @@ def _partly(path: str) -> bool:
     return check_files.snapshot(path) or check_files.in_part(path)
 
 
+def _manifest_change(root: Path, path: str, then: str | None) -> str | None:
+    """How the check-related parts of a `package.json` or a `pyproject.toml` changed since its
+    text `then` on the base commit, or None. A link is never followed, and a file that is there
+    but no readable text is a change: only a path that does not exist counts as absent."""
+    where = root / path
+    if where.is_symlink():
+        return "now a link"
+    now = plain_text(where)
+    if now is None and os.path.lexists(where):
+        return "not readable as text"
+    return check_files.parts_changed(path, then, now)
+
+
 def _change(
     scope: Scope,
     path: str,
@@ -443,7 +507,7 @@ def _change(
     then, now = scope.base_texts([path]).get(path), plain_text(scope.context.root / path)
     if check_files.snapshot(path):
         return _snapshot_change(path, state, then, now)
-    how = check_files.parts_changed(path, then, now)
+    how = _manifest_change(scope.context.root, path, then)
     return f"check settings, {how}" if how else None
 
 
@@ -496,31 +560,71 @@ def _skip_ignored_protected(root: Path, path: str, kind: str, dep_dirs: frozense
     return len(parts) > 1 and parts[0] in _ROOT_BUILD_DIRS and pure.name != "conftest.py"
 
 
+def _may_decide(path: str, kind: str | None, setup_files: frozenset[str]) -> bool:
+    """Whether the path, by its name alone, can be a file that decides how the checks run."""
+    return bool(kind) or check_files.is_setup_target(path, setup_files) or check_files.in_part(path)
+
+
+def _ignored_what(
+    root: Path, path: str, kind: str | None, setup_files: frozenset[str]
+) -> str | None:
+    """What an ignored path that `_may_decide` lets through is when it decides how the checks
+    run, or None: its kind, a test setup file, or a manifest whose check-related parts it sets,
+    that is a link or that is no readable text."""
+    if kind:
+        return kind
+    if check_files.is_setup_target(path, setup_files):
+        return "test setup file"
+    how = _manifest_change(root, path, None)
+    return f"check settings, {how}" if how else None
+
+
+def _recorded_unchanged(scope: Scope, path: str) -> bool:
+    """Whether the plan approval recorded the local file with the content it has now."""
+    recorded, root = scope.local_files, scope.context.root
+    return recorded is not None and path in recorded and _digest(root / path) == recorded[path]
+
+
+def _ignored_paths(root: Path, seen: set[str]) -> list[str]:
+    """The files of the checkout that git ignores, outside `seen`, in the order of their path."""
+    out = git_ops.try_git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", cwd=root)
+    return sorted(name for name in (out or "").split("\0") if name and name not in seen)
+
+
+def _ignored_finding(
+    scope: Scope,
+    path: str,
+    rule_dirs: Sequence[str],
+    setup_files: frozenset[str],
+    dep_dirs: frozenset[str],
+) -> str | None:
+    """What the ignored file means for how the checks run, or None when it means nothing. A
+    file is read only after its name and folder say that it can matter."""
+    root = scope.context.root
+    kind = check_files.kind(path, rule_dirs)
+    if not _may_decide(path, kind, setup_files):
+        return None
+    if _skip_ignored_protected(root, path, kind or "", dep_dirs):
+        return None
+    what = _ignored_what(root, path, kind, setup_files)
+    return None if what is None or _recorded_unchanged(scope, path) else f"{what}, ignored"
+
+
 def _ignored_protected(
-    scope: Scope, rule_dirs: Sequence[str], seen: set[str]
+    scope: Scope, rule_dirs: Sequence[str], setup_files: frozenset[str], seen: set[str]
 ) -> list[tuple[str, str]]:
-    """Protected config files hidden from git via ignore rules (outside real dependency folders,
-    `.husky/_/` hook shims, and root build outputs). Unchanged pre-existing files recorded at plan
-    approval are not flagged."""
+    """Files hidden from git via ignore rules that decide how the checks run: protected config
+    files, Jest or Vitest setup targets, and manifests with check-related parts, a link or no
+    readable text. Real dependency folders, `.husky/_/` hook shims and root build outputs are
+    not looked at, and unchanged pre-existing files recorded at plan approval are not
+    flagged."""
     context = scope.context
-    out = git_ops.try_git(
-        "ls-files", "-z", "--others", "--ignored", "--exclude-standard", cwd=context.root
-    )
     dep_dirs = _IGNORED_DEP_DIRS | {PurePosixPath(name).name for name in context.settings.dep_dirs}
-    recorded = scope.local_files
-    found: list[tuple[str, str]] = []
-    for path in sorted(name for name in (out or "").split("\0") if name and name not in seen):
-        kind = check_files.kind(path, rule_dirs)
-        if not kind or _skip_ignored_protected(context.root, path, kind, dep_dirs):
-            continue
-        if (
-            recorded is not None
-            and path in recorded
-            and _digest(context.root / path) == recorded[path]
-        ):
-            continue
-        found.append((path, f"{kind}, ignored"))
-    return found
+    return [
+        (path, what)
+        for path in _ignored_paths(context.root, seen)
+        if (what := _ignored_finding(scope, path, rule_dirs, setup_files, dep_dirs))
+    ]
 
 
 def protected_changes(scope: Scope, rule_dirs: Sequence[str]) -> list[tuple[str, str]]:
@@ -533,14 +637,15 @@ def protected_changes(scope: Scope, rule_dirs: Sequence[str]) -> list[tuple[str,
         for path, state in sorted(touched.items())
     )
     found = [(path, what) for path, what in changes if what]
-    found += _ignored_protected(scope, rule_dirs, set(touched))
+    found += _ignored_protected(scope, rule_dirs, setup_files, set(touched))
     return sorted(found, key=lambda pair: pair[0])
 
 
 def _checks_unchanged(scope: Scope) -> Result:
-    """The branch changes no file that decides how the checks run. Of `package.json` and
-    `pyproject.toml` only the check-related parts count, and of a snapshot only the entries
-    that were there before."""
+    """The branch changes no file that decides how the checks run, ignored ones included. Of
+    `package.json` and `pyproject.toml` only the check-related parts count, but a manifest that
+    is a link or no readable text always does; of a snapshot only the entries that were there
+    before. An ignored Jest or Vitest setup target counts like a tracked one."""
     try:
         rule_dirs = rules.folders(scope.context.root)
     except UsageError as error:
