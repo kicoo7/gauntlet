@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, cast
 
@@ -20,6 +20,9 @@ NAME = "rules"
 SHOWN_HITS = 10
 BASE_SIDE = "the base content of the files"
 MISSING_NOTE = "configured linter not installed: "
+SKIPPED_ESLINT_NOTE = (
+    "; eslint not checked by the hook: the eslint line does not read stdin; the gate checks it"
+)
 AST_GREP_INSTALL = "npm install --global @ast-grep/cli, or brew install ast-grep"
 
 _JS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
@@ -590,6 +593,7 @@ def _link_temp_configs(root: Path, tmp: Path, settings: Config) -> None:
         src = root / item
         dst = tmp / item
         if src.exists() and not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
             dst.symlink_to(src)
     for cfg in config_files(root, settings):
         rel = cfg.relative_to(root)
@@ -869,6 +873,52 @@ def _new_from_counts(
     return found
 
 
+def _staged_job(
+    root: Path,
+    settings: Config,
+    job: _Job,
+    staged_blobs: Mapping[str, bytes],
+    parents: Sequence[tuple[Mapping[str, bytes], Mapping[str, str]]],
+    merge_base: tuple[Mapping[str, bytes], Mapping[str, str]] | None,
+) -> tuple[list[Hit], list[_New]] | None:
+    mine = {path: staged_blobs[path] for path in job.files if path in staged_blobs}
+    hits = _measure_blobs(job, mine, root, settings, "staged", allow_working_tree=True)
+    try:
+        before, old_display = _parent_budget_counts(root, settings, job, hits, parents, merge_base)
+    except _UnverifiedStdin:
+        return None
+    return hits, _new_from_counts(job.tool.name, hits, before, old_display)
+
+
+def _measure_staged_jobs(
+    root: Path,
+    settings: Config,
+    ready: Sequence[_Job],
+    staged_blobs: Mapping[str, bytes],
+    parents: Sequence[tuple[Mapping[str, bytes], Mapping[str, str]]],
+    merge_base: tuple[Mapping[str, bytes], Mapping[str, str]] | None,
+) -> tuple[dict[str, list[Hit]], list[_New], list[_Job]]:
+    staged: dict[str, list[Hit]] = {}
+    found: list[_New] = []
+    measured: list[_Job] = []
+    for job in ready:
+        outcome = _staged_job(root, settings, job, staged_blobs, parents, merge_base)
+        if outcome is not None:
+            staged[job.tool.name] = outcome[0]
+            found.extend(outcome[1])
+            measured.append(job)
+    return staged, found, measured
+
+
+def _staged_counts(
+    measured: Sequence[_Job], found: Sequence[_New], staged: Mapping[str, Sequence[Hit]]
+) -> str:
+    file_count = len({name for job in measured for name in job.files})
+    added = sum(new.head - new.base for new in found)
+    kept = sum(len(hits) for hits in staged.values()) - added
+    return f"{file_count} files, {kept} existing hits kept, {added} new"
+
+
 def _staged_verdict(
     root: Path,
     settings: Config,
@@ -876,22 +926,19 @@ def _staged_verdict(
     staged_blobs: Mapping[str, bytes],
     parents: Sequence[tuple[Mapping[str, bytes], Mapping[str, str]]],
     merge_base: tuple[Mapping[str, bytes], Mapping[str, str]] | None,
-    suffix: str,
+    missing: str,
 ) -> Result:
+    staged, found, measured = _measure_staged_jobs(
+        root, settings, ready, staged_blobs, parents, merge_base
+    )
+    if not measured:
+        return _unverified_stdin(missing)
     side_label = "at the merge parents" if len(parents) > 1 else "at HEAD"
-    staged: dict[str, list[Hit]] = {}
-    found: list[_New] = []
-    for job in ready:
-        mine = {path: staged_blobs[path] for path in job.files if path in staged_blobs}
-        hits = _measure_blobs(job, mine, root, settings, "staged", allow_working_tree=True)
-        staged[job.tool.name] = hits
-        before, old_display = _parent_budget_counts(root, settings, job, hits, parents, merge_base)
-        found.extend(_new_from_counts(job.tool.name, hits, before, old_display))
-    file_count = len({name for job in ready for name in job.files})
-    added = sum(new.head - new.base for new in found)
-    kept = sum(len(hits) for hits in staged.values()) - added
-    counts = f"{file_count} files, {kept} existing hits kept, {added} new"
-    return _finish_verdict(counts, found, staged, suffix, side_label)
+    counts = _staged_counts(measured, found, staged)
+    result = _finish_verdict(counts, found, staged, f"; {missing}" if missing else "", side_label)
+    if len(measured) < len(ready):
+        return replace(result, detail=result.detail + SKIPPED_ESLINT_NOTE)
+    return result
 
 
 def _unverified_stdin(missing: str) -> Result:
@@ -922,11 +969,8 @@ def check_staged(
     ready = [job for job in jobs if job.files and not job.missing]
     if not ready:
         return _idle_result(jobs, missing)
-    suffix = f"; {missing}" if missing else ""
     try:
-        return _staged_verdict(root, settings, ready, staged_blobs, parents, merge_base, suffix)
-    except _UnverifiedStdin:
-        return _unverified_stdin(missing)
+        return _staged_verdict(root, settings, ready, staged_blobs, parents, merge_base, missing)
     except _Crashed as stop:
         return Result(NAME, "fail", stop.detail, stop.output)
 
