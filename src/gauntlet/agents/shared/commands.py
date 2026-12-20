@@ -22,7 +22,7 @@ _HEREDOC = re.compile(r"\"\$\(cat <<'([A-Za-z_][A-Za-z0-9_]*)'\n(.*?)\n\1\n[ \t]
 UNREADABLE = (
     "run a command line the guard cannot read: run any inner command first and write its output"
     " as plain words; for a message use \"$(cat <<'EOF'\" on one line, the text, EOF alone on a"
-    " line, then )\""
+    ' line, then )"'
 )
 
 
@@ -166,7 +166,17 @@ def _unwrap_wrap(prog: str, rest: list[str], depth: int) -> list[Command]:
     return [Command(prog, tuple(rest), None, True)]
 
 
+def _unwrap_eval(rest: list[str], depth: int) -> list[Command] | None:
+    """`eval` with arguments runs them joined by one space, as `sh -c` would."""
+    words = rest[1:] if rest[:1] == ["--"] else rest
+    if not words:
+        return None
+    return [replace(c, unknown=True) for c in split(" ".join(words), depth + 1)]
+
+
 def _unwrap(prog: str, rest: list[str], depth: int) -> list[Command] | None:
+    if prog == "eval":
+        return _unwrap_eval(rest, depth)
     if prog == "env":
         return _unwrap_env(rest, depth)
     if prog in _SH:
