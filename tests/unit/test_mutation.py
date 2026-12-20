@@ -1125,7 +1125,7 @@ def test_a_secret_in_the_mutated_code_never_shows_and_the_ids_stay_apart(
     assert entries(found)[-1]["original"] == '"[redacted]"'
 
 
-def test_s5_repo_isolates_heavy_subprocess_tests_under_integration(tmp_path: Path) -> None:
+def test_repo_isolates_heavy_subprocess_tests_under_integration(tmp_path: Path) -> None:
     repo_root = Path(__file__).parents[2]
     sabotage_int = repo_root / "tests/integration/test_sabotage_and_hook.py"
     mutation_int = repo_root / "tests/integration/test_mutation_integration.py"
