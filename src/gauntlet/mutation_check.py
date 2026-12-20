@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from itertools import chain
 from pathlib import Path
 from queue import Queue
 from threading import Event, Lock
@@ -84,11 +85,13 @@ _ENV = {"PYTHONDONTWRITEBYTECODE": "1"}
 type Lines = Mapping[str, Sequence[tuple[int, int]]]
 type _OptFiles = Sequence[str] | None
 type _OptGraph = related.Graph | None
-type _Reqs = Mapping[str, tuple[AbstractSet[str], AbstractSet[str]]] | None
-type _Bases = Mapping[str, Baseline]
 type Stage = tuple[str, ...]
+type _Pair = tuple[AbstractSet[str], AbstractSet[str]]
+type _Need = tuple[AbstractSet[str], AbstractSet[str], AbstractSet[Stage]]
+type _Reqs = Mapping[str, _Pair | _Need] | None
+type _Bases = Mapping[str, Baseline]
 type _Key = tuple[Stage, str]
-type _OneReqs = dict[str, tuple[dict[str, None], set[str], dict[Stage, float]]]
+type _OneReqs = dict[str, tuple[dict[str, None], set[str], dict[Stage, float], dict[Stage, None]]]
 
 
 @dataclass(frozen=True)
@@ -602,14 +605,25 @@ def _bad_files(ran: Ran, found: Baseline) -> set[str] | None:
 def _target_err(
     t: Target, ran: Ran, bad: set[str], passed: set[str], reqs: _Reqs, found: Baseline
 ) -> Baseline | None:
-    tests = set(t.tests)
-    if bad & tests:
+    if bad & set(t.tests):
         return found
     assert ran.report is not None and ran.timed is not None
-    req_e, req_f = reqs.get(t.file, (tests, tests)) if reqs else (tests, tests)
-    if req_e <= set(ran.report.files) and req_f <= passed:
+    executed, failed, late = _need(t, reqs)
+    each_late = all(passed & set(stage) for stage in late)
+    if executed <= set(ran.report.files) and failed <= passed and each_late:
         return None
     return Baseline(ran.timed.seconds, NO_PASS, _printed(ran))
+
+
+def _need(t: Target, reqs: _Reqs) -> _Need:
+    """What the recheck must hold for `t`: (the specs it must report, the specs that must each
+    pass a test, the timed-out stages that must each pass a test in one of their specs). A
+    target without an entry needs its every test reported and passed."""
+    tests, no_stages = set(t.tests), frozenset[Stage]()
+    found = reqs.get(t.file) if reqs else None
+    if found is None:
+        return tests, tests, no_stages
+    return found if len(found) == 3 else (*found, no_stages)
 
 
 def _per_target(
@@ -638,7 +652,9 @@ def recheck(
     kill_files: _OptFiles = None,
     reqs: _Reqs = None,
 ) -> dict[str, Baseline]:
-    """Run deduplicated executed killing specs unmutated in `tree`, returning failing runs."""
+    """Run deduplicated executed killing specs unmutated in `tree`, returning failing runs. Each
+    entry of `reqs` is (the specs to report, the specs to pass), and may add the timed-out
+    stages that need a passed test in one of their specs."""
     most, left = sum(limit(baselines[t.file]) for t in checked), trees.left()
     if left <= 0:
         return {t.file: Baseline(0.0, UNTESTED) for t in checked}
@@ -663,25 +679,31 @@ def _tree_kills(by_file: Mapping[str, Target], outcomes: Sequence[Outcome]) -> d
 
 
 def _note_kill(per_file: _OneReqs, o: Outcome, tests: Stage) -> None:
+    """Note what the recheck needs for a kill: a `killed` one its executed specs reported and
+    its failed specs passed, a `timed out` one a passed test in one spec of its stage."""
     ex = o.kill_files or tests
-    seen, bad, secs = per_file.setdefault(o.file, ({}, set(), {}))
+    seen, bad, secs, late = per_file.setdefault(o.file, ({}, set(), {}, {}))
+    secs.update({o.stage: o.baseline.seconds} if o.baseline else {})
+    if o.status == TIMED_OUT:
+        late[ex] = None
+        return
     seen.update(dict.fromkeys(ex))
     bad.update(o.failed_files or ex)
-    secs.update({o.stage: o.baseline.seconds} if o.baseline else {})
 
 
 def _recheck_one(
     sc: Trees, by_f: Mapping[str, Target], base: _Bases, tree: Path, raw: _OneReqs
 ) -> tuple[Path, dict[str, Baseline]]:
-    specs = tuple(dict.fromkeys(s for ex, _, _ in raw.values() for s in ex))
-    reqs = {f: (set(ex), fl) for f, (ex, fl, _) in raw.items()}
+    ran = (s for ex, _, _, late in raw.values() for s in (*ex, *chain.from_iterable(late)))
+    specs = tuple(dict.fromkeys(ran))
+    reqs = {f: (set(ex), fl, set(late)) for f, (ex, fl, _, late) in raw.items()}
     bases = {**base, **_staged(raw)}
     return tree, recheck(sc, tree, [by_f[f] for f in raw], bases, specs, reqs)
 
 
 def _staged(raw: _OneReqs) -> dict[str, Baseline]:
     """Each file's recheck baseline: the summed seconds of the stages that killed its mutants."""
-    return {f: Baseline(sum(secs.values())) for f, (_, _, secs) in raw.items() if secs}
+    return {f: Baseline(sum(secs.values())) for f, (_, _, secs, _) in raw.items() if secs}
 
 
 def _run_rechecks(
@@ -701,7 +723,9 @@ def _confirmed(
     trees: Trees, found: Sequence[Target], outcomes: list[Outcome], baselines: dict[str, Baseline]
 ) -> Findings:
     """Drop the kills of a tree whose tests no longer pass without a mutant once the mutants
-    ran there: a test that fails on what earlier runs left behind kills every mutant."""
+    ran there: a test that fails on what earlier runs left behind kills every mutant. A
+    `killed` mutant needs each of its failed specs to pass a test again; a `timed out` one
+    needs a passed test in one spec of its stage, as a spec may only skip or hold no test."""
     failed = _run_rechecks(trees, found, outcomes, baselines)
     checks = list(failed.values())
     rechecks = {
