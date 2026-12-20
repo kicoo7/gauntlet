@@ -3,11 +3,11 @@ import posixpath
 import re
 import secrets
 import shutil
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
-from gauntlet import git_ops, locks, test_reports
+from gauntlet import git_ops, locks, rules, test_reports
 from gauntlet import plan as plan_file
 from gauntlet.config import Config
 from gauntlet.errors import UsageError
@@ -300,14 +300,32 @@ def _place_test(source: Path, target: Path, inside: Path) -> None:
     shutil.copyfile(source, target)
 
 
+def _is_rule_config(root: Path) -> Callable[[str], bool]:
+    """Whether a path is a YAML file in a folder `sgconfig.yml` names for ast-grep's rules,
+    utilities or rule tests. Such a file is rule configuration the story delivers, even inside
+    `__tests__`: it is not copied as test support and not deleted from a locked tree, but a
+    locked one still gets its locked content back. Without `sgconfig.yml` nothing is."""
+    if not (root / rules.CONFIG_FILE).is_file():
+        return lambda _path: False
+    prefixes = tuple(f"{folder}/" for folder in rules.folders(root))
+
+    def matches(path: str) -> bool:
+        return path.startswith(prefixes) and PurePosixPath(path).suffix in (".yml", ".yaml")
+
+    return matches
+
+
+def _is_support(root: Path, promoted: frozenset[str]) -> Callable[[str], bool]:
+    """Whether a path is a test-support file that is neither promoted to product code nor
+    ast-grep rule configuration."""
+    rule_config = _is_rule_config(root)
+    return lambda path: is_test_support(path) and path not in promoted and not rule_config(path)
+
+
 def _copy_tests(context: Context, tree: Path, promoted: frozenset[str]) -> None:
     inside = tree.resolve()
-    names = dict.fromkeys(
-        [
-            *context.tests,
-            *(n for n in context.changed if is_test_support(n) and n not in promoted),
-        ]
-    )
+    is_support = _is_support(context.root, promoted)
+    names = dict.fromkeys([*context.tests, *filter(is_support, context.changed)])
     for name in names:
         try:
             _place_test(context.root / name, tree / name, inside)
@@ -368,7 +386,11 @@ def _run_locked_tree(
     )
     try:
         present = _test_and_support_at(context.root, settings, base_commit, promoted)
-        git_ops.rewind_files(tree, lock_sha, sorted(present - lock_files), sorted(lock_files))
+        # Rule YAML the story adds after the lock is rule configuration: keep it. Rule YAML
+        # in the lock is still in lock_files, so it gets its locked content back.
+        rule_config = _is_rule_config(context.root)
+        gone = sorted(p for p in present - lock_files if not rule_config(p))
+        git_ops.rewind_files(tree, lock_sha, gone, sorted(lock_files))
         return (
             _run(
                 context,

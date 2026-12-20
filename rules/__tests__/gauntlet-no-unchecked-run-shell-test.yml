@@ -1,0 +1,18 @@
+id: gauntlet-no-unchecked-run-shell
+valid:
+  - ran = run_shell(line, root, keep)
+  - ran = gate_checks.run_shell(line, root, keep)
+  - |
+    def resolves(program):
+        return run_shell(f"command -v {program}", root, ()).code == 0
+  - |
+    if run_shell(line, root, keep).code != 0:
+        raise SystemExit(1)
+  - _ = run_shell(line, root, keep)
+invalid:
+  - run_shell(line, root, keep)
+  - gate_checks.run_shell(expanded, context.root, context.settings.env_keep)
+  - |
+    def passes(line):
+        gate_checks.run_shell(line, root, keep)
+        return True
