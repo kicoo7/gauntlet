@@ -6,10 +6,11 @@ Verifier's receipt only (`episodes.verified`). It reads those configs and writes
 no program and asks no model: only the user decides which rule, if any, to add."""
 
 import re
+import tomllib
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 from gauntlet import rules
 from gauntlet.config import Config
@@ -78,8 +79,9 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str, str, str], ...] = tuple(
     )
 )
 _SUMMARIES = {(tool, rule_id): summary for _, tool, rule_id, summary in _PATTERNS}
-_RUFF_FILES = ("ruff.toml", ".ruff.toml", "pyproject.toml")
-_SELECTOR = re.compile(r"[\"']([A-Z]+[0-9]*)[\"']")
+# Each ruff config file, with the path of the table that holds its settings and `lint` table.
+_RUFF_FILES = {"ruff.toml": (), ".ruff.toml": (), "pyproject.toml": ("tool", "ruff")}
+_RUFF_KEYS = ("select", "extend-select", "ignore", "extend-ignore")
 _RULE_ID = re.compile(r"^[ \t]*id:[ \t]*[\"']?([^\s\"']+)[\"']?[ \t]*$", re.MULTILINE)
 
 
@@ -171,7 +173,11 @@ def _hits(text: str) -> set[tuple[str, str, str]]:
 
 
 class _Unreadable(Exception):
-    """A config or rule file that could not be read; its name is the message."""
+    """A config or rule file that could not be read or parsed; the message names it and says
+    which."""
+
+    def __init__(self, name: str, problem: str = "could not be read") -> None:
+        super().__init__(f"{name} {problem}")
 
 
 def _text(root: Path, names: Iterable[str]) -> str:
@@ -195,10 +201,31 @@ def _selects(selector: str, code: str) -> bool:
     return code.startswith(selector) and code[len(selector) :].isdigit()
 
 
-def _ruff_has(text: str) -> Callable[[str], bool]:
-    """A code is configured when a quoted selector selects it."""
-    selectors = set(_SELECTOR.findall(text))
-    return lambda code: any(_selects(s, code) for s in selectors)
+def _table(data: Mapping[str, object], *keys: str) -> Mapping[str, object]:
+    """The table at `keys`: an empty one where a step is not a table."""
+    for key in keys:
+        value = data.get(key)
+        data = cast(dict[str, object], value) if isinstance(value, dict) else {}
+    return data
+
+
+def _selectors(table: Mapping[str, object]) -> set[str]:
+    """The `str` entries of the lists the four selector keys of a table hold."""
+    entries: list[object] = []
+    for value in map(table.get, _RUFF_KEYS):
+        if isinstance(value, list):
+            entries.extend(cast(list[object], value))
+    return {s for s in entries if isinstance(s, str)}
+
+
+def _ruff_selectors(root: Path, name: str) -> set[str]:
+    """The selectors of a ruff config file, in its settings table and their `lint` table."""
+    try:
+        data = tomllib.loads(_text(root, [name]))
+    except tomllib.TOMLDecodeError as error:
+        raise _Unreadable(name, "is not valid TOML") from error
+    settings = _table(data, *_RUFF_FILES[name])
+    return _selectors(settings) | _selectors(_table(settings, "lint"))
 
 
 def _oxlint_has(text: str, rule_id: str) -> bool:
@@ -208,7 +235,9 @@ def _oxlint_has(text: str, rule_id: str) -> bool:
 
 
 def _ruff(root: Path) -> Callable[[str], bool]:
-    return _ruff_has(_text(root, _RUFF_FILES))
+    """A code is configured when a selector of a ruff config file selects it."""
+    selectors = set[str]().union(*(_ruff_selectors(root, name) for name in _RUFF_FILES))
+    return lambda code: any(_selects(s, code) for s in selectors)
 
 
 def _oxlint(root: Path) -> Callable[[str], bool]:
@@ -269,7 +298,7 @@ def _configured(root: Path) -> _Configured:
         try:
             has[tool] = read(root)
         except _Unreadable as stop:
-            notes.append(f"{stop} could not be read; {tool} candidates left out")
+            notes.append(f"{stop}; {tool} candidates left out")
     return _Configured(has, tuple(notes))
 
 
