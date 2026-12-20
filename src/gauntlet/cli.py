@@ -6,7 +6,7 @@ import sys
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from gauntlet import (
     __version__,
@@ -450,8 +450,17 @@ def _add_scan_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
+class _FullNameParser(argparse.ArgumentParser):
+    """A parser that takes every option by its full name only. argparse would expand a prefix
+    such as `--rol` to `--role`, which the role rules do not read. `add_subparsers` builds each
+    nested parser from the class of its parent, so every command gets this class too."""
+
+    def __init__(self, *args: Any, allow_abbrev: bool = False, **kwargs: Any) -> None:
+        super().__init__(*args, allow_abbrev=allow_abbrev, **kwargs)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _FullNameParser(
         prog=PROG, description="Model-free checks for the work of a coding agent."
     )
     commands = parser.add_subparsers(dest="command", required=True, metavar="<command>")
