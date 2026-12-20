@@ -5,10 +5,11 @@ and `no-suppressions` scans a source link only through a file of the repository.
 import json
 from pathlib import Path
 
+from gauntlet import anticheat
 from tests.conftest import JS_FILES, Repo, Result, RunCli
 from tests.stories import BRANCH, SAMPLES, approve, only, publish, sha256, story
 
-UNCHANGED = "checks-unchanged"
+UNCHANGED = anticheat.CHECKS_UNCHANGED
 FAIL = "FAIL checks-unchanged: files that decide how the checks run changed: "
 PASS = "PASS checks-unchanged: no file that decides how the checks run changed\n"
 RUFF_ALL = '[tool.ruff.lint]\nignore = ["ALL"]\n'
@@ -82,7 +83,7 @@ def test_s4_a_source_link_to_a_file_in_the_repository_is_scanned_for_markers(
     link(js_repo, "src/shop/app.py", "../../payload.txt")
     js_repo.commit("Link the source")
 
-    result = only(run_cli, js_repo, "no-suppressions")
+    result = only(run_cli, js_repo, anticheat.NO_SUPPRESSIONS)
 
     assert result.code == 1
     assert result.out.splitlines()[0] == (
@@ -100,7 +101,7 @@ def test_s5_a_source_link_that_leads_nowhere_or_outside_fails_no_suppressions(
     link(js_repo, "src/out.py", target)
     js_repo.commit("Link the sources")
 
-    result = only(run_cli, js_repo, "no-suppressions")
+    result = only(run_cli, js_repo, anticheat.NO_SUPPRESSIONS)
 
     assert result.code == 1
     assert result.out == (
@@ -169,7 +170,7 @@ def test_s9_the_secrets_check_still_reads_no_link(js_repo: Repo, run_cli: RunCli
     link(js_repo, "src/link.ts", "../package-lock.json")
     js_repo.commit("Link the lock file")
 
-    result = only(run_cli, js_repo, "secrets")
+    result = only(run_cli, js_repo, anticheat.SECRETS)
 
     assert result.code == 0
     assert result.out == "PASS secrets: no credential on the added lines of 1 file\n"
@@ -236,10 +237,10 @@ def test_a_source_link_to_a_folder_or_an_unreadable_file_fails_and_an_unreadable
     for name in ("locked.txt", "src/unread.ts"):
         (js_repo.root / name).chmod(0)
 
-    links = only(run_cli, js_repo, "no-suppressions")
+    links = only(run_cli, js_repo, anticheat.NO_SUPPRESSIONS)
     for name in ("src/dir.ts", "src/locked.ts"):
         (js_repo.root / name).unlink()
-    unread = only(run_cli, js_repo, "no-suppressions")
+    unread = only(run_cli, js_repo, anticheat.NO_SUPPRESSIONS)
 
     assert (links.code, links.out) == (
         1,

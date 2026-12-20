@@ -504,9 +504,9 @@ def _change(
         return f"test setup file, {state}"
     if not _partly(path):
         return None
-    then = scope.base_texts([path]).get(path)
+    then, now = scope.base_texts([path]).get(path), plain_text(scope.context.root / path)
     if check_files.snapshot(path):
-        return _snapshot_change(path, state, then, plain_text(scope.context.root / path))
+        return _snapshot_change(path, state, then, now)
     how = _manifest_change(scope.context.root, path, then)
     return f"check settings, {how}" if how else None
 
@@ -581,10 +581,8 @@ def _ignored_what(
 
 def _recorded_unchanged(scope: Scope, path: str) -> bool:
     """Whether the plan approval recorded the local file with the content it has now."""
-    recorded = scope.local_files
-    if recorded is None or path not in recorded:
-        return False
-    return _digest(scope.context.root / path) == recorded[path]
+    recorded, root = scope.local_files, scope.context.root
+    return recorded is not None and path in recorded and _digest(root / path) == recorded[path]
 
 
 def _ignored_paths(root: Path, seen: set[str]) -> list[str]:
