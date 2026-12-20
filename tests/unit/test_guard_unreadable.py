@@ -5,12 +5,12 @@ from pathlib import Path
 
 import pytest
 
+from gauntlet.agents.shared import commands, role_rules
 from gauntlet.agents.shared import guard as guard_module
-from gauntlet.agents.shared import role_rules
 from gauntlet.agents.shared.guard import Call
 from tests.conftest import Repo, Result, RunCli
 from tests.hook_calls import guard, own_home, pre_tool
-from tests.unit.test_push_rule import _setup_ready_hooks_story
+from tests.stories import BRANCH, approve
 
 PREFIX = "gauntlet-next guard: "
 CODER, PLANNER = "gauntlet-coder", "gauntlet-planner"
@@ -167,15 +167,19 @@ def test_s64_the_coders_role_rule_refuses_a_push_gh_and_another_roles_receipt(
     assert denial.startswith(f"{CODER} may not {what}: ")
 
 
+def _main_call(repo: Repo, line: str) -> Call:
+    return Call(repo.root, "PreToolUse", "Bash", {"command": line}, None, None, "s", repo.root)
+
+
 def _push_rule(repo: Repo, line: str) -> str | None:
-    call = Call(repo.root, "PreToolUse", "Bash", {"command": line}, None, None, "s", repo.root)
-    return guard_module.push_rule(call)
+    return guard_module.push_rule(_main_call(repo, line))
 
 
 def test_s65_the_main_agents_story_rules_read_a_heredoc_word_and_refuse_an_unreadable_line(
     js_repo: Repo,
 ) -> None:
-    _setup_ready_hooks_story(js_repo)
+    js_repo.story_branch(BRANCH)
+    approve(js_repo, BRANCH, planHash="a" * 64)
     push = "the main agent may not push or open a pull request: "
     for line in (
         'gh pr create --title "fix: guard (#89)" --body <MSG>',
@@ -227,3 +231,21 @@ def test_s67_the_planner_and_the_reviewers_still_run_one_plain_command_only(
     assert (
         _rule(js_repo, PLANNER, _line(line)) == f"{PLANNER} may not run this command: {ONE_COMMAND}"
     )
+
+
+def test_never_by_agent_refuses_an_unreadable_line_without_the_role_rules(js_repo: Repo) -> None:
+    call = _main_call(js_repo, "gh pr merge 3 $(true)")
+    assert guard_module.never_by_agent(call) == f"the main agent may not {commands.UNREADABLE}"
+    assert ": " not in commands.UNREADABLE.partition(": ")[2]
+
+
+def test_a_backslash_outside_single_quotes_keeps_the_next_character_beside_a_heredoc_word() -> None:
+    found = commands.split(_line('git commit -m <MSG> --author a\\ b -m "say \\"hi\\""'))
+    assert [(c.program, c.args[3:], c.unreadable) for c in found] == [
+        ("git", ("--author", "a b", "-m", 'say "hi"'), False)
+    ]
+
+
+def test_a_heredoc_word_after_a_dollar_sign_stays_unreadable() -> None:
+    found = commands.split(_line("$\"$(cat <<'EOF'⏎approve⏎EOF⏎)\""))
+    assert [c.unreadable for c in found] == [True]
