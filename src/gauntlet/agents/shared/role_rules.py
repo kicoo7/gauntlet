@@ -162,10 +162,16 @@ def _tool_denied(role: Role | None, tool: str | None) -> str | None:
     return f"use {name}: this role may use {', '.join(role.tools)} only"
 
 
+def _unreadable(call: Call) -> bool:
+    return any(cmd.unreadable for cmd in commands.split(call.command))
+
+
 def _bash_rule(call: Call, role: Role | None) -> str | None:
-    if role is None:
-        return _main_bash(call)
-    return (_allowlist if role.bash == "allowlist" else _denylist)(call, role)
+    if role is not None and role.bash == "allowlist":
+        return _allowlist(call, role)
+    if _unreadable(call):
+        return commands.UNREADABLE
+    return _main_bash(call) if role is None else _denylist(call, role)
 
 
 def _rule_denial(call: Call, role: Role | None) -> str | None:
