@@ -2,6 +2,7 @@ import os
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from functools import partial
 from itertools import chain
 from pathlib import Path
 
@@ -66,22 +67,30 @@ def _script_targets(project: Project, importer: Path, found: Import) -> list[str
     return [first] if first is not None else []
 
 
-def _python_bases(root: Path, importer: Path) -> Iterator[Path]:
-    """The folders an absolute Python import may start from: the root, then the `src` folder
-    of every folder between the importing file and the root."""
+def _folders_up(root: Path, importer: Path) -> Iterator[Path]:
+    """Each folder from the importing file's folder up to the root, nearest first, inside the
+    real root."""
     top = Path(os.path.realpath(root))
-    yield root
     for folder in importer.parents:
         if not Path(os.path.realpath(folder)).is_relative_to(top):
             break
+        yield folder
+
+
+def _python_bases(root: Path, importer: Path) -> Iterator[Path]:
+    """The folders an absolute Python import may start from: the root, then the `src` folder
+    of every folder between the importing file and the root."""
+    yield root
+    for folder in _folders_up(root, importer):
         yield folder / "src"
 
 
-def _python_start(root: Path, importer: Path, module: str) -> list[Path]:
+def _python_start(root: Path, importer: Path, module: str, nearest: bool) -> list[Path]:
     dots = len(module) - len(module.lstrip("."))
-    if not dots:
-        return list(_python_bases(root, importer))
-    return [join(importer.parent, "/".join([".."] * (dots - 1)) or ".")]
+    if dots:
+        return [join(importer.parent, "/".join([".."] * (dots - 1)) or ".")]
+    near = list(_folders_up(root, importer)) if nearest else []
+    return [*near, *_python_bases(root, importer)]
 
 
 def _module_files(root: Path, place: Path, names: tuple[str, ...]) -> list[str]:
@@ -95,11 +104,16 @@ def _module_files(root: Path, place: Path, names: tuple[str, ...]) -> list[str]:
     return [found for found in dict.fromkeys([*inner, whole]) if found is not None]
 
 
-def _python_targets(project: Project, importer: Path, found: Import) -> list[str]:
-    parts = [part for part in found.specifier.split(".") if part]
+def _module_path(specifier: str) -> str:
+    """The relative path of a dotted module name, or `.` for a bare relative import."""
+    return "/".join(part for part in specifier.split(".") if part) or "."
+
+
+def _python_targets(project: Project, importer: Path, found: Import, *, nearest: bool) -> list[str]:
+    path = _module_path(found.specifier)
     own = importer.relative_to(project.root).as_posix()
-    for start in _python_start(project.root, importer, found.specifier):
-        place = join(start, "/".join(parts) or ".")
+    for start in _python_start(project.root, importer, found.specifier, nearest):
+        place = join(start, path)
         targets = [name for name in _module_files(project.root, place, found.names) if name != own]
         if targets:
             return targets
@@ -113,18 +127,18 @@ def _read(project: Project, name: str) -> str:
         raise UsageError(f"{name} cannot be read: {error}") from error
 
 
-def _edges(project: Project, name: str) -> Iterator[Edge]:
+def _edges(project: Project, name: str, nearest: bool) -> Iterator[Edge]:
     importer = join(project.root, name)
     if not importer.is_relative_to(project.root):
         raise UsageError(f"{name} is not inside {project.root}")
     parsed = parse(name, _read(project, name))
-    targets = _python_targets if parsed.python else _script_targets
+    targets = partial(_python_targets, nearest=nearest) if parsed.python else _script_targets
     for found in specifiers.of(parsed):
         for target in targets(project, importer, found):
             yield Edge(name, target, found.specifier, found.line, found.type_only)
 
 
-def resolve_imports(root: StrPath, files: Iterable[str]) -> list[Edge]:
+def resolve_imports(root: StrPath, files: Iterable[str], *, nearest: bool = False) -> list[Edge]:
     """The imports of `files` (paths from `root`) that lead to a file inside `root`. An import
     that leads nowhere in the checkout is an outside package and is left out, and so is a file
     without a grammar, which has no imports to read.
@@ -143,6 +157,9 @@ def resolve_imports(root: StrPath, files: Iterable[str]) -> list[Edge]:
     - a relative import, from the folder of the importing file
     - an absolute import of a module that exists under the root or under a `src` folder at or
       above the importing file
+    - with `nearest`, an absolute import first tries each folder from the importing file's
+      folder up to the root, nearest first, as pytest's rootdir import path lets a test import
+      a module beside it; it is off by default, as the resolver for product imports is #23's
 
     `from package import name` leads to `package/name.py` when that is a module, else to
     `package/__init__.py`.
@@ -154,5 +171,5 @@ def resolve_imports(root: StrPath, files: Iterable[str]) -> list[Edge]:
     edges: list[Edge] = []
     for name in files:
         if supported(name):
-            edges += _edges(project, name)
+            edges += _edges(project, name, nearest)
     return edges

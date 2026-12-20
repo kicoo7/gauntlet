@@ -1255,10 +1255,12 @@ def test_test_support_imports_traverses_helpers_and_tests_with_cycles_not_produc
     seen: list[str] = []
     real_resolve = ast_engine.resolve_imports
 
-    def spy_resolve(root: str | Path, targets: Iterable[str]) -> list[ast_engine.Edge]:
+    def spy_resolve(
+        root: str | Path, targets: Iterable[str], *, nearest: bool = False
+    ) -> list[ast_engine.Edge]:
         items = list(targets)
         seen.extend(items)
-        return real_resolve(root, items)
+        return real_resolve(root, items, nearest=nearest)
 
     monkeypatch.setattr(ast_engine, "resolve_imports", spy_resolve)
     settings = config.load(tmp_path)
@@ -1281,6 +1283,28 @@ def test_test_support_imports_traverses_helpers_and_tests_with_cycles_not_produc
     assert "tests/support/data.json" not in seen
     assert "src/discount.js" not in seen
     assert "tests/support/shared.js" not in seen
+
+
+def test_only_locked_helpers_resolve_a_python_import_from_the_folder_beside_the_importer(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "src/shop/cart.py": "from __mocks__ import api\n",
+        "src/shop/__mocks__/api.py": "VALUE = 1\n",
+        "src/shop/tests/test_cart.py": "from __mocks__ import api\n",
+        "src/shop/tests/__mocks__/api.py": "VALUE = 2\n",
+    }
+    for rel, content in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    settings = config.load(tmp_path)
+
+    promoted = gate_checks.product_support_files(tmp_path, settings, ["src/shop/cart.py"])
+    locked = gate_checks.test_support_imports(tmp_path, settings, ["src/shop/tests/test_cart.py"])
+
+    assert promoted == frozenset()
+    assert "src/shop/tests/__mocks__/api.py" in locked
 
 
 def test_locked_helpers_skips_extra_tree_when_promoted_is_empty(

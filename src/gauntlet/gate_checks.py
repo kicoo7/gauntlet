@@ -70,13 +70,14 @@ def _is_story_file(path: str) -> bool:
     return _STORY_FILE.search(PurePosixPath(path).name) is not None
 
 
-def _edges_quiet(root: Path, files: Sequence[str]) -> list[str]:
+def _edges_quiet(root: Path, files: Sequence[str], nearest: bool = False) -> list[str]:
     from gauntlet import ast_engine
 
     targets: list[str] = []
     for path in files:
         try:
-            targets.extend(edge.target for edge in ast_engine.resolve_imports(root, [path]))
+            edges = ast_engine.resolve_imports(root, [path], nearest=nearest)
+            targets.extend(edge.target for edge in edges)
         except (ast_engine.SyntaxEngineError, UsageError):
             continue
     return targets
@@ -128,7 +129,7 @@ def _step_support(
     found: set[str],
 ) -> list[str]:
     next_queue: list[str] = []
-    for target in _edges_quiet(root, queue):
+    for target in _edges_quiet(root, queue, nearest=True):
         if target in visited:
             continue
         visited.add(target)
