@@ -820,7 +820,9 @@ def tests(path: StrPath, source: str) -> list[TestCase]:
 
 def _id_pattern(python: bool, scenario_id: str) -> re.Pattern[str]:
     if python:
-        return re.compile(rf"(?<![A-Za-z0-9]){re.escape(scenario_id)}(?![A-Za-z0-9])", re.I)
+        return re.compile(
+            rf"(?<![A-Za-z0-9]){re.escape(scenario_id)}(?![A-Za-z0-9])", re.IGNORECASE
+        )
     return re.compile(rf"(?<!\w){re.escape(scenario_id)}(?!\w)")
 
 
