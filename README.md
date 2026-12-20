@@ -36,6 +36,8 @@ This repository is under construction. Until the first release the command is in
 
 The other commands (`checks`, `stats`) are routed and answer "not built yet".
 
+Every option is taken by its full name only: a shortened option, such as `--rol` for `--role`, exits with 2.
+
 Every command ends with one line on stderr that starts with `next: ` and tells the agent what to do next. Exit codes: `0` success, `1` a check failed, `2` wrong usage or environment, `3` stop and ask the user, `129`/`130`/`143` interrupted by `SIGHUP`/`SIGINT`/`SIGTERM` (after cleaning up throwaway trees and child process groups).
 
 ## Configuration
@@ -979,10 +981,21 @@ Gauntlet's roles run as Claude Code subagents named `gauntlet-planner`, `gauntle
 
 - records the start and stop of each role subagent (a stop with the hash of the plan), and every new commit of the branch with its `git patch-id --stable` under the agent type whose Bash call or stop showed it (none for the main agent). It writes to `~/.gauntlet/records/<repo-key>/`, outside the checkout and its git folder;
 - refuses, for every agent and the main session alike, Edit, Write and NotebookEdit of `.gauntlet/approvals.json`, `<git-common-dir>/gauntlet/`, `~/.gauntlet/records/`, the user, project and local `.claude` settings files (the main checkout's local file in a linked worktree) and `.claude/agents/gauntlet-*.md`; a Read of the records; and a Bash command that names any of them. Paths are resolved first, so `..` and links do not get around it;
-- refuses `gauntlet-next approve` from any agent (the agent shows the finding and the user types the command in their own terminal), `gauntlet-next guard` run by hand, `--no-verify` on git, and `gh pr merge`;
+- refuses `gauntlet-next approve` from any agent (the agent shows the finding and the user types the command in their own terminal), `gauntlet-next guard` run by hand, and `gh pr merge`;
+- refuses every way to skip git hooks: `--no-verify` or a prefix of it down to `--no-v`, an `-n` in a flag group of `git commit` before any of `m F C c t S u` (such as `-nm`), `-c core.hooksPath=...` or `--config-env=core.hooksPath=...` before the git subcommand, and `git config core.hooksPath`, even to read or unset it;
+- refuses a Bash line it cannot read, such as one with `$(...)`, a backtick, `$'...'`, `$((...))` or an open quote, or with more than four nested wrappers. This holds for every agent and the main session, with or without an active story, so `gauntlet-next approve plan $(true)` is refused like its plain form. Run the inner command first and write its output as plain words; a heredoc that writes a file passes only when its body reads as plain words;
 - refuses to reload a settings file that sets `"disableAllHooks": true`, or the installed settings file once Gauntlet's hook entries in it changed.
 
-A refusal exits with 2 and one line, `gauntlet-next guard: <who> may not <what>: <instead>`. The guard's own failure, such as a payload that is not JSON or a home folder it cannot write, never blocks a tool call: it exits with 0 and a warning, and the record it could not write is missing later. It is a guard against shortcuts, not a sandbox: a process of the same user can write any file, and a Bash command that builds a path at run time is not recognised.
+To find the commands of a Bash line, the guard reads through `sh -c`, `bash -c`, `zsh -c` and `dash -c`, through `env`, `command`, `exec`, `nice`, `nohup`, `time`, `xargs` and `sudo`, and through `eval`, which runs its arguments joined by one space. The one substitution it reads is a word written exactly as `"$(cat <<'TAG'`, a newline, the text, a newline, `TAG` alone on its line, and `)"`. A quoted tag expands nothing, so the guard puts the text in the word's place as one quoted word and reads the line as plain words: a hook skip, `gh pr merge` or `approve` around or inside the word is still refused. No line of the text may start with the tag; pick another tag then. For example:
+
+```sh
+git commit -m "$(cat <<'EOF'
+fix: don't skip `hooks`
+EOF
+)"
+```
+
+A refusal exits with 2 and one line, `gauntlet-next guard: <who> may not <what>: <instead>`. The guard's own failure, such as a payload that is not JSON or a home folder it cannot write, never blocks a tool call: it exits with 0 and a warning, and the record it could not write is missing later. It is a guard against shortcuts, not a sandbox: a process of the same user can write any file, and a Bash command that builds a path at run time is not recognised. Nor are script files, text a shell reads from stdin or a pipe (`... | xargs gauntlet-next`, `bash <<EOF`), variables the shell expands (`git commit $FLAGS`), `GIT_CONFIG_*` variables and git aliases of `commit`. Some lines of plain words are still misread, such as a command after `(`, `{`, `then`, `do` or `!`, `gh -R x pr merge 3` and `uv run gauntlet-next approve plan`: issue #99 tracks them.
 
 The guard also holds each role to its tools. The Planner edits only `.gauntlet/plan.md`, the Code Reviewer only `.gauntlet/review.json`, the Plan Reviewer nothing, and the three of them run one listed read-only command per call (`git diff`, `log`, `show`, `status`, `rev-parse`, `merge-base`, `gauntlet-next episode`, a receipt for their own role, and the gate checks of their role), with no shell operator, no git option before the subcommand and no git option that writes or runs a program. The Coder edits anything but the plan, the review and the PR text, and may not push, run `gh` or record a receipt for another role. On a story whose plan the user approved, the main agent edits only `.gauntlet/pr.md` and `.gauntlet/review.json` and records no receipt.
 
