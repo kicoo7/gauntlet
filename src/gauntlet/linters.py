@@ -593,6 +593,7 @@ def _link_temp_configs(root: Path, tmp: Path, settings: Config) -> None:
         src = root / item
         dst = tmp / item
         if src.exists() and not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
             dst.symlink_to(src)
     for cfg in config_files(root, settings):
         rel = cfg.relative_to(root)
