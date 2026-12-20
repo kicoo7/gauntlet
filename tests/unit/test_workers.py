@@ -163,7 +163,7 @@ def test_usable_cpus_are_at_least_one(monkeypatch: pytest.MonkeyPatch) -> None:
         ("npx vitest run --maxWorkers 2", ("vitest", "2")),
         ("./node_modules/.bin/vitest run", ("vitest", None)),
         ("pytest --junitxml={out} {tests}", ("pytest", "1")),
-        ("uv run pytest -n 4 {tests}", ("pytest", None)),
+        ("uv run pytest -n 4 {tests}", ("pytest", "4")),
         ("uv run pytest --numprocesses=auto", ("pytest", None)),
     ],
 )
@@ -329,3 +329,142 @@ def test_pytest_single_worker_cap_uses_n0_and_multi_keeps_count() -> None:
         "pytest -n auto {tests} -n 2",
         NO_ENV,
     )
+
+
+def config_root(folder: Path, files: Mapping[str, str]) -> Path:
+    """A repository root at `folder` that holds `files`, {name: text}."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, text in files.items():
+        (folder / name).write_text(text, encoding="utf-8")
+    return folder
+
+
+def test_s1_pytest_n_0_is_never_raised(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    line = "pytest -n 0 --junitxml={out} {tests}"
+
+    assert workers.capped(line, tmp_path, 4) == (line, NO_ENV)
+    assert workers.read(line, tmp_path).own == "1"
+
+
+def test_s2_a_pytest_number_no_higher_than_the_share_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    for line in ("pytest -n 2 --junitxml={out} {tests}", "pytest --numprocesses=2 {tests}"):
+        assert workers.capped(line, tmp_path, 4) == (line, NO_ENV)
+        assert workers.read(line, tmp_path).own == "2"
+
+
+def test_s3_a_higher_or_automatic_pytest_number_is_still_lowered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+    assert workers.capped("pytest -n 8 {tests}", tmp_path, 4) == (
+        "pytest -n 8 {tests} -n 4",
+        NO_ENV,
+    )
+    assert workers.capped("pytest -n auto {tests}", tmp_path, 4) == (
+        "pytest -n auto {tests} -n 4",
+        NO_ENV,
+    )
+    assert workers.capped("pytest -n 2 {tests}", tmp_path, 1) == (
+        "pytest -n 2 {tests} -n 0",
+        NO_ENV,
+    )
+
+
+def test_s4_n_5_in_another_table_of_pyproject_toml_is_not_xdist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    root = config_root(
+        tmp_path, {"pyproject.toml": '[tool.scripts]\ncheck = "tail -n 5 log.txt"\n'}
+    )
+    line = "pytest --junitxml={out} {tests}"
+
+    assert workers.capped(line, root, 1) == (line, NO_ENV)
+    assert workers.read(line, root).own == "1"
+
+
+def test_s5_n_4_outside_pytests_section_of_an_ini_file_is_not_xdist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    files = [
+        {"tox.ini": "[testenv]\ncommands = pytest -n 4\n"},
+        {"setup.cfg": "[metadata]\ndescription = run -n 4\n"},
+    ]
+    for index, written in enumerate(files):
+        root = config_root(tmp_path / str(index), written)
+
+        assert workers.capped("pytest {tests}", root, 4) == ("pytest {tests}", NO_ENV)
+
+
+def test_s6_xdist_in_pytests_own_options_is_still_capped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    files = [
+        {"pytest.ini": "[pytest]\naddopts = -n auto\n"},
+        {"tox.ini": "[pytest]\naddopts = -n auto\n"},
+        {"setup.cfg": "[tool:pytest]\naddopts = -n auto\n"},
+        {"pyproject.toml": '[tool.pytest.ini_options]\naddopts = "-n auto"\n'},
+    ]
+    for index, written in enumerate(files):
+        root = config_root(tmp_path / str(index), written)
+
+        assert workers.capped("pytest {tests}", root, 4) == ("pytest {tests} -n 4", NO_ENV)
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-n auto")
+    bare = config_root(tmp_path / "env", {})
+
+    assert workers.capped("pytest {tests}", bare, 4) == ("pytest {tests} -n 4", NO_ENV)
+
+
+def test_s7_addopts_written_as_a_toml_list_turns_xdist_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    toml = '[tool.pytest.ini_options]\naddopts = ["-q", "-n", "auto"]\n'
+    root = config_root(tmp_path, {"pyproject.toml": toml})
+
+    assert workers.capped("pytest {tests}", root, 4) == ("pytest {tests} -n 4", NO_ENV)
+
+
+def test_s8_a_configuration_file_that_does_not_parse_sets_no_workers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    broken = {
+        "pyproject.toml": '[tool.pytest.ini_options\naddopts = "-n 4"\n',
+        "pytest.ini": "addopts = -n 4\n",
+    }
+    shapes = [
+        '[tool.pytest.ini_options]\naddopts = ["-n", 4]\n',
+        "[tool.pytest.ini_options]\naddopts = 5\n",
+        '[tool]\npytest = "x"\n',
+    ]
+    roots = [config_root(tmp_path / "broken", broken)]
+    roots += [
+        config_root(tmp_path / f"shape{index}", {"pyproject.toml": toml})
+        for index, toml in enumerate(shapes)
+    ]
+    for root in roots:
+        assert workers.capped("pytest {tests}", root, 4) == ("pytest {tests}", NO_ENV)
+        assert workers.read("pytest {tests}", root).own == "1"
+
+
+def test_a_pyproject_toml_nested_too_deep_to_parse_sets_no_workers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    nested = [
+        "x = " + "[" * 500 + "]" * 500 + "\n",
+        "x = " + "{a = " * 500 + "}" * 500 + "\n",
+    ]
+    for index, toml in enumerate(nested):
+        root = config_root(tmp_path / str(index), {"pyproject.toml": toml})
+
+        assert workers.capped("pytest {tests}", root, 4) == ("pytest {tests}", NO_ENV)
+        assert workers.read("pytest {tests}", root).own == "1"

@@ -7,18 +7,20 @@ environment. A command that runs its tests in one process (`--runInBand`, Vitest
 parallelism, pytest without xdist) keeps doing so. A command the gate cannot read (no runner
 it knows, more than one command) it cannot cap either."""
 
+import configparser
 import math
 import os
 import re
 import shlex
-from collections.abc import Callable, Sequence
+import tomllib
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 RUNNERS = ("jest", "vitest", "pytest")
-PYTEST_CONFIGS = ("pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini")
+# The section of pytest's options in each INI file it reads them from.
+PYTEST_INIS = {"pytest.ini": "pytest", "tox.ini": "pytest", "setup.cfg": "tool:pytest"}
 NPM_RUNS = frozenset({"run", "run-script", "rum", "urn", "test", "t", "tst", "start"})
-_XDIST = re.compile(r"(?:^|[\s\"'\[,])(?:-n\s*(?:\d+|auto|logical)\b|--numprocesses\b)")
 _OPERATORS = frozenset("();<>|&")
 _BUN_BINS = frozenset({"bun", "bun.exe"})
 _PYTEST_SHORT_X = re.compile(r"^-[^-\s_kmopWcn]*x[a-zA-Z]*$")
@@ -34,7 +36,8 @@ class Runner(NamedTuple):
     """What the gate reads of a test command line. `name` is the runner it starts, None for
     one the gate does not know; `tokens` its words, None when the line holds more than one
     command; `own` the number of workers the line sets itself, "1" for a run in one process
-    and None when it leaves the number to the runner."""
+    and None when it leaves the number to the runner. For pytest it is the line's own last
+    `-n` / `--numprocesses` number, "1" for `-n 0`."""
 
     name: str | None
     tokens: tuple[str, ...] | None = None
@@ -146,18 +149,65 @@ def _flag(tokens: Sequence[str], names: Sequence[str]) -> str | None:
     return found
 
 
-def _xdist(root: Path, tokens: Sequence[str]) -> bool:
-    """Whether pytest runs its tests in pytest-xdist's workers: `-n` in the command, in
-    PYTEST_ADDOPTS or in a configuration file of the repository."""
-    if _flag(tokens, ("-n", "--numprocesses")) is not None:
-        return True
-    texts = [os.environ.get("PYTEST_ADDOPTS", "")]
-    for name in PYTEST_CONFIGS:
-        try:
-            texts.append((root / name).read_text(encoding="utf-8", errors="replace"))
-        except OSError:
-            continue
-    return any(_XDIST.search(text) for text in texts)
+def _split(text: str) -> list[str]:
+    """The words of `text` as a shell reads them, none for one with an unclosed quote."""
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return []
+
+
+def _table(table: Mapping[str, object], key: str) -> Mapping[str, object]:
+    """The TOML table `key` of `table`, empty when it is missing or not a table."""
+    found = table.get(key)
+    return cast(Mapping[str, object], found) if isinstance(found, dict) else {}
+
+
+def _toml_words(value: object) -> list[str]:
+    """The words of a TOML `addopts`: a string split as a shell does, a list of strings as it
+    is, and none for any other shape."""
+    if isinstance(value, str):
+        return _split(value)
+    if not isinstance(value, list):
+        return []
+    words = cast(list[object], value)
+    return cast(list[str], words) if all(isinstance(word, str) for word in words) else []
+
+
+def _pyproject_words(root: Path) -> list[list[str]]:
+    """The `addopts` words of [tool.pytest.ini_options] and of [tool.pytest] in pyproject.toml,
+    none for a file that is missing or does not parse."""
+    try:
+        data = tomllib.loads(
+            (root / "pyproject.toml").read_text(encoding="utf-8", errors="replace")
+        )
+    except (OSError, tomllib.TOMLDecodeError, RecursionError):
+        return []
+    pytest = _table(_table(data, "tool"), "pytest")
+    return [
+        _toml_words(_table(pytest, "ini_options").get("addopts")),
+        _toml_words(pytest.get("addopts")),
+    ]
+
+
+def _ini_words(root: Path, name: str, section: str) -> list[str]:
+    """The `addopts` words of `section` in the INI file `name`, none for a file that is missing
+    or does not parse."""
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read_string((root / name).read_text(encoding="utf-8", errors="replace"))
+    except (OSError, configparser.Error):
+        return []
+    return _split(parser.get(section, "addopts", fallback=""))
+
+
+def _xdist(root: Path) -> bool:
+    """Whether pytest's options turn pytest-xdist's workers on: `-n` among the words of
+    PYTEST_ADDOPTS or of `addopts` in pytest's own section of a configuration file of the
+    repository."""
+    found = [_split(os.environ.get("PYTEST_ADDOPTS", "")), *_pyproject_words(root)]
+    found += [_ini_words(root, name, section) for name, section in PYTEST_INIS.items()]
+    return any(_flag(words, ("-n", "--numprocesses")) is not None for words in found)
 
 
 def _words(line: str) -> list[str] | None:
@@ -180,13 +230,25 @@ def _own(root: Path, runner: str, tokens: Sequence[str]) -> str | None:
     if runner == "vitest":
         one = "--no-file-parallelism" in tokens or _flag(tokens, ("--fileParallelism",)) == "false"
         return "1" if one else _flag(tokens, ("--maxWorkers",))
-    return None if _xdist(root, tokens) else "1"
+    return _pytest_own(root, tokens)
+
+
+def _pytest_own(root: Path, tokens: Sequence[str]) -> str | None:
+    """pytest's number from the line's last `-n` / `--numprocesses`: "1" for 0, the number
+    itself for another whole number, None for `auto`, `logical` or no value. Without the flag,
+    None when pytest's options turn xdist on, else "1"."""
+    value = _flag(tokens, ("-n", "--numprocesses"))
+    if value is None:
+        return None if _xdist(root) else "1"
+    if not value.isdecimal():
+        return None
+    return "1" if int(value) == 0 else value
 
 
 def read(line: str, root: Path) -> Runner:
     """What the gate reads of the test command `line` of the repository at `root`: the runner
     it starts, its words and the number of workers it sets itself. pytest without xdist runs in
-    one process, so its number is "1"."""
+    one process, so its number is "1"; with its own `-n` number the line sets that number."""
     tokens = _words(line)
     runner = _runner_of(tokens or line.split())
     if runner is None:

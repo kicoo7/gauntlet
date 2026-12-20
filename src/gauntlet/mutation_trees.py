@@ -143,10 +143,12 @@ def _excluded(path: str) -> list[str]:
     return ["-e", "/" + _IGNORE_SPECIAL.sub(r"\\\1", path.strip("/"))]
 
 
-def clean(tree: Path, settings: Config) -> None:
+def clean(tree: Path, settings: Config, keep: Sequence[str] = ()) -> None:
     """Delete every file of the tree git does not track, ignored files too, except the
-    dependency folders and the copies of `linkPaths`."""
-    kept = [part for path in (*settings.dep_dirs, *settings.link_paths) for part in _excluded(path)]
+    dependency folders, the copies of `linkPaths` and the files of `keep`, such as the target
+    files of the mutation check that git does not track."""
+    paths = (*settings.dep_dirs, *settings.link_paths, *keep)
+    kept = [part for path in paths for part in _excluded(path)]
     git_ops.git("clean", "-ffdxq", *kept, cwd=tree)
 
 
