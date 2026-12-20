@@ -362,9 +362,51 @@ def _more_markers(scope: Scope, name: str, text: str, texts: Mapping[str, str]) 
     return found
 
 
-def _suppression_files(context: Context) -> list[str]:
+def _suppression_files(scope: Scope) -> list[str]:
+    """The changed source files, and every changed source path that is a link, even one that
+    leads nowhere."""
+    context = scope.context
     exts = set(context.settings.source_exts) | _EXTRA_CODE_EXTS
-    return [name for name in context.changed if PurePosixPath(name).suffix in exts]
+    links = [name for name in scope.changes[0] if (context.root / name).is_symlink()]
+    names = sorted({*context.changed, *links})
+    return [name for name in names if PurePosixPath(name).suffix in exts]
+
+
+def _source_text(root: Path, name: str) -> str | None:
+    """The decoded text of a source file. A link is read through its target only when that is
+    a regular file inside the repository; None for any other link and an unreadable file."""
+    path = root / name
+    if not path.is_symlink():
+        return _decoded_text(path)
+    target = Path(os.path.realpath(path))
+    if not target.is_relative_to(os.path.realpath(root)) or not target.is_file():
+        return None
+    try:
+        return target.read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _sources(scope: Scope) -> tuple[list[str], dict[str, str]]:
+    """(the changed source links that cannot be read through a file of the repository,
+    {path: text} of the changed source files that can be read)."""
+    root = scope.context.root
+    sources = {name: _source_text(root, name) for name in _suppression_files(scope)}
+    now = {name: text for name, text in sources.items() if text is not None}
+    return _broken_links(root, sources), now
+
+
+def _broken_links(root: Path, sources: Mapping[str, str | None]) -> list[str]:
+    """The links among `sources` that could not be read through a file of the repository."""
+    return sorted(
+        name for name, text in sources.items() if text is None and (root / name).is_symlink()
+    )
+
+
+def _new_markers(scope: Scope, now: Mapping[str, str]) -> list[_More]:
+    """The markers the source files `now` have more of than their content on the base commit."""
+    texts = scope.base_texts(scope.old.get(name, name) for name in now)
+    return [more for name, text in now.items() for more in _more_markers(scope, name, text, texts)]
 
 
 def _named_marker(more: _More) -> str:
@@ -383,17 +425,26 @@ def _marker_lines(context: Context, found: Sequence[_More]) -> str | None:
 
 
 def _no_suppressions(scope: Scope) -> Result:
-    """No changed source file adds or widens a suppression marker."""
-    context = scope.context
-    sources = {name: _decoded_text(context.root / name) for name in _suppression_files(context)}
-    now = {name: text for name, text in sources.items() if text is not None}
+    """No changed source file adds or widens a suppression marker. A changed source link is
+    scanned through its target when that is a regular file inside the repository; any other
+    source link fails the check, and a regular file that cannot be read is skipped."""
+    broken, now = _sources(scope)
+    if broken:
+        named = ", ".join(broken)
+        return Result(
+            NO_SUPPRESSIONS, "fail", f"source links that are no file of the repository: {named}"
+        )
     if not now:
         return Result(NO_SUPPRESSIONS, "skip", "no changed source file")
-    texts = scope.base_texts(scope.old.get(name, name) for name in now)
-    found = [more for name, text in now.items() for more in _more_markers(scope, name, text, texts)]
+    found = _new_markers(scope, now)
     if not found:
         checked = many(len(now), "changed source file")
         return Result(NO_SUPPRESSIONS, "pass", f"no new suppression marker in {checked}")
+    return _markers_failed(scope.context, found)
+
+
+def _markers_failed(context: Context, found: Sequence[_More]) -> Result:
+    """The failed result that names the new markers `found` and where they stand."""
     added = many(sum(len(more.lines) - more.base for more in found), "new suppression marker")
     named = "; ".join(_named_marker(more) for more in found)
     return Result(NO_SUPPRESSIONS, "fail", f"{added}: {named}", _marker_lines(context, found))

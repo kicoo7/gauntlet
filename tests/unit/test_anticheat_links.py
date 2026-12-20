@@ -223,3 +223,30 @@ def test_an_ignored_file_recorded_at_plan_approval_passes_only_while_it_is_uncha
         + item("sub/pyproject.toml", "check settings, [tool.mypy] changed, ignored")
         + "\n"
     )
+
+
+def test_a_source_link_to_a_folder_or_an_unreadable_file_fails_and_an_unreadable_file_is_skipped(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo, {"lib/index.ts": "export {};\n", "locked.txt": "// @ts-ignore\n"})
+    link(js_repo, "src/dir.ts", "../lib")
+    link(js_repo, "src/locked.ts", "../locked.txt")
+    js_repo.commit("Link the sources")
+    js_repo.write("src/unread.ts", "// @ts-nocheck\n")
+    for name in ("locked.txt", "src/unread.ts"):
+        (js_repo.root / name).chmod(0)
+
+    links = only(run_cli, js_repo, "no-suppressions")
+    for name in ("src/dir.ts", "src/locked.ts"):
+        (js_repo.root / name).unlink()
+    unread = only(run_cli, js_repo, "no-suppressions")
+
+    assert (links.code, links.out) == (
+        1,
+        "FAIL no-suppressions: source links that are no file of the repository: "
+        "src/dir.ts, src/locked.ts\n",
+    )
+    assert (unread.code, unread.out) == (
+        0,
+        "PASS no-suppressions: no new suppression marker in 1 changed source file\n",
+    )
