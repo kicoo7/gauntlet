@@ -1,8 +1,9 @@
 """Metric 11 of the retro, advisory: the lint rules that would have caught what kept failing.
 It reads the failed or blocked episodes and the code reviewer's rejections of every branch,
 finds the `ruff` codes, `oxlint` rule ids and known patterns they name, and ranks the rules no
-linter config of the repository lists yet. It reads those configs and writes nothing, starts no
-program and asks no model: only the user decides which rule, if any, to add."""
+linter config of the repository lists yet. A Review the Verifier answered counts through the
+Verifier's receipt only (`episodes.verified`). It reads those configs and writes nothing, starts
+no program and asks no model: only the user decides which rule, if any, to add."""
 
 import re
 from collections.abc import Callable, Iterable, Mapping
@@ -13,7 +14,7 @@ from typing import NamedTuple
 from gauntlet import rules
 from gauntlet.config import Config
 from gauntlet.errors import UsageError
-from gauntlet.memory.episodes import Episode, Handoff
+from gauntlet.memory.episodes import Episode, Handoff, verified
 
 TOOL_ORDER = ("ruff", "oxlint", "ast-grep")
 MIN_EVIDENCE, MAX_CANDIDATES = 2, 10
@@ -300,7 +301,7 @@ def _groups(history: Iterable[Episode | Handoff]) -> list[_Group]:
     """The evidence items and hit summaries of each (tool, rule id) that `MIN_EVIDENCE` items or
     more name."""
     groups: dict[tuple[str, str], _Group] = {}
-    for item in filter(None, map(_item, history)):
+    for item in filter(None, map(_item, verified(history))):
         for tool, rule_id, summary in _hits(item.text):
             group = groups.setdefault((tool, rule_id), _Group(tool, rule_id, [], set()))
             group.items.append(item)

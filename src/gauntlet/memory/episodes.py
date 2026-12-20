@@ -2,7 +2,7 @@ import hashlib
 import json
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Self, cast
@@ -218,6 +218,35 @@ def add_handoff(root: Path, handoff: Handoff, settings: Memory) -> int:
 
 def handoffs(root: Path, branch: str) -> list[Handoff]:
     return [x for x in read_all(root) if isinstance(x, Handoff) and x.branch == branch]
+
+
+def _reviews(items: Sequence[Episode | Handoff]) -> Iterator[tuple[int, Handoff]]:
+    return (
+        (i, x) for i, x in enumerate(items) if isinstance(x, Handoff) and x.role == "code-reviewer"
+    )
+
+
+def _answered(items: Sequence[Episode | Handoff]) -> set[int]:
+    """The positions of the Review receipts a Verifier answered."""
+    awaiting: dict[tuple[str, int, str], int] = {}
+    answered: set[int] = set()
+    for i, x in _reviews(items):
+        key = (x.branch, x.part, x.head)
+        if key in awaiting:
+            answered.add(awaiting.pop(key))
+        elif x.verdict == "changes":
+            awaiting[key] = i
+    return answered
+
+
+def verified(items: Iterable[Episode | Handoff]) -> list[Episode | Handoff]:
+    """The items, in order, without each Review a Verifier answered: a code-reviewer `changes`
+    receipt awaits the next code-reviewer receipt of its branch, part and head, its Verifier,
+    which is never awaited itself and alone speaks for the round. So two unverified `changes`
+    receipts at one head count once, and a `changes` receipt nobody answered stays."""
+    found = list(items)
+    answered = _answered(found)
+    return [x for i, x in enumerate(found) if i not in answered]
 
 
 def _format_item(x: Episode | Handoff) -> str:
