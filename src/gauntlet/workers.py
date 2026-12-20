@@ -181,7 +181,7 @@ def _pyproject_words(root: Path) -> list[list[str]]:
         data = tomllib.loads(
             (root / "pyproject.toml").read_text(encoding="utf-8", errors="replace")
         )
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, tomllib.TOMLDecodeError, RecursionError):
         return []
     pytest = _table(_table(data, "tool"), "pytest")
     return [
