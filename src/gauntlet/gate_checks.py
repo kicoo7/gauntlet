@@ -39,6 +39,7 @@ _SUPPORT_DIRS = frozenset(
 )
 _ANY_DEPTH_SUPPORT_DIRS = frozenset({"__tests__", "__mocks__", "__fixtures__"})
 _SUPPORT_FILES = frozenset({"conftest.py"})
+_IMPLICIT_FILES = ("conftest.py", "__init__.py")
 _WORKSPACE_ROOTS = frozenset({"packages", "apps", "libs", "modules", "services"})
 
 
@@ -139,13 +140,30 @@ def _step_support(
     return next_queue
 
 
+def _implicit_support(test_files: Sequence[str]) -> list[str]:
+    """`conftest.py` and `__init__.py` of every folder from each `.py` file of `test_files` up
+    to the root, without repeats, whether they exist or not: pytest loads them unimported."""
+    return list(
+        dict.fromkeys(
+            str(folder / name)
+            for path in test_files
+            if path.endswith(".py")
+            for folder in PurePosixPath(path).parents
+            for name in _IMPLICIT_FILES
+        )
+    )
+
+
 def test_support_imports(root: Path, settings: Config, test_files: Sequence[str]) -> frozenset[str]:
     """Test-support files reachable via imports/re-exports from `test_files` through test or
-    test-support files, without traversing product code."""
+    test-support files, without traversing product code. The `conftest.py` and `__init__.py`
+    of every folder from a `.py` test file up to the root count too, existing or not, and the
+    traversal starts from those that exist; `pytest_plugins` targets are not followed."""
     is_test = matches_any(settings.test_globs)
-    queue = _resolvable(root, test_files)
+    implicit = _implicit_support(test_files)
+    queue = _resolvable(root, [*test_files, *implicit])
     visited = set(queue)
-    found: set[str] = set()
+    found = set(implicit)
     while queue:
         queue = _resolvable(root, _step_support(root, queue, is_test, visited, found))
     return frozenset(found)
