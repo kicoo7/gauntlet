@@ -39,6 +39,7 @@ _SUPPORT_DIRS = frozenset(
 )
 _ANY_DEPTH_SUPPORT_DIRS = frozenset({"__tests__", "__mocks__", "__fixtures__"})
 _SUPPORT_FILES = frozenset({"conftest.py"})
+_IMPLICIT_FILES = ("conftest.py", "__init__.py")
 _WORKSPACE_ROOTS = frozenset({"packages", "apps", "libs", "modules", "services"})
 
 
@@ -69,13 +70,14 @@ def _is_story_file(path: str) -> bool:
     return _STORY_FILE.search(PurePosixPath(path).name) is not None
 
 
-def _edges_quiet(root: Path, files: Sequence[str]) -> list[str]:
+def _edges_quiet(root: Path, files: Sequence[str], nearest: bool = False) -> list[str]:
     from gauntlet import ast_engine
 
     targets: list[str] = []
     for path in files:
         try:
-            targets.extend(edge.target for edge in ast_engine.resolve_imports(root, [path]))
+            edges = ast_engine.resolve_imports(root, [path], nearest=nearest)
+            targets.extend(edge.target for edge in edges)
         except (ast_engine.SyntaxEngineError, UsageError):
             continue
     return targets
@@ -127,7 +129,7 @@ def _step_support(
     found: set[str],
 ) -> list[str]:
     next_queue: list[str] = []
-    for target in _edges_quiet(root, queue):
+    for target in _edges_quiet(root, queue, nearest=True):
         if target in visited:
             continue
         visited.add(target)
@@ -139,13 +141,30 @@ def _step_support(
     return next_queue
 
 
+def _implicit_support(test_files: Sequence[str]) -> list[str]:
+    """`conftest.py` and `__init__.py` of every folder from each `.py` file of `test_files` up
+    to the root, without repeats, whether they exist or not: pytest loads them unimported."""
+    return list(
+        dict.fromkeys(
+            str(folder / name)
+            for path in test_files
+            if path.endswith(".py")
+            for folder in PurePosixPath(path).parents
+            for name in _IMPLICIT_FILES
+        )
+    )
+
+
 def test_support_imports(root: Path, settings: Config, test_files: Sequence[str]) -> frozenset[str]:
     """Test-support files reachable via imports/re-exports from `test_files` through test or
-    test-support files, without traversing product code."""
+    test-support files, without traversing product code. The `conftest.py` and `__init__.py`
+    of every folder from a `.py` test file up to the root count too, existing or not, and the
+    traversal starts from those that exist; `pytest_plugins` targets are not followed."""
     is_test = matches_any(settings.test_globs)
-    queue = _resolvable(root, test_files)
+    implicit = _implicit_support(test_files)
+    queue = _resolvable(root, [*test_files, *implicit])
     visited = set(queue)
-    found: set[str] = set()
+    found = set(implicit)
     while queue:
         queue = _resolvable(root, _step_support(root, queue, is_test, visited, found))
     return frozenset(found)
