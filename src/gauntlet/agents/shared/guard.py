@@ -154,6 +154,8 @@ def _forbidden_git_or_gh(cmd: commands.Command) -> str | None:
 
 
 def _forbidden(cmd: commands.Command) -> str | None:
+    if cmd.unreadable:
+        return commands.UNREADABLE
     if cmd.program == "gauntlet-next":
         if cmd.args[:1] == ("approve",):
             typed = shlex.join(["gauntlet-next", *cmd.args])
@@ -165,14 +167,15 @@ def _forbidden(cmd: commands.Command) -> str | None:
 
 def never_by_agent(call: Call) -> str | None:
     """What only the user or the host does: `gauntlet-next approve`, running the guard by hand,
-    merging a pull request and skipping git hooks."""
+    merging a pull request and skipping git hooks. A line the guard cannot read is refused too,
+    with or without an active story."""
     found = (_forbidden(cmd) for cmd in commands.split(call.command)) if call.tool == "Bash" else ()
     denial = next((what for what in found if what), None)
     return f"{call.who} may not {denial}" if denial else None
 
 
 def _is_push_or_pr(cmd: commands.Command, root: Path) -> bool:
-    if commands.is_push(cmd, root):
+    if cmd.unreadable or commands.is_push(cmd, root):
         return True
     return cmd.program == "gh" and cmd.args[:2] in (("pr", "create"), ("pr", "ready"))
 
