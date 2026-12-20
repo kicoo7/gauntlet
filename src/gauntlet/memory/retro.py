@@ -13,7 +13,7 @@ from bisect import bisect_left
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from itertools import chain
+from itertools import chain, compress
 from pathlib import Path
 from typing import NamedTuple, TypeGuard
 
@@ -150,7 +150,7 @@ def _scoped(
     """The events of the part. With no receipt nothing can be scoped, so every event stays."""
     if not (receipts := _receipts(items)):
         return tuple(events)
-    return tuple(e for e, p in zip(events, _parts(events, receipts), strict=True) if p == part)
+    return tuple(compress(events, (p == part for p in _parts(events, receipts))))
 
 
 def _names(root: Path, branch: str) -> tuple[str, ...]:

@@ -189,3 +189,17 @@ def test_s4_what_cannot_be_scoped_stays_counted(
         report = retro.analyze(root, Config(), part=part)
 
         assert (report.facts["denials"], report.facts["interventions"]) == (3, 1), part
+
+
+def test_an_event_after_the_last_receipt_counts_on_the_part_of_that_receipt(
+    python_repo: Repo, home: Path, fake_time: FakeTime
+) -> None:
+    root = python_repo.root
+    _story(python_repo)
+    t = fake_time.at
+    _receipt(root, t + 100, 1, "coder", "done")
+    _receipt(root, t + 200, 2, "coder", "done")
+    _event(root, t + 300, "denial", "c-9", tool="Write")
+
+    assert retro.analyze(root, Config(), part=1).facts["denials"] == 0
+    assert retro.analyze(root, Config(), part=2).facts["denials"] == 1
