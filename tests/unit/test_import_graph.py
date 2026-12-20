@@ -1,3 +1,5 @@
+from itertools import pairwise
+
 import pytest
 
 from gauntlet import import_graph
@@ -45,7 +47,7 @@ def test_a_file_that_imports_itself_is_no_component_of_two_files() -> None:
 
 def test_a_long_chain_of_imports_does_not_exhaust_the_stack() -> None:
     names = [f"file{number}" for number in range(5000)]
-    chain = list(zip(names, names[1:], strict=False))
+    chain = list(pairwise(names))
 
     assert import_graph.sccs(chain) == []
     assert import_graph.sccs([*chain, (names[-1], names[0])]) == [set(names)]

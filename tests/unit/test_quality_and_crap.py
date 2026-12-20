@@ -70,7 +70,7 @@ def complexity(source: str, name: str = "applyDiscount") -> int:
 
 def test_the_gate_runs_the_quality_checks_in_this_order() -> None:
     assert quality.NAMES == ("types", "deps", "deps-audit", "test", "coverage", "crap")
-    assert gate.CHECKS[-11:-3] == ("lint", "rules", *quality.NAMES)[1:] + ("scenarios",)
+    assert gate.CHECKS[-11:-3] == (*("lint", "rules", *quality.NAMES)[1:], "scenarios")
     assert gate.CHECKS.index("lint") + 1 == gate.CHECKS.index("rules")
     assert set(quality.NAMES) < set(gate.ONLY)
 

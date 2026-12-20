@@ -214,7 +214,7 @@ def test_too_short_a_history_tells_no_format(js_repo: Repo, run_cli: RunCli) -> 
 
 
 def test_reverts_do_not_count_on_the_base_branch(js_repo: Repo, run_cli: RunCli) -> None:
-    history(js_repo, CONVENTIONAL[:8] + ['Revert "feat(shop): add item 1"'])
+    history(js_repo, [*CONVENTIONAL[:8], 'Revert "feat(shop): add item 1"'])
     branch_commits(js_repo, "Fix the total")
 
     result = only(run_cli, js_repo, "commit-format")
