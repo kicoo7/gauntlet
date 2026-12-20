@@ -453,3 +453,18 @@ def test_s8_a_configuration_file_that_does_not_parse_sets_no_workers(
     for root in roots:
         assert workers.capped("pytest {tests}", root, 4) == ("pytest {tests}", NO_ENV)
         assert workers.read("pytest {tests}", root).own == "1"
+
+
+def test_a_pyproject_toml_nested_too_deep_to_parse_sets_no_workers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    nested = [
+        "x = " + "[" * 500 + "]" * 500 + "\n",
+        "x = " + "{a = " * 500 + "}" * 500 + "\n",
+    ]
+    for index, toml in enumerate(nested):
+        root = config_root(tmp_path / str(index), {"pyproject.toml": toml})
+
+        assert workers.capped("pytest {tests}", root, 4) == ("pytest {tests}", NO_ENV)
+        assert workers.read("pytest {tests}", root).own == "1"
