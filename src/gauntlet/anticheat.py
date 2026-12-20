@@ -112,7 +112,9 @@ class Scope:
     context: Context
     approved: frozenset[str] = frozenset()
     local_files: Mapping[str, str] | None = None
-    base_tests: BaseTests = BaseTests(unmeasured="the baseline was not loaded")
+    base_tests: BaseTests = field(
+        default_factory=lambda: BaseTests(unmeasured="the baseline was not loaded")
+    )
     given: Mapping[str, str] = field(default_factory=dict[str, str])
 
     @cached_property

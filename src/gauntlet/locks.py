@@ -849,7 +849,7 @@ def resolve(story: Story, *, persist: bool = False) -> Resolved:
             set(ids),
         )
     return Resolved(
-        locked=tuple([*record, *pure_firsts]),
+        locked=(*record, *pure_firsts),
         mixed=mixed,
         invalid=tuple(invalid),
         unlocked=tuple(dict.fromkeys(unlocked)),
