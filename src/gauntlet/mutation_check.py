@@ -593,7 +593,7 @@ def _recheck_ran(
     with trees.groups.held() as going:
         if not going:
             return Ran(None, None)
-    raw = kill_files if kill_files else (f for t in checked for f in t.tests)
+    raw = kill_files or (f for t in checked for f in t.tests)
     return _report(trees, tree, tuple(dict.fromkeys(raw)), timeout)
 
 

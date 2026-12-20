@@ -25,7 +25,7 @@ _REVIEWERS = ("gauntlet-plan-reviewer", "gauntlet-code-reviewer")
 _OFF = " turns Gauntlet's hooks off"
 _LEAVE = "only gauntlet-next commands change Gauntlet's records, approvals and hook settings"
 _COMMIT_VALUED = frozenset("mFCctSu")
-_HOOKS_PATH_SET = re.compile(r"(-c=?|--config-env=)?core\.hookspath=.*", re.I | re.S)
+_HOOKS_PATH_SET = re.compile(r"(-c=?|--config-env=)?core\.hookspath=.*", re.IGNORECASE | re.DOTALL)
 
 
 class Call(NamedTuple):
