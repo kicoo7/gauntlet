@@ -18,6 +18,12 @@ _ENV_VAL = {"-u", "-C", "--unset", "--chdir"}
 _WRAP_FLAG = {"-p"}
 _WRAP_VAL = {"-n", "-u"}
 _HOME_RE = re.compile(r"(?<![A-Za-z0-9_])~(?=/|\s|$)|\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")
+_HEREDOC = re.compile(r"\"\$\(cat <<'([A-Za-z_][A-Za-z0-9_]*)'\n(.*?)\n\1\n[ \t]*\)\"", re.S)
+UNREADABLE = (
+    "run a command line the guard cannot read: run any inner command first and write its output"
+    " as plain words; for a message use \"$(cat <<'EOF'\" on one line, the text, EOF alone on a"
+    " line, then )\""
+)
 
 
 @dataclass(frozen=True)
@@ -26,6 +32,10 @@ class Command:
     args: tuple[str, ...]
     git_sub: str | None
     unknown: bool
+    unreadable: bool = False
+
+
+_UNREADABLE = Command("", (), None, True, unreadable=True)
 
 
 def _has_subst(line: str, i: int, mode: str) -> bool:
@@ -169,7 +179,9 @@ def _strip_env(tokens: Sequence[str], wrapped: bool) -> tuple[Sequence[str], boo
 
 def _build(tokens: Sequence[str], depth: int, wrapped: bool = False) -> list[Command]:
     tokens, is_wrapped = _strip_env(tokens, wrapped)
-    if not tokens or depth > 4:
+    if depth > 4:
+        return [_UNREADABLE]
+    if not tokens:
         return [Command("", (), None, True)]
     p, r = Path(tokens[0]).name, list(tokens[1:])
     if (inner := _unwrap(p, r, depth)) is not None:
@@ -188,10 +200,61 @@ def _groups(tokens: Sequence[str]) -> list[list[str]]:
     return [g for g in groups if g]
 
 
+def _heredoc(line: str, i: int) -> tuple[str, int] | None:
+    """The quoted-tag heredoc word that opens at `line[i]`, as one single-quoted word, and the
+    index after it. No body line may start with the tag: bash would end the body there."""
+    found = _HEREDOC.match(line, i)
+    if found is None or any(row.startswith(found[1]) for row in found[2].split("\n")):
+        return None
+    body = found[2].rstrip("\n").replace("'", "'\"'\"'")
+    return f"'{body}'", found.end()
+
+
+def _walk_bare(line: str, i: int) -> tuple[str | None, int, str]:
+    ch = line[i]
+    if ch in "#<":
+        return None, i, ""
+    if ch == '"' and (word := _heredoc(line, i)):
+        return word[0], word[1], ""
+    return ch, i + 1, (ch if ch in "'\"" else "")
+
+
+def _walk_step(line: str, i: int, mode: str) -> tuple[str | None, int, str]:
+    """(text to copy, or None to stop; the next index; the quote mode after it)."""
+    ch = line[i]
+    if mode == "'":
+        return ch, i + 1, ("" if ch == "'" else mode)
+    if ch == "\\":
+        return line[i : i + 2], i + 2, mode
+    if mode:
+        return ch, i + 1, ("" if ch == mode else mode)
+    return _walk_bare(line, i)
+
+
+def _read_heredocs(line: str) -> str | None:
+    """The line with each quoted-tag heredoc word written as its literal text, or None when a
+    `#` or `<` outside quotes could let bash end the line or a body where this walk does not."""
+    out, i, mode = [], 0, ""
+    while i < len(line):
+        text, i, mode = _walk_step(line, i, mode)
+        if text is None:
+            return None
+        out.append(text)
+    return "".join(out)
+
+
+def _tokens(line: str) -> list[str] | None:
+    if (tokens := _lex(line)) is not None:
+        return tokens
+    rewritten = _read_heredocs(line)
+    return None if rewritten is None else _lex(rewritten)
+
+
 def split(line: str, _depth: int = 0) -> list[Command]:
-    tokens = _lex(line)
+    """The commands of a Bash line; the unreadable command alone when the line cannot be read."""
+    tokens = _tokens(line)
     if tokens is None:
-        return [Command("", (), None, True)]
+        return [_UNREADABLE]
     return [c for g in _groups(tokens) for c in _build(g, _depth)]
 
 
