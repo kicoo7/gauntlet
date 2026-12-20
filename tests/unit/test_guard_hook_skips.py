@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from gauntlet.agents.shared import commands, role_rules
+from gauntlet.agents.shared.guard import Call
 from tests.conftest import Repo, Result, RunCli
 from tests.hook_calls import guard, own_home, pre_tool
 
@@ -131,3 +133,31 @@ def test_s71_a_forbidden_command_given_to_eval_is_refused(
 ) -> None:
     result = _send(run_cli, monkeypatch, js_repo, agent, line)
     assert _refused(result, agent, what), result.err
+
+
+def test_eval_reads_four_nested_evals_and_marks_a_fifth_unreadable() -> None:
+    four = commands.split("eval eval eval eval gh pr merge 3")
+    assert [(c.program, c.args, c.unreadable) for c in four] == [
+        ("gh", ("pr", "merge", "3"), False)
+    ]
+    assert [c.unreadable for c in commands.split("eval eval eval eval eval gh pr merge 3")] == [
+        True
+    ]
+
+
+def test_a_reviewer_may_not_wrap_a_listed_command_in_eval(js_repo: Repo) -> None:
+    reviewer = "gauntlet-code-reviewer"
+    call = Call(
+        js_repo.root,
+        "PreToolUse",
+        "Bash",
+        {"command": "eval git diff"},
+        reviewer,
+        "a",
+        "s",
+        js_repo.root,
+    )
+    assert role_rules.role_rule(call) == (
+        f"{reviewer} may not run this command: run one command the role allows per call, with no"
+        " shell operator"
+    )

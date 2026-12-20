@@ -240,9 +240,10 @@ def test_never_by_agent_refuses_an_unreadable_line_without_the_role_rules(js_rep
 
 
 def test_a_backslash_outside_single_quotes_keeps_the_next_character_beside_a_heredoc_word() -> None:
-    found = commands.split(_line('git commit -m <MSG> --author a\\ b -m "say \\"hi\\""'))
+    line = _line('git commit -m <MSG> --author a\\ b\\#1 -m "say \\"hi\\"" -m \'c:\\\'')
+    found = commands.split(line)
     assert [(c.program, c.args[3:], c.unreadable) for c in found] == [
-        ("git", ("--author", "a b", "-m", 'say "hi"'), False)
+        ("git", ("--author", "a b#1", "-m", 'say "hi"', "-m", "c:\\"), False)
     ]
 
 
