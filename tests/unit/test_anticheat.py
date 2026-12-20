@@ -102,6 +102,7 @@ def test_the_anti_cheat_checks_are_named_in_the_order_the_gate_runs_them() -> No
         "protected-files",
         "test-count",
         "assertions-kept",
+        "test-isolation",
     )
     assert list(gate.CHECKS) == [
         "clean-tree",
@@ -151,6 +152,7 @@ def test_a_failed_anti_cheat_check_does_not_stop_the_later_checks_but_skips_the_
         "SKIP protected-files",
         "PASS test-count",
         "PASS assertions-kept",
+        "SKIP test-isolation",
         "PASS plan",
         "SKIP plan-unchanged",
         "PASS plan-drift",

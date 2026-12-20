@@ -153,7 +153,7 @@ def test_a_story_that_keeps_to_its_plan_passes_every_plan_check_in_gate_order(
 
     shown = check_lines(result)
     assert result.code == 0
-    assert shown[8:13] == [
+    assert shown[9:14] == [
         "PASS plan: 2 scenarios, 2 tasks in 1 part",
         "PASS plan-unchanged: the scenarios and tasks are as the user approved",
         "PASS plan-drift: 3 changed files, each one listed by a task of part 1 or a new test file",
@@ -165,7 +165,7 @@ def test_a_story_that_keeps_to_its_plan_passes_every_plan_check_in_gate_order(
 
 def test_the_plan_checks_are_named_in_the_order_the_gate_runs_them() -> None:
     assert plan_checks.NAMES == ("plan", "plan-unchanged", "plan-drift", "part-size")
-    assert gate.CHECKS[8:13] == tuple(NAMES)
+    assert gate.CHECKS[9:14] == tuple(NAMES)
     assert gate.ONLY[:-2] == gate.CHECKS
     assert gate.ONLY[-2:] == ("review-quotes", "review-receipt")
 
