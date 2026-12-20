@@ -221,7 +221,7 @@ def _selectors(table: Mapping[str, object]) -> set[str]:
 def _ruff_selectors(root: Path, name: str) -> set[str]:
     """The selectors of a ruff config file, in its settings table and their `lint` table."""
     try:
-        data = tomllib.loads(_text(root, [name]))
+        data = tomllib.loads(_text(root, [name]).removeprefix("\ufeff"))
     except tomllib.TOMLDecodeError as error:
         raise _Unreadable(name, "is not valid TOML") from error
     settings = _table(data, *_RUFF_FILES[name])

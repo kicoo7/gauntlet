@@ -654,6 +654,21 @@ def test_every_ruff_config_file_counts(tmp_path: Path, name: str, table: str) ->
 
 
 @pytest.mark.parametrize(
+    ("name", "table"),
+    [("ruff.toml", "lint"), (".ruff.toml", "lint"), ("pyproject.toml", "tool.ruff.lint")],
+)
+def test_a_ruff_config_file_that_starts_with_a_utf8_bom_is_read(
+    tmp_path: Path, name: str, table: str
+) -> None:
+    (tmp_path / name).write_bytes(b"\xef\xbb\xbf" + f'[{table}]\nselect = ["B"]\n'.encode())
+
+    found, notes = lint_candidates.rank(tmp_path, SETTINGS, _twice("ruff B006", "ruff E722"))
+
+    assert [(c.tool, c.rule_id) for c in found] == [("ruff", "E722")]
+    assert notes == ()
+
+
+@pytest.mark.parametrize(
     ("name", "text"),
     [
         (".oxlintrc.json", '{"rules": {"eslint/no-console": "error"}}'),
