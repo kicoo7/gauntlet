@@ -34,7 +34,8 @@ class Runner(NamedTuple):
     """What the gate reads of a test command line. `name` is the runner it starts, None for
     one the gate does not know; `tokens` its words, None when the line holds more than one
     command; `own` the number of workers the line sets itself, "1" for a run in one process
-    and None when it leaves the number to the runner."""
+    and None when it leaves the number to the runner. For pytest it is the line's own last
+    `-n` / `--numprocesses` number, "1" for `-n 0`."""
 
     name: str | None
     tokens: tuple[str, ...] | None = None
@@ -146,11 +147,9 @@ def _flag(tokens: Sequence[str], names: Sequence[str]) -> str | None:
     return found
 
 
-def _xdist(root: Path, tokens: Sequence[str]) -> bool:
-    """Whether pytest runs its tests in pytest-xdist's workers: `-n` in the command, in
-    PYTEST_ADDOPTS or in a configuration file of the repository."""
-    if _flag(tokens, ("-n", "--numprocesses")) is not None:
-        return True
+def _xdist(root: Path) -> bool:
+    """Whether pytest's options turn pytest-xdist's workers on: `-n` in PYTEST_ADDOPTS or in a
+    configuration file of the repository."""
     texts = [os.environ.get("PYTEST_ADDOPTS", "")]
     for name in PYTEST_CONFIGS:
         try:
@@ -180,13 +179,25 @@ def _own(root: Path, runner: str, tokens: Sequence[str]) -> str | None:
     if runner == "vitest":
         one = "--no-file-parallelism" in tokens or _flag(tokens, ("--fileParallelism",)) == "false"
         return "1" if one else _flag(tokens, ("--maxWorkers",))
-    return None if _xdist(root, tokens) else "1"
+    return _pytest_own(root, tokens)
+
+
+def _pytest_own(root: Path, tokens: Sequence[str]) -> str | None:
+    """pytest's number from the line's last `-n` / `--numprocesses`: "1" for 0, the number
+    itself for another whole number, None for `auto`, `logical` or no value. Without the flag,
+    None when pytest's options turn xdist on, else "1"."""
+    value = _flag(tokens, ("-n", "--numprocesses"))
+    if value is None:
+        return None if _xdist(root) else "1"
+    if not value.isdecimal():
+        return None
+    return "1" if int(value) == 0 else value
 
 
 def read(line: str, root: Path) -> Runner:
     """What the gate reads of the test command `line` of the repository at `root`: the runner
     it starts, its words and the number of workers it sets itself. pytest without xdist runs in
-    one process, so its number is "1"."""
+    one process, so its number is "1"; with its own `-n` number the line sets that number."""
     tokens = _words(line)
     runner = _runner_of(tokens or line.split())
     if runner is None:
