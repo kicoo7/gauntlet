@@ -238,9 +238,7 @@ def _walk_bare(line: str, i: int) -> tuple[str | None, int, str]:
 def _walk_step(line: str, i: int, mode: str) -> tuple[str | None, int, str]:
     """(text to copy, or None to stop; the next index; the quote mode after it)."""
     ch = line[i]
-    if mode == "'":
-        return ch, i + 1, ("" if ch == "'" else mode)
-    if ch == "\\":
+    if ch == "\\" and mode != "'":
         return line[i : i + 2], i + 2, mode
     if mode:
         return ch, i + 1, ("" if ch == mode else mode)
@@ -250,7 +248,8 @@ def _walk_step(line: str, i: int, mode: str) -> tuple[str | None, int, str]:
 def _read_heredocs(line: str) -> str | None:
     """The line with each quoted-tag heredoc word written as its literal text, or None when a
     `#` or `<` outside quotes could let bash end the line or a body where this walk does not."""
-    out, i, mode = [], 0, ""
+    out: list[str] = []
+    i, mode = 0, ""
     while i < len(line):
         text, i, mode = _walk_step(line, i, mode)
         if text is None:
