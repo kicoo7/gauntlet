@@ -424,6 +424,19 @@ def _partly(path: str) -> bool:
     return check_files.snapshot(path) or check_files.in_part(path)
 
 
+def _manifest_change(root: Path, path: str, then: str | None) -> str | None:
+    """How the check-related parts of a `package.json` or a `pyproject.toml` changed since its
+    text `then` on the base commit, or None. A link is never followed, and a file that is there
+    but no readable text is a change: only a path that does not exist counts as absent."""
+    where = root / path
+    if where.is_symlink():
+        return "now a link"
+    now = plain_text(where)
+    if now is None and os.path.lexists(where):
+        return "not readable as text"
+    return check_files.parts_changed(path, then, now)
+
+
 def _change(
     scope: Scope,
     path: str,
@@ -440,10 +453,10 @@ def _change(
         return f"test setup file, {state}"
     if not _partly(path):
         return None
-    then, now = scope.base_texts([path]).get(path), plain_text(scope.context.root / path)
+    then = scope.base_texts([path]).get(path)
     if check_files.snapshot(path):
-        return _snapshot_change(path, state, then, now)
-    how = check_files.parts_changed(path, then, now)
+        return _snapshot_change(path, state, then, plain_text(scope.context.root / path))
+    how = _manifest_change(scope.context.root, path, then)
     return f"check settings, {how}" if how else None
 
 
@@ -496,31 +509,73 @@ def _skip_ignored_protected(root: Path, path: str, kind: str, dep_dirs: frozense
     return len(parts) > 1 and parts[0] in _ROOT_BUILD_DIRS and pure.name != "conftest.py"
 
 
-def _ignored_protected(
-    scope: Scope, rule_dirs: Sequence[str], seen: set[str]
-) -> list[tuple[str, str]]:
-    """Protected config files hidden from git via ignore rules (outside real dependency folders,
-    `.husky/_/` hook shims, and root build outputs). Unchanged pre-existing files recorded at plan
-    approval are not flagged."""
-    context = scope.context
-    out = git_ops.try_git(
-        "ls-files", "-z", "--others", "--ignored", "--exclude-standard", cwd=context.root
-    )
-    dep_dirs = _IGNORED_DEP_DIRS | {PurePosixPath(name).name for name in context.settings.dep_dirs}
+def _may_decide(path: str, kind: str | None, setup_files: frozenset[str]) -> bool:
+    """Whether the path, by its name alone, can be a file that decides how the checks run."""
+    return bool(kind) or check_files.is_setup_target(path, setup_files) or check_files.in_part(path)
+
+
+def _ignored_what(
+    root: Path, path: str, kind: str | None, setup_files: frozenset[str]
+) -> str | None:
+    """What an ignored path that `_may_decide` lets through is when it decides how the checks
+    run, or None: its kind, a test setup file, or a manifest whose check-related parts it sets,
+    that is a link or that is no readable text."""
+    if kind:
+        return kind
+    if check_files.is_setup_target(path, setup_files):
+        return "test setup file"
+    how = _manifest_change(root, path, None)
+    return f"check settings, {how}" if how else None
+
+
+def _recorded_unchanged(scope: Scope, path: str) -> bool:
+    """Whether the plan approval recorded the local file with the content it has now."""
     recorded = scope.local_files
-    found: list[tuple[str, str]] = []
-    for path in sorted(name for name in (out or "").split("\0") if name and name not in seen):
-        kind = check_files.kind(path, rule_dirs)
-        if not kind or _skip_ignored_protected(context.root, path, kind, dep_dirs):
-            continue
-        if (
-            recorded is not None
-            and path in recorded
-            and _digest(context.root / path) == recorded[path]
-        ):
-            continue
-        found.append((path, f"{kind}, ignored"))
-    return found
+    if recorded is None or path not in recorded:
+        return False
+    return _digest(scope.context.root / path) == recorded[path]
+
+
+def _ignored_paths(root: Path, seen: set[str]) -> list[str]:
+    """The files of the checkout that git ignores, outside `seen`, in the order of their path."""
+    out = git_ops.try_git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", cwd=root)
+    return sorted(name for name in (out or "").split("\0") if name and name not in seen)
+
+
+def _ignored_finding(
+    scope: Scope,
+    path: str,
+    rule_dirs: Sequence[str],
+    setup_files: frozenset[str],
+    dep_dirs: frozenset[str],
+) -> str | None:
+    """What the ignored file means for how the checks run, or None when it means nothing. A
+    file is read only after its name and folder say that it can matter."""
+    root = scope.context.root
+    kind = check_files.kind(path, rule_dirs)
+    if not _may_decide(path, kind, setup_files):
+        return None
+    if _skip_ignored_protected(root, path, kind or "", dep_dirs):
+        return None
+    what = _ignored_what(root, path, kind, setup_files)
+    return None if what is None or _recorded_unchanged(scope, path) else f"{what}, ignored"
+
+
+def _ignored_protected(
+    scope: Scope, rule_dirs: Sequence[str], setup_files: frozenset[str], seen: set[str]
+) -> list[tuple[str, str]]:
+    """Files hidden from git via ignore rules that decide how the checks run: protected config
+    files, Jest or Vitest setup targets, and manifests with check-related parts, a link or no
+    readable text. Real dependency folders, `.husky/_/` hook shims and root build outputs are
+    not looked at, and unchanged pre-existing files recorded at plan approval are not
+    flagged."""
+    context = scope.context
+    dep_dirs = _IGNORED_DEP_DIRS | {PurePosixPath(name).name for name in context.settings.dep_dirs}
+    return [
+        (path, what)
+        for path in _ignored_paths(context.root, seen)
+        if (what := _ignored_finding(scope, path, rule_dirs, setup_files, dep_dirs))
+    ]
 
 
 def protected_changes(scope: Scope, rule_dirs: Sequence[str]) -> list[tuple[str, str]]:
@@ -533,14 +588,15 @@ def protected_changes(scope: Scope, rule_dirs: Sequence[str]) -> list[tuple[str,
         for path, state in sorted(touched.items())
     )
     found = [(path, what) for path, what in changes if what]
-    found += _ignored_protected(scope, rule_dirs, set(touched))
+    found += _ignored_protected(scope, rule_dirs, setup_files, set(touched))
     return sorted(found, key=lambda pair: pair[0])
 
 
 def _checks_unchanged(scope: Scope) -> Result:
-    """The branch changes no file that decides how the checks run. Of `package.json` and
-    `pyproject.toml` only the check-related parts count, and of a snapshot only the entries
-    that were there before."""
+    """The branch changes no file that decides how the checks run, ignored ones included. Of
+    `package.json` and `pyproject.toml` only the check-related parts count, but a manifest that
+    is a link or no readable text always does; of a snapshot only the entries that were there
+    before. An ignored Jest or Vitest setup target counts like a tracked one."""
     try:
         rule_dirs = rules.folders(scope.context.root)
     except UsageError as error:

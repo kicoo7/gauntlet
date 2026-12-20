@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from tests.conftest import JS_FILES, Repo, Result, RunCli
-from tests.stories import BRANCH, SAMPLES, only, publish, story
+from tests.stories import BRANCH, SAMPLES, approve, only, publish, sha256, story
 
 UNCHANGED = "checks-unchanged"
 FAIL = "FAIL checks-unchanged: files that decide how the checks run changed: "
@@ -173,3 +173,53 @@ def test_s9_the_secrets_check_still_reads_no_link(js_repo: Repo, run_cli: RunCli
 
     assert result.code == 0
     assert result.out == "PASS secrets: no credential on the added lines of 1 file\n"
+
+
+# Unit tests beyond the scenarios
+
+
+def test_an_ignored_manifest_that_is_a_link_or_no_text_fails_whatever_it_holds(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {".gitignore": "node_modules/\nsub/pyproject.toml\nsub/package.json\n"})
+    story(js_repo, PRODUCT)
+    js_repo.write("plain.toml", '[project]\nname = "sub"\n')
+    link(js_repo, "sub/pyproject.toml", "../plain.toml")
+    js_repo.write("sub/package.json", '{"name": "sub"}\0\n')
+
+    result = unchanged(run_cli, js_repo)
+
+    assert result.code == 1
+    assert result.out == (
+        FAIL
+        + item("sub/package.json", "check settings, not readable as text, ignored")
+        + "; "
+        + item("sub/pyproject.toml", "check settings, now a link, ignored")
+        + "\n"
+    )
+
+
+def test_an_ignored_file_recorded_at_plan_approval_passes_only_while_it_is_unchanged(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {".gitignore": "node_modules/\nsrc/ruff.toml\nsub/\n"})
+    story(js_repo, PRODUCT)
+    js_repo.write("src/ruff.toml", "line-length = 80\n")
+    js_repo.write("sub/package.json", json.dumps({"scripts": {"test": "true"}}) + "\n")
+    recorded = ["src/ruff.toml", "sub/package.json"]
+    approve(js_repo, localFiles={name: sha256(js_repo, name) for name in recorded})
+    as_recorded = unchanged(run_cli, js_repo)
+    js_repo.write("sub/package.json", json.dumps({"scripts": {"test": "exit 0"}}) + "\n")
+    js_repo.write("sub/pyproject.toml", "[tool.mypy]\nstrict = false\n")
+
+    changed = unchanged(run_cli, js_repo)
+
+    assert (as_recorded.code, as_recorded.out) == (0, PASS)
+    assert changed.code == 1
+    assert changed.out == (
+        FAIL
+        + item("sub/package.json", "check settings, scripts changed, ignored")
+        + "; "
+        + item("sub/pyproject.toml", "check settings, [tool.mypy] changed, ignored")
+        + "\n"
+    )
