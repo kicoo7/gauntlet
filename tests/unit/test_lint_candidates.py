@@ -643,9 +643,12 @@ def test_a_ruff_code_already_selected_or_ignored_is_skipped(
     assert _found(tmp_path, "ruff E722") == ([] if configured else [("ruff", "E722")])
 
 
-@pytest.mark.parametrize("name", ["ruff.toml", ".ruff.toml", "pyproject.toml"])
-def test_every_ruff_config_file_counts(tmp_path: Path, name: str) -> None:
-    (tmp_path / name).write_text('[tool.ruff.lint]\nselect = ["B"]\n', encoding="utf-8")
+@pytest.mark.parametrize(
+    ("name", "table"),
+    [("ruff.toml", "lint"), (".ruff.toml", "lint"), ("pyproject.toml", "tool.ruff.lint")],
+)
+def test_every_ruff_config_file_counts(tmp_path: Path, name: str, table: str) -> None:
+    (tmp_path / name).write_text(f'[{table}]\nselect = ["B"]\n', encoding="utf-8")
 
     assert _found(tmp_path, "ruff B006", "ruff E722") == [("ruff", "E722")]
 
