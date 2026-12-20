@@ -1068,6 +1068,47 @@ def test_ast_grep_rule_tests_added_after_the_lock_stay_in_the_locked_head_tree(
     ]
 
 
+def test_locked_ast_grep_rule_tests_are_rewound_and_later_ones_are_kept(
+    js_repo: Repo, run_cli: RunCli, tmp_path: Path
+) -> None:
+    locked = "rules/__tests__/no-x-test.yml"
+    later = "rules/__tests__/no-eval-test.yml"
+    log = tmp_path / "seen.txt"
+    record = " ".join(
+        f'{{ cat {name} 2>/dev/null || echo "{name} absent"; }} >> {log};'
+        for name in (locked, later)
+    )
+    configured_on_the_base(js_repo, scenarioTest=f"{record} {SCENARIO_TEST}")
+    js_repo.write("sgconfig.yml", "ruleDirs: [rules]\ntestConfigs:\n  - testDir: rules/__tests__\n")
+    js_repo.commit("Configure ast-grep")
+    js_repo.git("push", "origin", "main")
+    js_repo.story_branch()
+    js_repo.write(
+        TEST_FILE,
+        as_comments(S1 + S2)
+        + 'it("S1 applies the discount", () => {});\nit("S2 adds the prices", () => {});\n',
+    )
+    js_repo.write(locked, "locked no-x\n")
+    js_repo.commit("Write scenario tests before implementation")
+    js_repo.write(".gauntlet/plan.md", PLAN)
+    assert run_cli("lock", "tests", cwd=js_repo.root).code == 0
+    js_repo.write("src/cart.ts", CART)
+    js_repo.write(MODULE, "export const discount = (total) => total * 0.9;\n")
+    js_repo.write(locked, "weakened no-x\n")
+    js_repo.write(later, "later no-eval\n")
+    js_repo.commit("Implement discount, weaken the locked rule test, add a rule test")
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 0
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        "locked no-x",
+        "later no-eval",
+        "locked no-x",
+        f"{later} absent",
+    ]
+
+
 def test_base_run_imports_base_tree_code_even_when_linked_venv_pth_points_at_checkout(
     python_repo: Repo, run_cli: RunCli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

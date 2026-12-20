@@ -302,8 +302,9 @@ def _place_test(source: Path, target: Path, inside: Path) -> None:
 
 def _is_rule_config(root: Path) -> Callable[[str], bool]:
     """Whether a path is a YAML file in a folder `sgconfig.yml` names for ast-grep's rules,
-    utilities or rule tests. Such a file is rule configuration the story delivers, so it is
-    never a test-support file, even inside `__tests__`. Without `sgconfig.yml` nothing is."""
+    utilities or rule tests. Such a file is rule configuration the story delivers, even inside
+    `__tests__`: it is not copied as test support and not deleted from a locked tree, but a
+    locked one still gets its locked content back. Without `sgconfig.yml` nothing is."""
     if not (root / rules.CONFIG_FILE).is_file():
         return lambda _path: False
     prefixes = tuple(f"{folder}/" for folder in rules.folders(root))
@@ -361,8 +362,11 @@ def _test_and_support_at(
     root: Path, settings: Config, commit: str, promoted: frozenset[str] = frozenset()
 ) -> set[str]:
     is_test = matches_any(settings.test_globs)
-    is_support = _is_support(root, promoted)
-    return {p for p in git_ops.files_at(root, commit) if is_test(p) or is_support(p)}
+    return {
+        p
+        for p in git_ops.files_at(root, commit)
+        if is_test(p) or (is_test_support(p) and p not in promoted)
+    }
 
 
 def _run_locked_tree(
@@ -382,7 +386,11 @@ def _run_locked_tree(
     )
     try:
         present = _test_and_support_at(context.root, settings, base_commit, promoted)
-        git_ops.rewind_files(tree, lock_sha, sorted(present - lock_files), sorted(lock_files))
+        # Rule YAML the story adds after the lock is rule configuration: keep it. Rule YAML
+        # in the lock is still in lock_files, so it gets its locked content back.
+        rule_config = _is_rule_config(context.root)
+        gone = sorted(p for p in present - lock_files if not rule_config(p))
+        git_ops.rewind_files(tree, lock_sha, gone, sorted(lock_files))
         return (
             _run(
                 context,
