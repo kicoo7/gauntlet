@@ -162,7 +162,8 @@ class Lazy:
 class Trees:
     """The throwaway trees the test runs share, each used by one run at a time, the command
     line of a run, the environment of a run in each tree, the moment the check runs out of
-    time and the process groups of the runs going on."""
+    time, the process groups of the runs going on and the file of every target, which a
+    reset of a tree keeps even when git does not track it."""
 
     context: Context
     line: str
@@ -174,6 +175,7 @@ class Trees:
     raw_line: str = ""
     solo_line: str = ""
     solo_mutant_line: str = ""
+    targets: tuple[str, ...] = ()
     lazy: Lazy = field(default_factory=Lazy, compare=False)
 
     def left(self) -> float:
@@ -306,7 +308,7 @@ def _reset(trees: Trees, tree: Path, target: Target) -> None:
     with trees.groups.held() as going:
         if going:
             mutation_trees.write(tree, target.file, target.text)
-            mutation_trees.clean(tree, trees.context.settings)
+            mutation_trees.clean(tree, trees.context.settings, trees.targets)
 
 
 def run_at(
@@ -786,7 +788,17 @@ def run(context: Context, line: str, found: Sequence[Target]) -> Findings:
             free.put(tree)
         envs = {tree: {**env, **_ENV, **_tree_env(context, tree)} for tree in made}
         trees = Trees(
-            context, capped, envs, free, deadline, Groups(), mutant_capped, line, solo, solo_mutant
+            context,
+            capped,
+            envs,
+            free,
+            deadline,
+            Groups(),
+            mutant_capped,
+            line,
+            solo,
+            solo_mutant,
+            tuple(texts),
         )
         return mutate(trees, found, stale)
     finally:
