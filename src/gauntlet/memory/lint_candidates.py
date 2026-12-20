@@ -185,10 +185,20 @@ def _text(root: Path, names: Iterable[str]) -> str:
     return "\n".join(texts)
 
 
+def _selects(selector: str, code: str) -> bool:
+    """As ruff matches: `ALL`, the code itself, a prefix of it that only digits follow, or `PL`
+    for its groups `PLC`, `PLE`, `PLR` and `PLW`."""
+    if selector in ("ALL", code):
+        return True
+    if selector == "PL":
+        return code.startswith("PL")
+    return code.startswith(selector) and code[len(selector) :].isdigit()
+
+
 def _ruff_has(text: str) -> Callable[[str], bool]:
-    """A code is configured when a quoted selector is it, a prefix of it or `ALL`."""
+    """A code is configured when a quoted selector selects it."""
     selectors = set(_SELECTOR.findall(text))
-    return lambda code: any(code.startswith(s) or s == "ALL" for s in selectors)
+    return lambda code: any(_selects(s, code) for s in selectors)
 
 
 def _oxlint_has(text: str, rule_id: str) -> bool:
