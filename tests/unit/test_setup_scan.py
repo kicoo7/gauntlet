@@ -393,7 +393,7 @@ def test_the_scan_changes_no_file_of_the_checkout(repo: Repo, run_cli: RunCli) -
     result = run_cli("init-scan", "--json", cwd=repo.root)
 
     assert result.code == 0
-    assert {path: about for path, about in everything_in(repo.root).items()} == before
+    assert everything_in(repo.root) == before
     assert repo.git("status", "--porcelain", "--ignored") == status
 
 

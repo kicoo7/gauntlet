@@ -1,0 +1,41 @@
+id: gauntlet-no-raw-toml-parse
+valid:
+  - data = tomllib.loads((root / "ruff.toml").read_text(encoding="utf-8"))
+  - text = (root / "ruff.toml").read_text(encoding="utf-8").removeprefix("\ufeff")
+  - lines = (root / "notes.md").read_text(encoding="utf-8").splitlines()
+  - found = re.findall(PATTERN, (root / "notes.md").read_text(encoding="utf-8"))
+  - listed = "ruff.toml" in names
+  - stem = name.split(".toml")
+  - |
+    with open("ruff.toml", "rb") as handle:
+        data = tomllib.load(handle)
+  - |
+    def selectors(root):
+        text = (root / "ruff.toml").read_text(encoding="utf-8")
+        notes = (root / "notes.md").read_text(encoding="utf-8")
+        return tomllib.loads(text), notes.splitlines(), "select" in notes
+  - |
+    def lines(text):
+        return text.splitlines()
+invalid:
+  - found = re.findall(r'"([A-Z]+)"', (root / "ruff.toml").read_text(encoding="utf-8"))
+  - found = SELECTOR.search(Path("pyproject.toml").read_text())
+  - lines = (root / "ruff.toml").read_text().splitlines()
+  - has_ruff = "[tool.ruff]" in pyproject_toml.read_text()
+  - missing = "select" not in open("ruff.toml").read()
+  - rows = open(root / "Cargo.toml", encoding="utf-8").read().split("\n")
+  - |
+    def selectors(root):
+        text = (root / "ruff.toml").read_text(encoding="utf-8")
+        return SELECTOR.findall(text)
+  - |
+    def has_lint_table(root):
+        text = (root / "ruff.toml").read_text(encoding="utf-8")
+        for line in text.splitlines():
+            if line == "[lint]":
+                return True
+        return False
+  - |
+    def uses_ruff(root):
+        text = open(root / "pyproject.toml", encoding="utf-8").read()
+        return "[tool.ruff]" in text

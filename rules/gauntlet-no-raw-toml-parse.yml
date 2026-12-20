@@ -1,0 +1,60 @@
+id: gauntlet-no-raw-toml-parse
+language: Python
+severity: error
+message: The text of a TOML file is searched or split by hand instead of parsed with tomllib
+note: Parse the text with tomllib.loads(...) and read the keys of the result.
+metadata:
+  why: A regex or a substring test over TOML text misreads comments, quoting styles, multi-line arrays and tables, so it finds settings that are not there and misses ones that are.
+utils:
+  toml-read:
+    any:
+      - pattern: $PATH.read_text($$$ARGS)
+      - pattern: open($PATH, $$$ARGS).read()
+      - pattern: open($PATH).read()
+  toml-text:
+    any:
+      - matches: toml-read
+      - kind: identifier
+        pattern: $TEXT
+        inside:
+          stopBy: end
+          kind: function_definition
+          has:
+            stopBy: end
+            kind: assignment
+            all:
+              - has: { field: left, pattern: $TEXT }
+              - has: { field: right, matches: toml-read }
+constraints:
+  PATH:
+    regex: (?i)toml
+rule:
+  any:
+    - kind: call
+      all:
+        - has:
+            field: function
+            kind: attribute
+            has:
+              field: attribute
+              regex: ^(search|match|fullmatch|findall|finditer|split|sub|subn)$
+        - has:
+            field: arguments
+            has:
+              matches: toml-text
+    - kind: call
+      has:
+        field: function
+        kind: attribute
+        all:
+          - has:
+              field: object
+              matches: toml-text
+          - has:
+              field: attribute
+              regex: ^(splitlines|split|rsplit|partition|rpartition|find|rfind|index|startswith)$
+    - kind: comparison_operator
+      has:
+        matches: toml-text
+        follows:
+          regex: ^(not\s+)?in$

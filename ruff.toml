@@ -3,7 +3,38 @@ line-length = 100
 src = ["src", "tests"]
 
 [lint]
-select = ["E", "F", "I", "B", "UP", "SIM", "C901"]
+select = [
+    "E", "F", "I", "B", "UP", "SIM", "C901",
+    "A", "PIE", "RET", "DTZ", "ERA",
+    "RUF", "PERF", "C4", "FURB",
+    "S",
+]
+ignore = [
+    # assert narrows a type or states an invariant in product code.
+    "S101",
+    # The gate exists to run git, linters and test commands: importing subprocess (S404),
+    # starting a program from an argument list (S603) and finding it on PATH (S607) are its job.
+    "S404",
+    "S603",
+    "S607",
+    # The match= patterns of the tests are regular expressions on purpose (`|`, `.*`).
+    "RUF043",
+]
+
+[lint.per-file-ignores]
+# Fixtures hold made-up secrets, temp paths and shell lines.
+"tests/**" = ["S"]
+# run_shell and run_shell_timed hand the command lines of .gauntlet.json to the shell.
+"src/gauntlet/gate_checks.py" = ["S602"]
+# NO_PASS is a verdict text, and the secret-scan names hold the regexes that find secrets.
+"src/gauntlet/mutation_check.py" = ["S105"]
+"src/gauntlet/secret_scan.py" = ["S105"]
+# The JUnit report is a local file that the repository's own test command wrote.
+"src/gauntlet/test_reports.py" = ["S314"]
+# The append loop keeps every item appended before an exception: the handler restores those
+# signals, or stops those jobs.
+"src/gauntlet/cli.py" = ["PERF401"]
+"src/gauntlet/gate.py" = ["PERF401"]
 
 [lint.mccabe]
 max-complexity = 6
