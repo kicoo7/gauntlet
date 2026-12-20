@@ -1,6 +1,9 @@
+import json
 import shlex
 import sys
 from pathlib import Path
+
+import pytest
 
 from gauntlet import config, linters
 from tests.conftest import Repo
@@ -103,3 +106,21 @@ def test_s965_top_level_dep_dirs_entry_still_works(js_repo: Repo) -> None:
         "1 files, 0 existing hits kept, 1 new: "
         "src/new.ts: 1 hit of eslint(no-debugger) (oxlint), 0 at HEAD"
     )
+
+
+def test_staged_content_that_matches_the_working_tree_is_linted_in_place(
+    js_repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "runs.jsonl"
+    monkeypatch.setenv("FAKE_LINTER_LOG", str(log))
+    js_repo.write("src/new.ts", "debugger;\n")
+    result = linters.check_staged(
+        js_repo.root,
+        config.Config(linters={"oxlint": fake("oxlint")}),
+        ["src/new.ts"],
+        {"src/new.ts": b"debugger;\n"},
+        parents=[],
+    )
+    assert result.status == "fail"
+    runs = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [run["cwd"] for run in runs] == [str(js_repo.root)]
