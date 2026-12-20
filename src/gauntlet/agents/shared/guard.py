@@ -24,6 +24,8 @@ _VERBS: dict[str | None, str] = {"Bash": "run a command that names"}
 _REVIEWERS = ("gauntlet-plan-reviewer", "gauntlet-code-reviewer")
 _OFF = " turns Gauntlet's hooks off"
 _LEAVE = "only gauntlet-next commands change Gauntlet's records, approvals and hook settings"
+_COMMIT_VALUED = frozenset("mFCctSu")
+_HOOKS_PATH_SET = re.compile(r"(-c=?|--config-env=)?core\.hookspath=.*", re.I | re.S)
 
 
 class Call(NamedTuple):
@@ -139,18 +141,40 @@ def protected_paths(call: Call) -> str | None:
     return f"{call.who} may not {verb} {hit}: {_LEAVE}; ask the user if one must"
 
 
-def _skips_hooks(cmd: commands.Command) -> bool:
-    if cmd.program != "git":
+def _short_n(tok: str) -> bool:
+    """A single-dash token of `git commit` whose `-n` comes before any option taking a value."""
+    if not tok.startswith("-") or tok.startswith("--"):
         return False
-    return "--no-verify" in cmd.args or (cmd.git_sub == "commit" and "-n" in cmd.args)
+    flags = tok[1:]
+    return "n" in flags and not any(ch in _COMMIT_VALUED for ch in flags[: flags.index("n")])
+
+
+def _no_verify(cmd: commands.Command) -> bool:
+    if any(len(tok) >= 6 and "--no-verify".startswith(tok) for tok in cmd.args):
+        return True
+    return cmd.git_sub == "commit" and any(_short_n(tok) for tok in cmd.args)
+
+
+def _hooks_path(cmd: commands.Command) -> bool:
+    if any(_HOOKS_PATH_SET.fullmatch(tok) for tok in commands.git_options(cmd.args)):
+        return True
+    return cmd.git_sub == "config" and any(tok.lower() == "core.hookspath" for tok in cmd.args)
+
+
+def _skips_hooks(cmd: commands.Command) -> str | None:
+    if cmd.program != "git":
+        return None
+    if _no_verify(cmd):
+        return "skip git hooks with --no-verify: run it without and fix what the hook reports"
+    if _hooks_path(cmd):
+        return "skip git hooks with core.hooksPath: leave it alone and fix what the hook reports"
+    return None
 
 
 def _forbidden_git_or_gh(cmd: commands.Command) -> str | None:
     if cmd.program == "gh" and cmd.args[:2] == ("pr", "merge"):
         return "merge a pull request: leave the merge to the user"
-    if _skips_hooks(cmd):
-        return "skip git hooks with --no-verify: run it without and fix what the hook reports"
-    return None
+    return _skips_hooks(cmd)
 
 
 def _forbidden(cmd: commands.Command) -> str | None:

@@ -89,12 +89,18 @@ def _step_git(tok: str) -> tuple[bool, int]:
     return is_val, (2 if is_val and "=" not in tok else 1)
 
 
-def _parse_git(args: Sequence[str]) -> tuple[str | None, bool]:
-    i, unk = 0, False
+def git_options(args: Sequence[str]) -> tuple[str, ...]:
+    """The tokens before the git subcommand, option values included."""
+    i = 0
     while i < len(args) and args[i].startswith("-"):
-        is_val, step = _step_git(args[i])
-        unk, i = unk or is_val, i + step
-    return (args[i] if i < len(args) else None), unk
+        i += _step_git(args[i])[1]
+    return tuple(args[:i])
+
+
+def _parse_git(args: Sequence[str]) -> tuple[str | None, bool]:
+    options = git_options(args)
+    i = len(options)
+    return (args[i] if i < len(args) else None), any(_step_git(tok)[0] for tok in options)
 
 
 def _skip_opts(rest: Sequence[str], step_fn: Callable[[str], int]) -> int:
