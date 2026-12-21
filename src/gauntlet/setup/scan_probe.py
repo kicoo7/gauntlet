@@ -21,7 +21,7 @@ from typing import cast
 from gauntlet import linters, secret_scan
 from gauntlet.gate_checks import child_env
 from gauntlet.linters import Hit
-from gauntlet.scan_files import Checkout, items, table
+from gauntlet.setup.scan_files import Checkout, items, table
 
 OXLINT_RULES = (
     "eslint/no-async-promise-executor",

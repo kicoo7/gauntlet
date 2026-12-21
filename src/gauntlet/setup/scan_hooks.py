@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 from gauntlet import git_ops
-from gauntlet.scan_files import Checkout, Table, command_lines, items, strings, table, tables
-from gauntlet.scan_scripts import kinds_of
+from gauntlet.setup.scan_files import Checkout, Table, command_lines, items, strings, table, tables
+from gauntlet.setup.scan_scripts import kinds_of
 
 HUSKY = ".husky/pre-commit"
 PRE_COMMIT = ".pre-commit-config.yaml"
