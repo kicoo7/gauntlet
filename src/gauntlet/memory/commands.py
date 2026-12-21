@@ -4,9 +4,9 @@ from argparse import ArgumentParser, Namespace
 from collections.abc import Callable
 from pathlib import Path
 
-from gauntlet import plan as plan_file
 from gauntlet.core import approvals, brand, caps, config, git_ops, state
 from gauntlet.core.errors import EXIT_ASK_USER, EXIT_OK, UsageError
+from gauntlet.gate.protocol import plan as plan_file
 from gauntlet.memory import episodes, story
 from gauntlet.memory.episodes import Episode, Handoff, StopAsk
 

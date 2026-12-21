@@ -1,9 +1,9 @@
 import json
 
 from gauntlet.core import config
+from gauntlet.gate.protocol.plan import parse
 from gauntlet.memory import commands as memory_commands
 from gauntlet.memory import episodes
-from gauntlet.plan import parse
 from tests.conftest import Repo, RunCli
 from tests.stories import BRANCH, approve, plan_text, publish, write_plan
 

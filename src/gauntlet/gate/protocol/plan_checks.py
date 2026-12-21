@@ -16,7 +16,6 @@ from pathlib import Path, PurePosixPath
 from typing import cast
 
 from gauntlet import anticheat, secret_scan
-from gauntlet import plan as plan_file
 from gauntlet.anticheat import Item, Scope, many
 from gauntlet.core import approvals, git_ops
 from gauntlet.core.config import Config
@@ -27,7 +26,8 @@ from gauntlet.gate.gate_checks import (
     matches_any,
     promoted_support,
 )
-from gauntlet.plan import PLAN_FILE, SECTIONS, Absent, Plan, Task
+from gauntlet.gate.protocol import plan as plan_file
+from gauntlet.gate.protocol.plan import PLAN_FILE, SECTIONS, Absent, Plan, Task
 
 PLAN = "plan"
 PLAN_UNCHANGED = "plan-unchanged"

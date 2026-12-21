@@ -2,12 +2,12 @@ import json
 
 import pytest
 
-from gauntlet import plan_checks
 from gauntlet.core.config import Memory
 from gauntlet.gate import gate
+from gauntlet.gate.protocol import plan_checks
+from gauntlet.gate.protocol.plan import parse
 from gauntlet.memory import episodes
 from gauntlet.memory.episodes import Handoff
-from gauntlet.plan import parse
 from tests.conftest import JS_FILES, Repo, Result, RunCli, check_lines
 from tests.stories import (
     BRANCH,

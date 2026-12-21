@@ -5,7 +5,7 @@ import json
 import shlex
 from pathlib import Path
 
-from gauntlet import locks
+from gauntlet.gate.protocol import locks
 from tests.conftest import Repo, Result, RunCli
 from tests.stories import BRANCH, checks, only, plan_text, publish, write_plan
 
