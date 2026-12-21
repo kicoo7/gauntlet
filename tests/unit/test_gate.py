@@ -5,6 +5,7 @@ import signal
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -883,7 +884,7 @@ def _assert_lane_one_in_order(spans: Mapping[str, tuple[float, float]]) -> None:
 def _assert_one_by_one(stamps: _Stamps) -> None:
     spans = stamps.spans()
     assert [name for name in stamps.started() if name in _READ_ONLY] == list(_READ_ONLY)
-    for one, other in zip(_READ_ONLY, _READ_ONLY[1:], strict=False):
+    for one, other in pairwise(_READ_ONLY):
         assert spans[one][1] <= spans[other][0]
 
 

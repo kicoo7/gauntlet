@@ -382,9 +382,7 @@ def _matching_configs(root: Path, pattern: re.Pattern[str], skip_dirs: set[str])
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs and d != ".git")
         folder = Path(dirpath)
-        for filename in sorted(filenames):
-            if pattern.fullmatch(filename):
-                found.append(folder / filename)
+        found.extend(folder / name for name in sorted(filenames) if pattern.fullmatch(name))
     return found
 
 

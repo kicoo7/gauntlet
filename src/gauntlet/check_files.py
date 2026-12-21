@@ -129,7 +129,7 @@ _PATTERNS = tuple((kind, tuple(glob_pattern(glob) for glob in globs)) for kind, 
 _SNAPSHOTS = tuple(glob_pattern(glob) for glob in SNAPSHOTS)
 _GAUNTLET_WRITES = tuple(glob_pattern(glob) for glob in GAUNTLET_WRITES)
 _SETUP_WRITES = tuple(glob_pattern(glob) for glob in SETUP_WRITES)
-_SNAP_ENTRY = re.compile(r"exports\[`((?:[^`\\]|\\.)*)`\]\s*=\s*`((?:[^`\\]|\\.)*)`;", re.S)
+_SNAP_ENTRY = re.compile(r"exports\[`((?:[^`\\]|\\.)*)`\]\s*=\s*`((?:[^`\\]|\\.)*)`;", re.DOTALL)
 _NAMED_ENTRIES = 2
 _SETUP_CONFIGS = (
     "jest.config.*",
@@ -141,7 +141,7 @@ _SETUP_CONFIGS = (
 _SETUP_SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "venv", ".tox", "dist", "build"})
 _SETUP_KEY = re.compile(
     r"""(?:"|')?(?:setupFilesAfterEnv|setupFiles|globalSetup|globalTeardown)(?:"|')?\s*:\s*(\[[^\]]*\]|["'][^"']+["'])""",
-    re.S,
+    re.DOTALL,
 )
 _QUOTED = re.compile(r"""["']([^"']+)["']""")
 

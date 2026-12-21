@@ -18,7 +18,7 @@ _ENV_VAL = {"-u", "-C", "--unset", "--chdir"}
 _WRAP_FLAG = {"-p"}
 _WRAP_VAL = {"-n", "-u"}
 _HOME_RE = re.compile(r"(?<![A-Za-z0-9_])~(?=/|\s|$)|\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")
-_HEREDOC = re.compile(r"\"\$\(cat <<'([A-Za-z_][A-Za-z0-9_]*)'\n(.*?)\n\1\n[ \t]*\)\"", re.S)
+_HEREDOC = re.compile(r"\"\$\(cat <<'([A-Za-z_][A-Za-z0-9_]*)'\n(.*?)\n\1\n[ \t]*\)\"", re.DOTALL)
 UNREADABLE = (
     "run a command line the guard cannot read: run any inner command first and write its output"
     " as plain words; for a message use \"$(cat <<'EOF'\" on one line, the text, EOF alone on a"

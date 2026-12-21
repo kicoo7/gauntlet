@@ -27,7 +27,9 @@ _STARTS = (
 )
 _HASHED = ("scenarios", "tasks")
 _PART = re.compile(r"^#{3,6}\s*Part\s+(\d+)\b(?:\s*of\s+\d+)?(.*)$", re.IGNORECASE)
-_TASK = re.compile(r"<summary>\s*<strong>\s*(TASK-\d+)\s*</strong>(.*?)(?:</summary>.*)?$", re.I)
+_TASK = re.compile(
+    r"<summary>\s*<strong>\s*(TASK-\d+)\s*</strong>(.*?)(?:</summary>.*)?$", re.IGNORECASE
+)
 _TASK_END = "</details>"
 _BRACKETS = re.compile(r"\[([^\]]*)\]")
 _LABEL_END = r"(?::\*\*|\*\*:)(.*)$"
@@ -35,7 +37,7 @@ _CHANGE = re.compile(r"\*\*(?:Change|Modify\s*/\s*Create Files)" + _LABEL_END, r
 _READ = re.compile(r"\*\*Read(?:\s+Directories\s*/\s*Reference Files)?" + _LABEL_END, re.IGNORECASE)
 _PATH = re.compile(r"`([^`]+)`")
 _NEW = "(new)"
-_SEPARATORS = " \t·—–-:|"
+_SEPARATORS = " \t·—\N{EN DASH}-:|"
 
 
 @dataclass(frozen=True)
