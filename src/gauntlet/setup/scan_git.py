@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 
-from gauntlet import git_ops
+from gauntlet.core import git_ops
 from gauntlet.setup.scan_files import Checkout
 
 HISTORY = 100

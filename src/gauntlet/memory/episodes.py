@@ -7,8 +7,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Self, cast
 
-from gauntlet import git_ops
-from gauntlet.core import atomic
+from gauntlet.core import atomic, git_ops
 from gauntlet.core.config import Memory
 from gauntlet.core.errors import UsageError
 

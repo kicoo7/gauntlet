@@ -22,8 +22,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast
 
-from gauntlet import git_ops
-from gauntlet.core import atomic
+from gauntlet.core import atomic, git_ops
 from gauntlet.core.errors import UsageError
 
 STATE_FILE = "caps.json"

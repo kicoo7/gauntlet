@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import git_ops
 from gauntlet.agents.shared import installer, role_rules
 from gauntlet.agents.shared.guard import Call
 from gauntlet.agents.shared.roles import ROLES, Role
+from gauntlet.core import git_ops
 from gauntlet.core.config import Config
 from gauntlet.memory import lint_candidates
 from gauntlet.memory.episodes import Episode, Handoff

@@ -13,9 +13,9 @@ from typing import cast
 import pytest
 
 import gauntlet
-from gauntlet import baseline, git_ops, type_reports
+from gauntlet import baseline, type_reports
 from gauntlet.baseline import BaseImports, BaseTestFile, BaseTests, BaseTypes
-from gauntlet.core import config
+from gauntlet.core import config, git_ops
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
 from tests.conftest import Repo, RunCli, check_lines, trees

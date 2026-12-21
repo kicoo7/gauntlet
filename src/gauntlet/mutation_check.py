@@ -16,18 +16,10 @@ from queue import Queue
 from threading import Event, Lock
 from typing import NamedTuple
 
-from gauntlet import (
-    ast_engine,
-    dep_checks,
-    git_ops,
-    mutation_trees,
-    related,
-    secret_scan,
-    suite_reports,
-)
+from gauntlet import ast_engine, dep_checks, mutation_trees, related, secret_scan, suite_reports
 from gauntlet.anticheat import Scope, many
 from gauntlet.ast_engine import Edge, Mutant
-from gauntlet.core import workers
+from gauntlet.core import git_ops, workers
 from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import (
     Context,

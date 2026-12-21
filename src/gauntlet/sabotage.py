@@ -32,7 +32,6 @@ from gauntlet import (
     anticheat,
     ast_engine,
     gate_checks,
-    git_ops,
     linters,
     mutation_check,
     mutation_trees,
@@ -42,7 +41,7 @@ from gauntlet import (
 )
 from gauntlet import plan as plan_file
 from gauntlet.anticheat import BaseTestFile, BaseTests, Scope
-from gauntlet.core import atomic
+from gauntlet.core import atomic, git_ops
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import Context, Result, matches_any

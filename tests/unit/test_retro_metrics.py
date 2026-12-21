@@ -2,9 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import caps
 from gauntlet.agents.shared import records
-from gauntlet.core import config, state
+from gauntlet.core import caps, config, state
 from gauntlet.core.config import Config, Retro
 from gauntlet.memory import episodes, gate_runs, retro
 from gauntlet.memory.episodes import Episode, Handoff

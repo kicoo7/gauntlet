@@ -7,8 +7,8 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import cast
 
-from gauntlet import git_ops
-from gauntlet.approvals import APPROVALS_FILE
+from gauntlet.core import git_ops
+from gauntlet.core.approvals import APPROVALS_FILE
 from gauntlet.plan import PLAN_FILE
 from tests.conftest import Repo, Result, RunCli
 

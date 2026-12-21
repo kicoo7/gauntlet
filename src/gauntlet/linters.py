@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, cast
 
-from gauntlet import git_ops
+from gauntlet.core import git_ops
 from gauntlet.core.config import Config
 from gauntlet.gate_checks import Context, Result, child_env, run_shell, run_shell_apart, tail
 

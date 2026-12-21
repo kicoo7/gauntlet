@@ -12,8 +12,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple, cast
 
-from gauntlet import git_ops
 from gauntlet.anticheat import Scope, many
+from gauntlet.core import git_ops
 from gauntlet.gate_checks import Context, Result
 
 BRANCH_NAME = "branch-name"

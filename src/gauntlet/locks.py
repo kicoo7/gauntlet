@@ -31,13 +31,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple, cast
 
-from gauntlet import approvals, ast_engine, git_ops
+from gauntlet import ast_engine
 from gauntlet import plan as plan_file
 from gauntlet.anticheat import Scope, many
-from gauntlet.approvals import Given
-from gauntlet.core import atomic
+from gauntlet.core import approvals, atomic, git_ops
+from gauntlet.core.approvals import Given
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
+from gauntlet.core.git_ops import Commit
 from gauntlet.gate_checks import (
     NAMED_FILES,
     Result,
@@ -46,7 +47,6 @@ from gauntlet.gate_checks import (
     product_support_files,
     promoted_support,
 )
-from gauntlet.git_ops import Commit
 from gauntlet.plan import Absent, Plan
 from gauntlet.plan_checks import Story, continues_record
 

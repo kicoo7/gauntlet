@@ -10,10 +10,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from gauntlet import git_ops, models
 from gauntlet.agents.shared import records
 from gauntlet.agents.shared.roles import ROLES, Role
-from gauntlet.core import atomic, config, state
+from gauntlet.core import atomic, config, git_ops, models, state
 from gauntlet.core.config import Config
 from gauntlet.core.errors import EXIT_ASK_USER, EXIT_OK, UsageError
 

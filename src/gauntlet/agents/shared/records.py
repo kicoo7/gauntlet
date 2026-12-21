@@ -7,8 +7,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
-from gauntlet import git_ops
-from gauntlet.core import atomic
+from gauntlet.core import atomic, git_ops
 from gauntlet.core.errors import UsageError
 
 HOOKS_KEY = "hooks"

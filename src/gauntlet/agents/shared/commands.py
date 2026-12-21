@@ -5,7 +5,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from gauntlet import git_ops
+from gauntlet.core import git_ops
 
 _OPS = frozenset(";&|<>\n")
 _WRAP = {"env", "command", "exec", "nice", "nohup", "time", "xargs", "sudo"}

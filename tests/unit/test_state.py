@@ -3,8 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from gauntlet import git_ops
-from gauntlet.core import state
+from gauntlet.core import git_ops, state
 from gauntlet.core.errors import UsageError
 from gauntlet.core.state import Attempts, Clock
 from tests.conftest import FakeTime, Repo

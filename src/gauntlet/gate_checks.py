@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 from subprocess import Popen
 from typing import IO, Literal, NamedTuple
 
-from gauntlet import git_ops
+from gauntlet.core import git_ops
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
 

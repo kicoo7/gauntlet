@@ -13,9 +13,9 @@ from typing import cast
 
 import pytest
 
-from gauntlet import ast_engine, git_ops, mutation_check
+from gauntlet import ast_engine, mutation_check
 from gauntlet.ast_engine import Mutant
-from gauntlet.core import workers
+from gauntlet.core import git_ops, workers
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import Context, Groups, Timed

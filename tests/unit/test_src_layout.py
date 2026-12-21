@@ -22,6 +22,8 @@ SETUP_MODULES = (
 
 CORE_MODULES_A = ("errors", "atomic", "config", "workers", "state", "brand")
 
+CORE_MODULES_B = ("git_ops", "approvals", "caps", "models")
+
 
 def assert_moved(package: str, names: tuple[str, ...]) -> None:
     """Each module of `names` loads from `gauntlet.<package>`, from a file in that folder, and
@@ -65,3 +67,18 @@ def test_s2_core_package_holds_plumbing_modules_and_no_loaded_module_is_named_li
         and (Path(file).name.startswith("test_") or Path(file).name.endswith("_test.py"))
     )
     assert named_like_tests == []
+
+
+def test_s3_core_package_holds_git_governance_and_models_with_toml(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    assert_moved("core", CORE_MODULES_B)
+    assert (PACKAGE / "core" / "models.toml").is_file()
+    assert not (PACKAGE / "models.toml").exists()
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    models = importlib.import_module("gauntlet.core.models")
+    table = models.load()
+
+    assert table.user == frozenset()
+    assert table.text("families", "claude", "prefix") == "claude-"

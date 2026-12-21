@@ -10,7 +10,9 @@ from tests.conftest import Repo, Result, RunCli, add_program
 from tests.tools import tool
 
 AGY_LIST = Path(__file__).parents[1] / "samples" / "hosts" / "agy-models.txt"
-PACKAGED = importlib.resources.files("gauntlet").joinpath("models.toml").read_text(encoding="utf-8")
+PACKAGED = (
+    importlib.resources.files("gauntlet.core").joinpath("models.toml").read_text(encoding="utf-8")
+)
 USER_FILE = "~/.gauntlet/models.toml"
 FABLE_MEDIUM = {"model": "claude-fable-5-2", "effort": "medium", "source": "default"}
 OPUS_HIGH = {"model": "claude-opus-5-5", "effort": "high", "source": "default"}

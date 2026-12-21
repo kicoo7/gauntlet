@@ -11,7 +11,7 @@ from typing import cast
 
 import yaml
 
-from gauntlet import git_ops
+from gauntlet.core import git_ops
 
 DEPENDENCY_DIRS = frozenset({"node_modules", ".venv"})
 

@@ -11,12 +11,9 @@ from typing import NamedTuple
 
 from gauntlet import (
     anticheat,
-    approvals,
     baseline,
-    caps,
     conventions,
     gate_checks,
-    git_ops,
     harden,
     linters,
     locks,
@@ -30,10 +27,10 @@ from gauntlet import (
 from gauntlet import plan as plan_file
 from gauntlet.agents.shared import contracts
 from gauntlet.anticheat import Scope
-from gauntlet.approvals import Approvals, Given
 from gauntlet.baseline import Baseline
-from gauntlet.caps import GateCaps
-from gauntlet.core import brand, workers
+from gauntlet.core import approvals, brand, caps, git_ops, workers
+from gauntlet.core.approvals import Approvals, Given
+from gauntlet.core.caps import GateCaps
 from gauntlet.core.config import Config
 from gauntlet.gate_checks import Context, Result
 from gauntlet.memory import gate_runs

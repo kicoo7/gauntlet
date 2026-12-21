@@ -9,8 +9,7 @@ from typing import Any
 
 import pytest
 
-from gauntlet import git_ops
-from gauntlet.core import config
+from gauntlet.core import config, git_ops
 from gauntlet.setup import freshness
 from tests.conftest import GIT_OPTIONS, Repo, RunCli, run_git
 

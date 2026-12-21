@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import approvals, git_ops, locks
+from gauntlet import locks
+from gauntlet.core import approvals, git_ops
 from tests.conftest import Repo, Result, RunCli, trees
 from tests.stories import BRANCH, approve, checks, only, plan_text, publish, write_plan
 

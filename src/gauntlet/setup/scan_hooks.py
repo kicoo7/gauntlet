@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from gauntlet import git_ops
+from gauntlet.core import git_ops
 from gauntlet.setup.scan_files import Checkout, Table, command_lines, items, strings, table, tables
 from gauntlet.setup.scan_scripts import kinds_of
 

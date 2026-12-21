@@ -15,9 +15,10 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import cast
 
-from gauntlet import anticheat, approvals, git_ops, secret_scan
+from gauntlet import anticheat, secret_scan
 from gauntlet import plan as plan_file
 from gauntlet.anticheat import Item, Scope, many
+from gauntlet.core import approvals, git_ops
 from gauntlet.core.config import Config
 from gauntlet.gate_checks import (
     Result,
