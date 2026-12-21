@@ -12,7 +12,7 @@ from gauntlet.ast_engine import Function
 from gauntlet.ast_engine.syntax import Parsed, first_line, last_line, parse
 from gauntlet.coverage_reports import Coverage
 from gauntlet.gate_checks import Context, Result, is_test_support, matches_any
-from gauntlet.test_runs import Run
+from gauntlet.suite_runs import Run
 
 COVERAGE = "coverage"
 CRAP = "crap"

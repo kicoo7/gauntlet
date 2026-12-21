@@ -5,11 +5,11 @@ the same outcome every time: a test that passes by chance proves nothing."""
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
 
-from gauntlet import dep_checks, related, test_reports
+from gauntlet import dep_checks, related, suite_reports
 from gauntlet.anticheat import many
 from gauntlet.gate_checks import Context, Result, expand, matches_any, run_shell, tail
 from gauntlet.mutation_check import NO_COMMAND, scenario_line
-from gauntlet.test_reports import Report
+from gauntlet.suite_reports import Report
 
 NAME = "unit-repeat"
 SHOWN = 10
@@ -55,7 +55,7 @@ def _run(context: Context, line: str, tests: Sequence[str], number: int) -> Repo
     expanded = expand(line, replace(context, tests=tuple(tests)), out)
     ran = run_shell(expanded, context.root, context.settings.env_keep)
     try:
-        return test_reports.read(out, context.root)
+        return suite_reports.read(out, context.root)
     except (OSError, ValueError):
         detail = f"run {number} of commands.scenarioTest wrote no readable report to {{out}}"
         return Result(NAME, "fail", detail, tail(ran.output))

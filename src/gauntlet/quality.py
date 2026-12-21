@@ -8,19 +8,19 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import cast
 
-from gauntlet import coverage_checks, dep_audit, dep_checks, related, test_runs, type_checks
+from gauntlet import coverage_checks, dep_audit, dep_checks, related, suite_runs, type_checks
 from gauntlet.anticheat import Scope
 from gauntlet.baseline import Baseline
 from gauntlet.core.config import Config
 from gauntlet.coverage_checks import NoReport
 from gauntlet.coverage_reports import Coverage
 from gauntlet.gate_checks import Result
-from gauntlet.test_runs import Run
+from gauntlet.suite_runs import Run
 
 TYPES = type_checks.NAME
 DEPS = dep_checks.NAME
 DEPS_AUDIT = dep_audit.NAME
-TEST = test_runs.NAME
+TEST = suite_runs.NAME
 COVERAGE = coverage_checks.COVERAGE
 CRAP = coverage_checks.CRAP
 
@@ -45,7 +45,7 @@ class Session:
 
     @cached_property
     def run(self) -> Run | str:
-        return test_runs.run(self.scope.context)
+        return suite_runs.run(self.scope.context)
 
     @property
     def source_files(self) -> tuple[str, ...]:
@@ -102,7 +102,7 @@ _CHECKS: dict[str, Callable[[Session], Result]] = {
     TYPES: _types,
     DEPS: _deps,
     DEPS_AUDIT: lambda session: dep_audit.check(session.scope),
-    TEST: lambda session: test_runs.check(session.scope.context, session.run),
+    TEST: lambda session: suite_runs.check(session.scope.context, session.run),
     COVERAGE: _coverage,
     CRAP: _crap,
 }

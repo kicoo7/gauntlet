@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from gauntlet import ast_engine, gate_checks, test_reports
+from gauntlet import ast_engine, gate_checks, suite_reports
 from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import Context, Ran, Result
 
@@ -54,7 +54,7 @@ def _failed_files(context: Context, out: Path) -> list[str]:
     """The test files the report at `out` names as failed, or none when there is no report the
     gate can read."""
     try:
-        return test_reports.failed_files(test_reports.read(out, context.root))
+        return suite_reports.failed_files(suite_reports.read(out, context.root))
     except (OSError, ValueError):
         return []
 
@@ -74,7 +74,7 @@ def _passes_alone(context: Context, line: str, file: str, number: int) -> bool:
     expanded = gate_checks.expand(line, alone, out)
     gate_checks.run_shell(expanded, context.root, context.settings.env_keep)
     try:
-        report = test_reports.read(out, context.root)
+        report = suite_reports.read(out, context.root)
     except (OSError, ValueError):
         return False
     statuses = {test.status for test in report.tests}
