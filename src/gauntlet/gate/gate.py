@@ -111,7 +111,9 @@ def _review_receipt(name: str, run: _Run) -> Result:
     ctx, part = run.story.scope.context, run.story.part
     if part is None and (head := git_ops.try_git("rev-parse", "HEAD", cwd=ctx.root)):
         part = contracts.pushed_part(ctx.root, head.strip())
-    return contracts.review_receipt(contracts.evidence(ctx.root, part, ctx.base))
+    return contracts.review_receipt(
+        contracts.evidence(ctx.root, part, contracts.default_base(ctx.root) or "")
+    )
 
 
 _RUNNERS: tuple[tuple[tuple[str, ...], Callable[[str, _Run], Result]], ...] = (
