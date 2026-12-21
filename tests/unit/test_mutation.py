@@ -1140,12 +1140,12 @@ def test_repo_isolates_heavy_subprocess_tests_under_integration(tmp_path: Path) 
         Config(),
         "HEAD",
         (
-            "src/gauntlet/linters.py",
+            "src/gauntlet/gate/static/linters.py",
             "src/gauntlet/mutation_check.py",
             "src/gauntlet/gate/sabotage.py",
         ),
         (
-            "src/gauntlet/linters.py",
+            "src/gauntlet/gate/static/linters.py",
             "src/gauntlet/mutation_check.py",
             "src/gauntlet/gate/sabotage.py",
         ),
@@ -1157,15 +1157,21 @@ def test_repo_isolates_heavy_subprocess_tests_under_integration(tmp_path: Path) 
         for target in mutation_check.targets(
             ctx,
             {
-                "src/gauntlet/linters.py": [(1, 120)],
+                "src/gauntlet/gate/static/linters.py": [(1, 120)],
                 "src/gauntlet/mutation_check.py": [(1, 260)],
                 "src/gauntlet/gate/sabotage.py": [(1, 120)],
             },
         )
     }
 
-    assert "tests/integration/test_sabotage_and_hook.py" not in found["src/gauntlet/linters.py"]
-    assert "tests/integration/test_mutation_integration.py" not in found["src/gauntlet/linters.py"]
+    assert (
+        "tests/integration/test_sabotage_and_hook.py"
+        not in found["src/gauntlet/gate/static/linters.py"]
+    )
+    assert (
+        "tests/integration/test_mutation_integration.py"
+        not in found["src/gauntlet/gate/static/linters.py"]
+    )
     assert (
         "tests/integration/test_sabotage_and_hook.py" not in found["src/gauntlet/mutation_check.py"]
     )
@@ -1173,7 +1179,7 @@ def test_repo_isolates_heavy_subprocess_tests_under_integration(tmp_path: Path) 
         "tests/integration/test_mutation_integration.py"
         not in found["src/gauntlet/mutation_check.py"]
     )
-    assert "tests/unit/test_linters.py" in found["src/gauntlet/linters.py"]
+    assert "tests/unit/test_linters.py" in found["src/gauntlet/gate/static/linters.py"]
     assert "tests/unit/test_mutation.py" in found["src/gauntlet/mutation_check.py"]
     assert (
         found["src/gauntlet/gate/sabotage.py"][0] == "tests/integration/test_sabotage_and_hook.py"

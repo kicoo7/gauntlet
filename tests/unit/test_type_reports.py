@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import type_reports
-from gauntlet.type_reports import Diagnostic
+from gauntlet.gate.static import type_reports
+from gauntlet.gate.static.type_reports import Diagnostic
 
 ROOT = Path("/work/shop")
 

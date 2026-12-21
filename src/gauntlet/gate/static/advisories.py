@@ -5,8 +5,8 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import cast
 
-from gauntlet import linters
 from gauntlet.gate import manifests
+from gauntlet.gate.static import linters
 
 SEVERE = ("high", "critical")
 

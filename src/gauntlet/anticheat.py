@@ -17,7 +17,7 @@ from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from gauntlet import isolation_scan, rules, secret_scan, suppressions
+from gauntlet import isolation_scan
 from gauntlet.core import git_ops
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
@@ -31,6 +31,7 @@ from gauntlet.gate.gate_checks import (
     is_test_support,
     promoted_support,
 )
+from gauntlet.gate.static import rules, secret_scan, suppressions
 
 SECRETS = "secrets"
 NO_SKIP_ONLY = "no-skip-only"

@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import linters, rules
 from gauntlet.core.errors import UsageError
+from gauntlet.gate.static import linters, rules
 from tests.conftest import Repo, RunCli, add_program, add_script
 
 FAKE = Path(__file__).parents[1] / "fake_ast_grep.py"

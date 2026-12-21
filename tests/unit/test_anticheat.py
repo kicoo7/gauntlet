@@ -4,7 +4,7 @@ import pytest
 
 from gauntlet import anticheat
 from gauntlet.gate import gate
-from gauntlet.secret_scan import REDACTED
+from gauntlet.gate.static.secret_scan import REDACTED
 from tests.conftest import JS_FILES, PYTHON_FILES, Repo, RunCli, check_lines
 from tests.stories import (
     KEY_BODY,

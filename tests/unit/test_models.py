@@ -18,8 +18,8 @@ from typing import Any, Protocol
 
 import pytest
 
-from gauntlet import secret_scan
 from gauntlet.core import models
+from gauntlet.gate.static import secret_scan
 from tests.conftest import Repo, Result, RunCli, add_program, add_script
 from tests.tools import PYTHON, tool
 

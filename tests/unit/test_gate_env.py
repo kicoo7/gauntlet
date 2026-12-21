@@ -6,9 +6,9 @@ from typing import cast
 
 import pytest
 
-from gauntlet import linters
 from gauntlet.core.config import Config
 from gauntlet.gate import baseline, gate_checks
+from gauntlet.gate.static import linters
 from tests.conftest import Repo, RunCli, add_script
 from tests.stories import approve, only, plan_text, publish, story, write_plan
 from tests.tools import ENV, RUNNER, lines, settings
