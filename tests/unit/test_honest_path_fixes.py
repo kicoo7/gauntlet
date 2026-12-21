@@ -165,7 +165,9 @@ def test_s133_readme_and_skill_document_junit_xml_and_python_naming() -> None:
     assert len(out_lines) == 1
     assert "JSON" in out_lines[0] and "JUnit XML" in out_lines[0]
 
-    scenario_section = readme.split("### Scenarios", 1)[1].split("### The slow checks", 1)[0]
+    scenario_section = readme.split("### The scenarios check", 1)[1].split(
+        "### The slow checks", 1
+    )[0]
     assert "test_s1_" in scenario_section
     assert "case-insensitive" in scenario_section.lower()
 
