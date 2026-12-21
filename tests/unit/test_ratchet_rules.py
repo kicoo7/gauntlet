@@ -7,7 +7,7 @@ from typing import cast
 
 import pytest
 
-from gauntlet import rules
+from gauntlet.gate.static import rules
 
 ROOT = Path(__file__).parents[2]
 ARGPARSE = "gauntlet-no-argparse-abbrev"

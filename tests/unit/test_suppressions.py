@@ -1,6 +1,6 @@
 import pytest
 
-from gauntlet.suppressions import MARKERS, markers_in
+from gauntlet.gate.static.suppressions import MARKERS, markers_in
 
 ONE_OF_EACH = {
     "eslint-disable": "/* eslint-disable */",

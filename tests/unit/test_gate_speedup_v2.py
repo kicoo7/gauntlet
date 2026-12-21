@@ -12,23 +12,14 @@ from typing import NamedTuple, cast
 
 import pytest
 
-from gauntlet import (
-    dep_audit,
-    dep_checks,
-    linters,
-    mutation_check,
-    quality,
-    scenarios,
-    suite_runs,
-    type_checks,
-    unit_repeat,
-)
+from gauntlet import mutation_check, quality, scenarios, suite_runs, unit_repeat
 from gauntlet.anticheat import Scope
 from gauntlet.core import config, workers
 from gauntlet.gate import ast_engine, gate, gate_checks, harden, related
 from gauntlet.gate.baseline import BaseImports, Baseline, BaseTests, BaseTypes
 from gauntlet.gate.gate_checks import Context, Groups, Timed
 from gauntlet.gate.protocol import locks, plan_checks
+from gauntlet.gate.static import dep_audit, dep_checks, linters, type_checks
 from gauntlet.mutation_check import Ran, Target, Trees
 from gauntlet.suite_reports import Case, Report
 from tests.conftest import Repo, RunCli

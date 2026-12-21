@@ -677,7 +677,7 @@ def test_oxlintrc_json_is_hashed_into_cache_and_linked_for_hook_parent_runs(
 def test_hook_batches_linter_runs_across_multiple_staged_files(
     python_repo: Repo, run_cli: RunCli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from gauntlet import linters
+    from gauntlet.gate.static import linters
 
     monkeypatch.setenv("XDG_CACHE_HOME", str((tmp_path / "xdg-cache").resolve()))
     python_repo.write(".gauntlet.json", json.dumps({"linters": {"ruff": True}}))
@@ -755,7 +755,7 @@ def test_hook_eslint_parent_runs_batched_lint_text_from_repo_root(
     if not shutil.which("node"):
         pytest.skip("node not installed")
 
-    from gauntlet import linters
+    from gauntlet.gate.static import linters
 
     monkeypatch.setenv("XDG_CACHE_HOME", str((tmp_path / "xdg-cache").resolve()))
     js_repo.write(".gauntlet.json", json.dumps({"linters": {"eslint": True}}))
@@ -1131,7 +1131,7 @@ def test_sabotage_pins_fifty_percent_test_glob_coverage_and_reports_partial(
 def test_hook_ruff_parent_uses_stdin_filename_flag(
     python_repo: Repo, run_cli: RunCli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from gauntlet import linters
+    from gauntlet.gate.static import linters
 
     monkeypatch.setenv("XDG_CACHE_HOME", str((tmp_path / "xdg-cache").resolve()))
     python_repo.write(".gauntlet.json", json.dumps({"linters": {"ruff": True}}))

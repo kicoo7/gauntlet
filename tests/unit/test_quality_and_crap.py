@@ -998,12 +998,13 @@ def test_promoted_from_edges_session_cache_and_bridge_fallback(
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    from gauntlet import coverage_checks, dep_checks, quality
+    from gauntlet import coverage_checks, quality
     from gauntlet.anticheat import Scope
     from gauntlet.core import config
     from gauntlet.gate import gate_checks
     from gauntlet.gate.ast_engine import Edge
     from gauntlet.gate.baseline import BaseImports, Baseline, BaseTests, BaseTypes
+    from gauntlet.gate.static import dep_checks
 
     # 1. promoted_from_edges skips tests, support, and story seeds; BFS stops at tests and cycles.
     edges = (

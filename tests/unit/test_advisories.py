@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from gauntlet import advisories
-from gauntlet.advisories import Advisory
+from gauntlet.gate.static import advisories
+from gauntlet.gate.static.advisories import Advisory
 from tests.tools import SAMPLES
 
 
