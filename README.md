@@ -1288,7 +1288,7 @@ The scan reads the repository's own pre-commit hook in each form it knows, and l
 
 ### Lint probes
 
-Setup proposes a dozen oxlint rules and a dozen ruff rules that catch real defects, not style: a duplicate key, a comparison with `NaN`, a mutable default argument, an undefined name. The probe counts how many hits each of them has today, so that the user sees the cost of a rule before confirming it. The two sets are the constants `OXLINT_RULES` and `RUFF_RULES` in `src/gauntlet/scan_probe.py`.
+Setup proposes a dozen oxlint rules and a dozen ruff rules that catch real defects, not style: a duplicate key, a comparison with `NaN`, a mutable default argument, an undefined name. The probe counts how many hits each of them has today, so that the user sees the cost of a rule before confirming it. The two sets are the constants `OXLINT_RULES` and `RUFF_RULES` in `src/gauntlet/setup/scan_probe.py`.
 
 Each tool runs once over the tracked files of its languages with exactly those rules switched on. The repository's own lint configuration cannot change the result: ruff runs with `--isolated`, and oxlint with an empty configuration file from a temporary folder, without nested configurations and ignore files. No file is fixed and no cache is written. oxlint is taken from `node_modules/.bin` and then from `PATH`, ruff from `PATH` and then from `.venv/bin`. Neither is downloaded.
 

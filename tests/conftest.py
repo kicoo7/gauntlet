@@ -1,16 +1,50 @@
+import importlib
 import os
 import re
 import shlex
 import shutil
 import subprocess
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple, Protocol
+from types import ModuleType
+from typing import NamedTuple, Protocol, cast
 
 import pytest
 
-from gauntlet import cli, gate_checks, git_ops, state
+from gauntlet import cli
+
+
+def _first_module(*names: str) -> ModuleType:
+    """The first module of `names` that exists. The modules move into gauntlet.core and
+    gauntlet.gate part by part, and a locked scenario tree runs this file beside the package of
+    an older or a newer commit. A module that exists but fails to import is no reason to try the
+    next name."""
+    *moved, last = names
+    for name in moved:
+        try:
+            return importlib.import_module(name)
+        except ModuleNotFoundError as error:
+            if error.name is None or not (name == error.name or name.startswith(f"{error.name}.")):
+                raise
+    return importlib.import_module(last)
+
+
+class _State(Protocol):
+    now: Callable[[], float]
+
+
+class _GitOps(Protocol):
+    def trees_dir(self, root: Path) -> Path: ...
+
+
+class _GateChecks(Protocol):
+    def scrubbed(self, environ: Mapping[str, str], keep: Sequence[str]) -> list[str]: ...
+
+
+state = cast(_State, _first_module("gauntlet.core.state", "gauntlet.state"))
+git_ops = cast(_GitOps, _first_module("gauntlet.core.git_ops", "gauntlet.git_ops"))
+gate_checks = cast(_GateChecks, _first_module("gauntlet.gate.gate_checks", "gauntlet.gate_checks"))
 
 GIT_OPTIONS = ("-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false")
 
