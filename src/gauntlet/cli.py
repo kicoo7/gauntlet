@@ -287,6 +287,7 @@ _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "clock": _clock,
     "episode": lambda args: Outcome(*memory_commands.run_episode(args)),
     "receipt": lambda args: Outcome(*memory_commands.run_receipt(args)),
+    "memory": lambda args: Outcome(*memory_commands.run_memory(args)),
     "retro": lambda args: Outcome(*retro.run(args)),
     "sabotage": _sabotage,
     "exclude-local": _exclude_local,
@@ -465,6 +466,14 @@ def build_parser() -> argparse.ArgumentParser:
     _add_clock_actions(commands.add_parser("clock", help="count the Coder's working time"))
     ep_p, rec_p = commands.add_parser("episode"), commands.add_parser("receipt")
     memory_commands.add_arguments(ep_p, rec_p, _part)
+    memory_commands.add_memory_arguments(
+        commands.add_parser(
+            "memory",
+            help="compact, recall, or check git-tracked repo memory",
+            allow_abbrev=False,
+        ),
+        _part,
+    )
     retro.add_arguments(
         commands.add_parser("retro", help="audit a part and draft an issue for new anomalies"),
         _part,

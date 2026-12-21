@@ -1,13 +1,14 @@
 import json
 import sys
-from argparse import ArgumentParser, Namespace
+from argparse import ArgumentParser, ArgumentTypeError, Namespace
 from collections.abc import Callable
 from pathlib import Path
 
 from gauntlet.core import approvals, brand, caps, config, git_ops, state
-from gauntlet.core.errors import EXIT_ASK_USER, EXIT_OK, UsageError
+from gauntlet.core.errors import EXIT_ASK_USER, EXIT_CHECK_FAILED, EXIT_OK, UsageError
 from gauntlet.gate.protocol import plan as plan_file
-from gauntlet.memory import episodes, story
+from gauntlet.memory import episodes, repo_memory, story
+from gauntlet.memory import recall as recall_mod
 from gauntlet.memory.episodes import Episode, Handoff, StopAsk
 
 _NEXT = {
@@ -40,6 +41,41 @@ def add_arguments(ep_p: ArgumentParser, rec_p: ArgumentParser, pt: Callable[[str
         p.add_argument("--part", type=pt)
         if p is not rec:
             p.add_argument("--task")
+
+
+def _pos_int(value: str) -> int:
+    if not (value.isascii() and value.isdecimal()) or int(value) < 1:
+        raise ArgumentTypeError(f"'{value}' must be a positive integer")
+    return int(value)
+
+
+def _add_compact(p: ArgumentParser, pt: Callable[[str], int]) -> None:
+    p.add_argument("--branch")
+    p.add_argument("--part", type=pt)
+    p.add_argument("--task-type", default="feature")
+    p.add_argument("--outcome")
+    p.add_argument("--file", dest="files", action="append")
+    p.add_argument("--lesson", dest="lessons", action="append", default=[])
+    p.add_argument("--pr", dest="prs", action="append", type=_pos_int, default=[])
+    p.add_argument("--json", action="store_true")
+
+
+def _add_recall(p: ArgumentParser) -> None:
+    p.add_argument("--role", choices=recall_mod.ROLES, default=recall_mod.DEFAULT_ROLE)
+    p.add_argument("--json", action="store_true")
+    p.add_argument("paths", nargs="*")
+
+
+def _add_check(p: ArgumentParser) -> None:
+    p.add_argument("--max-chars", type=_pos_int, default=repo_memory.DEFAULT_MAX_CHARS)
+    p.add_argument("--json", action="store_true")
+
+
+def add_memory_arguments(mem_p: ArgumentParser, pt: Callable[[str], int]) -> None:
+    sub = mem_p.add_subparsers(dest="action", required=True)
+    _add_compact(sub.add_parser("compact", allow_abbrev=False), pt)
+    _add_recall(sub.add_parser("recall", allow_abbrev=False))
+    _add_check(sub.add_parser("check", allow_abbrev=False))
 
 
 def _matches(x: Episode | Handoff, b: str, p: int, a: Namespace) -> bool:
@@ -106,3 +142,70 @@ def run_receipt(a: Namespace) -> tuple[int, str]:
     fb = "stop and ask the user to approve an amended plan"
     other = fb if ho.verdict == "plan-blocker" else "stop and ask the user"
     return EXIT_OK, _NEXT.get((ho.role, ho.verdict), other)
+
+
+def _run_compact(root: Path, a: Namespace) -> tuple[int, str]:
+    ep = repo_memory.compact(
+        root,
+        branch=a.branch,
+        part=a.part,
+        task_type=a.task_type,
+        outcome=a.outcome,
+        files=a.files,
+        lessons=a.lessons,
+        prs=a.prs,
+    )
+    if a.json:
+        print(json.dumps(ep.to_dict()), flush=True)
+    else:
+        print(
+            f"compacted {ep.branch} part {ep.part} ({ep.task_type}, {ep.outcome}, "
+            f"{len(ep.files)} files, {ep.episodes_raw} raw episodes)",
+            flush=True,
+        )
+    return EXIT_OK, "commit .gauntlet/memory/episodes.jsonl with the story or PR"
+
+
+def _run_recall(root: Path, a: Namespace) -> tuple[int, str]:
+    res = recall_mod.recall(root, role=a.role, paths=a.paths)
+    if res.over_cap:
+        print(
+            f"warning: {repo_memory.lessons_file(root)} has {res.lessons_chars} chars "
+            f"(max {res.max_chars}); trim .gauntlet/memory/lessons.md",
+            file=sys.stderr,
+            flush=True,
+        )
+    if a.json:
+        print(json.dumps(res.to_dict()), flush=True)
+    elif text := recall_mod.format_recall(res):
+        print(text, flush=True)
+    return EXIT_OK, "apply these recalled lessons and churn alerts before making changes"
+
+
+def _run_check(root: Path, a: Namespace) -> tuple[int, str]:
+    res = repo_memory.check_memory(root, max_chars=a.max_chars)
+    if a.json:
+        print(json.dumps(res.to_dict()), flush=True)
+    else:
+        status = "PASS" if res.ok else "FAIL"
+        print(
+            f"{status} memory: {res.episodes_count} episodes, "
+            f"{res.chars}/{res.max_chars} lessons chars",
+            flush=True,
+        )
+        for problem in res.problems:
+            print(f"  - {problem}", flush=True)
+    if res.ok:
+        return EXIT_OK, "repo memory is valid"
+    return EXIT_CHECK_FAILED, "fix the repo memory problems above and rerun memory check"
+
+
+_MEMORY_ACTIONS: dict[str, Callable[[Path, Namespace], tuple[int, str]]] = {
+    "compact": _run_compact,
+    "recall": _run_recall,
+    "check": _run_check,
+}
+
+
+def run_memory(a: Namespace) -> tuple[int, str]:
+    return _MEMORY_ACTIONS[a.action](config.repo_root(), a)
