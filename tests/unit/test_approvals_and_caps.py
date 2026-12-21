@@ -2,11 +2,10 @@ import json
 
 import pytest
 
-from gauntlet import approvals, caps
 from gauntlet import plan as plan_file
-from gauntlet.approvals import APPROVALS_FILE, Given
-from gauntlet.caps import NOTICE
-from gauntlet.core import state
+from gauntlet.core import approvals, caps, state
+from gauntlet.core.approvals import APPROVALS_FILE, Given
+from gauntlet.core.caps import NOTICE
 from gauntlet.core.errors import UsageError
 from tests.conftest import FakeTime, Repo, Result, RunCli, check_lines
 from tests.stories import BRANCH, approve, checks, plan_text, publish, sha256, write_plan

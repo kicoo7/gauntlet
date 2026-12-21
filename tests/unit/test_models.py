@@ -18,7 +18,8 @@ from typing import Any, Protocol
 
 import pytest
 
-from gauntlet import models, secret_scan
+from gauntlet import secret_scan
+from gauntlet.core import models
 from tests.conftest import Repo, Result, RunCli, add_program, add_script
 from tests.tools import PYTHON, tool
 
@@ -26,7 +27,9 @@ ROOT = Path(__file__).parents[2]
 AGY_LIST = (Path(__file__).parents[1] / "samples" / "hosts" / "agy-models.txt").read_text(
     encoding="utf-8"
 )
-PACKAGED = importlib.resources.files("gauntlet").joinpath("models.toml").read_text(encoding="utf-8")
+PACKAGED = (
+    importlib.resources.files("gauntlet.core").joinpath("models.toml").read_text(encoding="utf-8")
+)
 BUILT_IN: dict[str, Any] = tomllib.loads(PACKAGED)
 FAMILIES: dict[str, Any] = BUILT_IN["families"]
 ROLES = ("plan", "plan_review", "code", "review")
@@ -1697,7 +1700,8 @@ def test_the_wheel_holds_the_models_file_and_the_installed_command_reads_it(
     target = ["--python", sys.executable, "--target", str(site)]
     uv(UV, "pip", "install", "--no-deps", *target, str(wheel))
     command = (
-        "import sys; sys.path.insert(0, sys.argv[1]); from gauntlet import cli, models; "
+        "import sys; sys.path.insert(0, sys.argv[1]); "
+        "from gauntlet import cli; from gauntlet.core import models; "
         "print(models.__file__, flush=True); sys.exit(cli.main(sys.argv[2:]))"
     )
 
@@ -1710,9 +1714,9 @@ def test_the_wheel_holds_the_models_file_and_the_installed_command_reads_it(
     )
 
     with zipfile.ZipFile(wheel) as packed:
-        assert packed.read("gauntlet/models.toml").decode("utf-8") == PACKAGED
-    assert (site / "gauntlet" / "models.toml").read_text(encoding="utf-8") == PACKAGED
+        assert packed.read("gauntlet/core/models.toml").decode("utf-8") == PACKAGED
+    assert (site / "gauntlet" / "core" / "models.toml").read_text(encoding="utf-8") == PACKAGED
     assert done.returncode == 0, done.stderr
     used, printed = done.stdout.splitlines()
-    assert used == str(site / "gauntlet" / "models.py")
+    assert used == str(site / "gauntlet" / "core" / "models.py")
     assert json.loads(printed)["roles"] == {role: default("gemini", role) for role in ROLES}

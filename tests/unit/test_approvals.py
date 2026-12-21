@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import approvals
-from gauntlet.approvals import APPROVALS_FILE, Approvals, Given
+from gauntlet.core import approvals
+from gauntlet.core.approvals import APPROVALS_FILE, Approvals, Given
 from gauntlet.core.errors import UsageError
 from tests.conftest import Repo
 

@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from gauntlet import gate, git_ops, review_quotes
+from gauntlet import gate, review_quotes
+from gauntlet.core import git_ops
 from gauntlet.review_quotes import REVIEW_FILE
 from tests.conftest import JS_FILES, Repo, Result, RunCli
 from tests.stories import checks, only, story

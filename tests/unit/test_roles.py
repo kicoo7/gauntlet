@@ -1,7 +1,7 @@
 import pytest
 
-from gauntlet import models
 from gauntlet.agents.shared import roles
+from gauntlet.core import models
 
 
 def test_there_are_four_roles_named_for_their_subagents() -> None:

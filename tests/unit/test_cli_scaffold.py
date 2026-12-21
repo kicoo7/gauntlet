@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import __version__, cli, git_ops
-from gauntlet.core import config
+from gauntlet import __version__, cli
+from gauntlet.core import config, git_ops
 from tests.conftest import Repo, RunCli, check_lines, run_git
 
 

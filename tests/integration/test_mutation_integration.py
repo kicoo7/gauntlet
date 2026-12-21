@@ -7,7 +7,7 @@ from tests.conftest import Repo, RunCli, trees
 from tests.stories import only, publish, story
 from tests.tools import settings
 
-from gauntlet import git_ops
+from gauntlet.core import git_ops
 
 SHIPPING = (
     "def total(prices: list[float]) -> float:\n"

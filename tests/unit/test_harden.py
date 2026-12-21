@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import gate, git_ops, harden
+from gauntlet import gate, harden
+from gauntlet.core import git_ops
 from gauntlet.tiers import Tier
 from tests.conftest import Repo, RunCli, check_lines, trees
 from tests.stories import checks, only, plan_text, publish, story, write_plan

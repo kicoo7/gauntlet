@@ -12,8 +12,8 @@ from typing import cast
 
 import pytest
 
-from gauntlet import baseline, gate, gate_checks, git_ops, harden, scenarios
-from gauntlet.core import workers
+from gauntlet import baseline, gate, gate_checks, harden, scenarios
+from gauntlet.core import git_ops, workers
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
 from gauntlet.plan import Absent
@@ -637,7 +637,7 @@ def test_clean_tree_allows_committed_setup_and_rules_under_gauntlet(
 def test_gate_sweeps_stale_gate_trees_at_start(js_repo: Repo, run_cli: RunCli) -> None:
     import os
 
-    from gauntlet import git_ops
+    from gauntlet.core import git_ops
 
     base = js_repo.head()
     story(js_repo)
