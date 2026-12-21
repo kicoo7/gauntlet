@@ -5,9 +5,10 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
-from gauntlet import gate_checks, git_ops, type_reports
+from gauntlet import gate_checks, type_reports
 from gauntlet.anticheat import many
 from gauntlet.baseline import BaseTypes
+from gauntlet.core import git_ops
 from gauntlet.gate_checks import Context, Ran, Result
 from gauntlet.type_reports import Diagnostic
 

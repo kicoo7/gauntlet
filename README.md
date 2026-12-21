@@ -1052,7 +1052,7 @@ With `--json`:
 
 ### Defaults and the developer's own values
 
-The defaults live in `src/gauntlet/models.toml`, which ships inside the package and is the only file of this repository that names a model. For each family it holds the prefix of its model IDs and one model and effort for each of the four roles. `code` and `review` run at high effort, so no family codes below high effort. `plan` and `plan_review` run at the effort the family's planning model is meant for, medium or high. A reviewer may run on the model its family codes on: its independence comes from its fresh context. Adding a family is a change to that file and to no code.
+The defaults live in `src/gauntlet/core/models.toml`, which ships inside the package and is the only file of this repository that names a model. For each family it holds the prefix of its model IDs and one model and effort for each of the four roles. `code` and `review` run at high effort, so no family codes below high effort. `plan` and `plan_review` run at the effort the family's planning model is meant for, medium or high. A reviewer may run on the model its family codes on: its independence comes from its fresh context. Adding a family is a change to that file and to no code.
 
 A developer replaces any value in `~/.gauntlet/models.toml`, which has the same shape. Each value is replaced on its own: the file below changes the model `review` runs on and keeps its default effort, lowers the effort of `code` and keeps its model, and leaves `plan` alone. `plan_review` follows `review` here, as described below.
 

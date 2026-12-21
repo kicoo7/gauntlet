@@ -7,10 +7,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-from gauntlet import approvals, git_ops, plan_checks
 from gauntlet import plan as plan_file
-from gauntlet.approvals import Approvals, Given
-from gauntlet.core import config, state
+from gauntlet import plan_checks
+from gauntlet.core import approvals, config, git_ops, state
+from gauntlet.core.approvals import Approvals, Given
 from gauntlet.core.config import Config
 from gauntlet.core.errors import EXIT_ASK_USER, EXIT_OK, UsageError
 from gauntlet.core.state import Clock

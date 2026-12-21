@@ -8,9 +8,10 @@ from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, cast
 
-from gauntlet import advisories, gate_checks, git_ops, manifests
+from gauntlet import advisories, gate_checks, manifests
 from gauntlet.advisories import Advisory
 from gauntlet.anticheat import Item, Scope, many, plain_text
+from gauntlet.core import git_ops
 from gauntlet.gate_checks import Context, Result
 
 NAME = "deps-audit"

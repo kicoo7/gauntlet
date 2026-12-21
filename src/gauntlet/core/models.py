@@ -277,7 +277,7 @@ def _user_text() -> str | None:
 def load() -> Table:
     """The settings of the packaged `models.toml` with those of the developer's own file laid
     over them."""
-    packaged = importlib.resources.files("gauntlet").joinpath("models.toml")
+    packaged = importlib.resources.files("gauntlet.core").joinpath("models.toml")
     values = _settings(packaged.read_text(encoding="utf-8"), BUILT_IN)
     text = _user_text()
     own = _settings(text, USER_FILE) if text is not None else {}

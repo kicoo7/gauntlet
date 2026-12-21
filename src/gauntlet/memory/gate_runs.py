@@ -5,8 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Self, cast
 
-from gauntlet import git_ops
-from gauntlet.core import atomic, state
+from gauntlet.core import atomic, git_ops, state
 from gauntlet.memory import story
 from gauntlet.memory.episodes import bad, req_num, req_obj, req_part, req_str
 

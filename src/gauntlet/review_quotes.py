@@ -10,8 +10,9 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import cast
 
-from gauntlet import anticheat, git_ops
+from gauntlet import anticheat
 from gauntlet.anticheat import Scope, many
+from gauntlet.core import git_ops
 from gauntlet.gate_checks import Result
 
 NAME = "review-quotes"
