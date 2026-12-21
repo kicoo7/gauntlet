@@ -28,6 +28,8 @@ GATE_MODULES_A = ("gate", "baseline", "check_files", "tiers", "harden", "bench",
 
 GATE_MODULES_B = ("gate_checks", "related", "import_graph", "manifests")
 
+GATE_PROTOCOL_MODULES = ("plan", "plan_checks", "review_quotes", "locks")
+
 
 def assert_moved(package: str, names: tuple[str, ...]) -> None:
     """Each module of `names` loads from `gauntlet.<package>`, from a file in that folder, and
@@ -105,3 +107,8 @@ def test_s4_gate_package_holds_engine_root_modules_and_ast_engine_without_shadow
 
 def test_s5_gate_package_holds_shared_helpers_and_graph_modules() -> None:
     assert_moved("gate", GATE_MODULES_B)
+
+
+def test_s6_gate_protocol_package_holds_plan_review_and_lock_modules() -> None:
+    assert (PACKAGE / "gate" / "protocol" / "__init__.py").is_file()
+    assert_moved("gate.protocol", GATE_PROTOCOL_MODULES)
