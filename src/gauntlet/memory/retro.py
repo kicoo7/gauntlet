@@ -24,7 +24,14 @@ from gauntlet.core.errors import EXIT_OK
 from gauntlet.gate.gate_checks import is_test_support, matches_any
 from gauntlet.gate.protocol import plan as plan_file
 from gauntlet.gate.static import secret_scan
-from gauntlet.memory import episodes, gate_runs, lint_candidates, retro_ledger, story
+from gauntlet.memory import (
+    episodes,
+    gate_runs,
+    lint_candidates,
+    repo_memory,
+    retro_ledger,
+    story,
+)
 from gauntlet.memory.episodes import Episode, Handoff
 from gauntlet.memory.gate_runs import GateRun
 
@@ -70,6 +77,7 @@ class Report:
     anomalies: tuple[Anomaly, ...] = ()
     candidates: tuple[lint_candidates.Candidate, ...] = ()
     candidate_notes: tuple[str, ...] = ()
+    churn_alerts: tuple[repo_memory.ChurnAlert, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -481,7 +489,8 @@ def analyze(root: Path, settings: Config, part: int | None = None) -> Report:
     head = git_ops.git("rev-parse", "HEAD", cwd=root).strip()
     anomalies = tuple(a for _, al in found for a in al)
     candidates, notes = lint_candidates.rank(root, settings, episodes.read_all(root))
-    return Report(branch, number, head, facts, anomalies, candidates, notes)
+    alerts = repo_memory.churn_alerts_for(root)
+    return Report(branch, number, head, facts, anomalies, candidates, notes, alerts)
 
 
 def signature(anomaly: Anomaly) -> str:
@@ -593,9 +602,17 @@ def format_candidates(
     return lines + [f"  {_candidate_line(c)}" for c in candidates] + list(notes)
 
 
+def _churn_lines(alerts: Sequence[repo_memory.ChurnAlert]) -> list[str]:
+    return [alert.message for alert in alerts]
+
+
+def _churn_json(alerts: Sequence[repo_memory.ChurnAlert]) -> list[dict[str, object]]:
+    return [alert.to_dict() for alert in alerts]
+
+
 def _text(report: Report, trend: retro_ledger.Trend, issue: Issue | None) -> str:
     lines = _report_lines(report) + format_candidates(report.candidates, report.candidate_notes)
-    lines += retro_ledger.lines(trend)
+    lines += retro_ledger.lines(trend) + _churn_lines(report.churn_alerts)
     if issue is not None:
         lines += ["GitHub issue draft, not filed:", f"title: {issue.title}", issue.body]
     elif report.anomalies:
@@ -626,6 +643,7 @@ def _json(
             "issue": issue._asdict() if issue else None,
             "lintCandidates": [c.to_dict() for c in report.candidates],
             "lintCandidateNotes": list(report.candidate_notes),
+            "churnAlerts": _churn_json(report.churn_alerts),
         }
     )
 
