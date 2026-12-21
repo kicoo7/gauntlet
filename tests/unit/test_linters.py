@@ -7,11 +7,15 @@ from pathlib import Path
 import pytest
 
 from gauntlet.core import config, git_ops
+from gauntlet.core.config import Memory
 from gauntlet.gate import gate
+from gauntlet.gate.protocol.plan import parse
 from gauntlet.gate.static import linters
 from gauntlet.gate.static.linters import Hit
+from gauntlet.memory import episodes
+from gauntlet.memory.episodes import Handoff
 from tests.conftest import Repo, Result, RunCli, add_program, add_script, check_lines, trees
-from tests.stories import caps_line, plan_text, write_plan
+from tests.stories import BRANCH, approve, caps_line, plan_text, write_plan
 
 SAMPLES = Path(__file__).parents[1] / "samples" / "linters"
 FAKE = Path(__file__).parents[1] / "fake_linter.py"
@@ -1016,7 +1020,21 @@ def test_rules_runs_right_after_lint_and_its_failure_skips_the_scenarios(
     configure(js_repo, {"eslint": fake("eslint")}, commands={})
     publish(js_repo, {})
     story(js_repo, {"eslint": fake("eslint")}, {"src/tax.ts": "debugger;\n"}, commands={})
-    write_plan(js_repo, plan_text("Scenario: S1 — adds tax\n", ["src/tax.test.ts"], ["src/tax.ts"]))
+    plan = plan_text("Scenario: S1 — adds tax\n", ["src/tax.test.ts"], ["src/tax.ts"])
+    write_plan(js_repo, plan)
+    plan_hash = parse(plan).content_hash
+    head = js_repo.head()
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(1.0, BRANCH, 1, "planner", "done", "p1", "plan", head, plan_hash, None),
+        Memory(),
+    )
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(2.0, BRANCH, 1, "plan-reviewer", "approved", "r1", "ok", head, plan_hash, None),
+        Memory(),
+    )
+    approve(js_repo, planHash=plan_hash)
 
     result = run_cli("gate", cwd=js_repo.root)
 

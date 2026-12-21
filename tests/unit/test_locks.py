@@ -7,9 +7,12 @@ from pathlib import Path
 import pytest
 
 from gauntlet.core import git_ops
+from gauntlet.core.config import Memory
 from gauntlet.gate import ast_engine
 from gauntlet.gate.protocol import locks
 from gauntlet.gate.protocol import plan as plan_file
+from gauntlet.memory import episodes
+from gauntlet.memory.episodes import Handoff
 from tests.conftest import Repo, Result, RunCli, check_lines, trees
 from tests.stories import (
     BRANCH,
@@ -118,12 +121,30 @@ def orphaned(sha: str, test: str = TEST, title: str = TITLE, scenario: str = "S1
     )
 
 
+def _approve_plan(repo: Repo, plan_body: str) -> str:
+    plan_hash = plan_file.parse(plan_body).content_hash
+    head = repo.head()
+    episodes.add_handoff(
+        repo.root,
+        Handoff(1.0, BRANCH, 1, "planner", "done", "p1", "plan", head, plan_hash, None),
+        Memory(),
+    )
+    episodes.add_handoff(
+        repo.root,
+        Handoff(2.0, BRANCH, 1, "plan-reviewer", "approved", "r1", "ok", head, plan_hash, None),
+        Memory(),
+    )
+    approve(repo, planHash=plan_hash)
+    return plan_hash
+
+
 def test_scenario_a_first_commit_that_mixes_a_scenario_test_with_product_code_fails_the_gate(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     publish(js_repo, {MODULE: "export const discount = 0;\n"})
     branch(js_repo)
     sha = commit(js_repo, "Do it all", **{TEST: S1_TEST, MODULE: "export const discount = 1;\n"})
+    _approve_plan(js_repo, PLAN)
 
     result = run_cli("gate", cwd=js_repo.root)
 
@@ -805,6 +826,7 @@ def test_v1_js_honest_edits_pass_end_to_end_with_correct_product(
             "tests/support/extra.js": "export const extra = () => 42;\n",
         },
     )
+    _approve_plan(js_repo, JS_ONE_PLAN)
 
     result = run_cli("gate", cwd=js_repo.root)
 
@@ -855,8 +877,9 @@ def test_an_unlock_test_approval_after_the_correction_locks_the_test_at_head(
         **{JS_MOD: "export const applyDiscount = (n) => n * 0.9;\n", JS_TEST: JS_S1},
     )
 
+    plan_hash = _approve_plan(js_repo, JS_ONE_PLAN)
     refused = run_cli("gate", cwd=js_repo.root)
-    approve(js_repo, items=["unlock-test:S1"])
+    approve(js_repo, planHash=plan_hash, items=["unlock-test:S1"])
     approved = run_cli("gate", cwd=js_repo.root)
 
     assert refused.code == 1
@@ -1015,6 +1038,7 @@ def test_x1_honest_rebase_onto_main_passes_while_rebase_weakening_fails(
     )
     js_repo.git("switch", BRANCH)
     js_repo.git("rebase", "origin/main")
+    _approve_plan(js_repo, JS_ONE_PLAN)
 
     rebased = run_cli("gate", cwd=js_repo.root)
     assert rebased.code == 0
