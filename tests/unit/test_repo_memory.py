@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet.core.config import Memory
+from gauntlet.core import caps
+from gauntlet.core.config import Config, Memory
 from gauntlet.core.errors import EXIT_OK, EXIT_USAGE, UsageError
 from gauntlet.memory import episodes, repo_memory, retro
 from gauntlet.memory.episodes import Episode, Handoff
@@ -437,7 +438,6 @@ def test_s3_churn_alerts_orders_file_and_branch_alerts_deterministically(tmp_pat
 
 def test_s5_retro_surfaces_churn_alerts_and_keeps_absent_behavior(
     python_repo: Repo,
-    home: Path,
     fake_time: FakeTime,
     run_cli: RunCli,
     monkeypatch: pytest.MonkeyPatch,
@@ -490,7 +490,7 @@ def test_s5_retro_surfaces_churn_alerts_and_keeps_absent_behavior(
 
 
 def test_s5_retro_fails_closed_with_exit_2_on_malformed_repo_memory(
-    python_repo: Repo, home: Path, fake_time: FakeTime, run_cli: RunCli
+    python_repo: Repo, fake_time: FakeTime, run_cli: RunCli
 ) -> None:
     root = python_repo.root
     _setup_story(python_repo)
@@ -500,3 +500,52 @@ def test_s5_retro_fails_closed_with_exit_2_on_malformed_repo_memory(
 
     _write_jsonl(root, [{**_ep().to_dict(), "v": 2}])
     assert run_cli("retro", "--json", cwd=root).code == EXIT_USAGE
+
+
+def test_non_list_files_and_unreadable_utf8_fail_closed(tmp_path: Path) -> None:
+    _write_jsonl(tmp_path, [{**_ep().to_dict(), "files": "src/a.py"}])
+    with pytest.raises(UsageError):
+        repo_memory.read_compacted(tmp_path)
+
+    ep_path = repo_memory.episodes_file(tmp_path)
+    ep_path.write_bytes(b"\xff\xfe")
+    with pytest.raises(UsageError):
+        repo_memory.read_compacted(tmp_path)
+
+    lessons_path = repo_memory.lessons_file(tmp_path)
+    lessons_path.write_bytes(b"\xff\xfe")
+    checked = repo_memory.check_memory(tmp_path)
+    assert checked.ok is False
+    assert len(checked.problems) == 2
+    assert all("cannot read" in problem for problem in checked.problems)
+
+
+def test_compact_explicit_target_and_absent_base(
+    python_repo: Repo, fake_time: FakeTime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = python_repo.root
+    explicit = repo_memory.compact(
+        root,
+        branch="feat/explicit",
+        part=2,
+        files=("src/x.py",),
+        outcome="blocked",
+    )
+    assert (explicit.branch, explicit.part, explicit.files, explicit.outcome) == (
+        "feat/explicit",
+        2,
+        ("src/x.py",),
+        "blocked",
+    )
+
+    def _no_base(_root: Path) -> caps.Source:
+        return caps.Source(Config(), None, "built-in caps")
+
+    monkeypatch.setattr(caps, "committed", _no_base)
+    no_base = repo_memory.compact(root, branch="feat/no-base", part=1)
+    assert (no_base.files, no_base.outcome, no_base.episodes_raw, no_base.changes) == (
+        (),
+        "pass",
+        0,
+        0,
+    )
