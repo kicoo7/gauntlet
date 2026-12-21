@@ -24,6 +24,8 @@ CORE_MODULES_A = ("errors", "atomic", "config", "workers", "state", "brand")
 
 CORE_MODULES_B = ("git_ops", "approvals", "caps", "models")
 
+GATE_MODULES_A = ("gate", "baseline", "check_files", "tiers", "harden", "bench", "sabotage")
+
 
 def assert_moved(package: str, names: tuple[str, ...]) -> None:
     """Each module of `names` loads from `gauntlet.<package>`, from a file in that folder, and
@@ -82,3 +84,18 @@ def test_s3_core_package_holds_git_governance_and_models_with_toml(
 
     assert table.user == frozenset()
     assert table.text("families", "claude", "prefix") == "claude-"
+
+
+def test_s4_gate_package_holds_engine_root_modules_and_ast_engine_without_shadowing() -> None:
+    assert (PACKAGE / "gate" / "__init__.py").is_file()
+    assert_moved("gate", GATE_MODULES_A)
+
+    ast_engine = importlib.import_module("gauntlet.gate.ast_engine")
+    assert ast_engine.__file__ is not None
+    assert (
+        Path(ast_engine.__file__).resolve()
+        == (PACKAGE / "gate" / "ast_engine" / "__init__.py").resolve()
+    )
+    assert callable(ast_engine.resolve_imports)
+    old_folder = PACKAGE / "ast_engine"
+    assert not old_folder.exists() or list(old_folder.glob("*.py")) == []
