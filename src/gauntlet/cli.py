@@ -557,6 +557,20 @@ def _strip(args: argparse.Namespace) -> str | None:
     return brand.banner("CLI", branch, part, total, phase)
 
 
+def _close_strip(parsed: argparse.Namespace, strip: str, code: int) -> str:
+    """The closing verdict strip for a TTY command, with the knight mascot on full gate and
+    retro verdicts when the active style enables it."""
+    on = brand.coloured(sys.stderr, False)
+    verdict, colour = brand.verdict_word(parsed.command, code)
+    line = f"{strip} {brand.paint(verdict, colour, on)}"
+    only = getattr(parsed, "only", None)
+    if brand.shows_mascot(parsed.command, only, brand.style(), on):
+        phase = brand.CLI_PHASES[parsed.command]
+        speech = f"{phase} {verdict}"
+        line = f"{line}\n{brand.mascot(speech, verdict, colour, on)}"
+    return brand.fit(line, sys.stderr)
+
+
 def _run(parser: argparse.ArgumentParser, argv: Sequence[str] | None) -> tuple[Outcome, str | None]:
     """The outcome of the command and the result strip to print before its next step, or None
     when the command opened no strip."""
@@ -565,14 +579,12 @@ def _run(parser: argparse.ArgumentParser, argv: Sequence[str] | None) -> tuple[O
         return parsed, None
     strip = _strip(parsed)
     if strip is not None:
-        print(brand.fit(strip, sys.stderr), file=sys.stderr, flush=True)
+        header = brand.open_header(strip, "CLI", brand.style(), brand.coloured(sys.stderr, False))
+        print(brand.fit(header, sys.stderr), file=sys.stderr, flush=True)
     outcome = _dispatch(parsed)
     if strip is None:
         return outcome, None
-    word = brand.paint(
-        *brand.verdict_word(parsed.command, outcome.code), brand.coloured(sys.stderr, False)
-    )
-    return outcome, brand.fit(f"{strip} {word}", sys.stderr)
+    return outcome, _close_strip(parsed, strip, outcome.code)
 
 
 def _dispatch(parsed: argparse.Namespace) -> Outcome:

@@ -16,6 +16,7 @@ def _tty(monkeypatch: pytest.MonkeyPatch, run_cli: RunCli) -> RunCli:
     monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
     monkeypatch.setenv("TERM", "xterm")
     monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.delenv("GAUNTLET_STYLE", raising=False)
     return run_cli
 
 
@@ -46,7 +47,9 @@ def _episode(run: RunCli, repo: Repo, *part: str) -> Result:
 
 def _strips(result: Result) -> tuple[str, str]:
     lines = result.err.splitlines()
-    return lines[0], lines[-2]
+    assert lines[0].startswith("\x1b[34m╭") and lines[2].startswith("\x1b[34m╰")
+    inner = lines[1].removeprefix("\x1b[34m│ ").removesuffix(" │\x1b[0m")
+    return inner, lines[-2]
 
 
 def test_outside_a_checkout_the_strip_names_no_branch_and_ends_with_error(
