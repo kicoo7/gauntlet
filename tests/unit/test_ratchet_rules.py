@@ -34,8 +34,8 @@ closed.add_argument("--force")
 ARGPARSE_HITS = [4, 5, 6, 10]
 
 RUN_SHELL_SAMPLE = """\
-from gauntlet import gate_checks
-from gauntlet.gate_checks import run_shell
+from gauntlet.gate import gate_checks
+from gauntlet.gate.gate_checks import run_shell
 
 run_shell("make", root, ())
 gate_checks.run_shell("make", root, ())

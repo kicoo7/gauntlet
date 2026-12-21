@@ -2,9 +2,10 @@ import json
 import tempfile
 from pathlib import Path
 
-from gauntlet import gate_checks, quality
+from gauntlet import quality
 from gauntlet.anticheat import Scope
 from gauntlet.core import config
+from gauntlet.gate import gate_checks
 from tests.conftest import Repo, RunCli, check_lines
 from tests.stories import checks, only, publish, story
 from tests.tools import settings

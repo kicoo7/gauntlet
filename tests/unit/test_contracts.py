@@ -5,13 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import gate_checks
 from gauntlet.agents.shared import contracts, records
 from gauntlet.agents.shared.records import Event, Install
 from gauntlet.anticheat import Scope
 from gauntlet.core import approvals, config, git_ops
 from gauntlet.core.config import Memory
 from gauntlet.core.errors import UsageError
+from gauntlet.gate import gate_checks
 from gauntlet.memory import episodes, gate_runs, story
 from gauntlet.memory.episodes import Handoff
 from gauntlet.memory.gate_runs import GateRun
