@@ -3,8 +3,9 @@ import time
 
 import pytest
 
-from gauntlet import config, gate
-from gauntlet.errors import UsageError
+from gauntlet import gate
+from gauntlet.core import config
+from gauntlet.core.errors import UsageError
 from gauntlet.memory import gate_runs
 from gauntlet.memory.gate_runs import GateRun
 from tests.conftest import Repo

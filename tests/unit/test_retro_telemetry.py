@@ -5,9 +5,9 @@ from typing import cast
 
 import pytest
 
-from gauntlet import config, state
 from gauntlet.agents.shared import installer, records
-from gauntlet.errors import UsageError
+from gauntlet.core import config, state
+from gauntlet.core.errors import UsageError
 from gauntlet.memory import gate_runs
 from gauntlet.memory.gate_runs import GateRun
 from tests.conftest import Repo, RunCli

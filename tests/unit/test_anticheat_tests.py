@@ -6,7 +6,7 @@ import pytest
 
 from gauntlet import baseline
 from gauntlet.baseline import BaseImports, Baseline, BaseTests, BaseTypes
-from gauntlet.config import Config
+from gauntlet.core.config import Config
 from tests.conftest import JS_FILES, PYTHON_FILES, Repo, RunCli, check_lines
 from tests.stories import approve, caps_line, checks, failed, only, publish, story, used, used_json
 

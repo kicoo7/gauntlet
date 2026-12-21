@@ -6,8 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import ast_engine, config, coverage_checks, gate, gate_checks, quality
+from gauntlet import ast_engine, coverage_checks, gate, gate_checks, quality
 from gauntlet.ast_engine import Function
+from gauntlet.core import config
 from gauntlet.coverage_checks import NoReport, Row, Score
 from gauntlet.coverage_reports import Coverage
 from tests.conftest import Repo, Result, RunCli, check_lines
@@ -996,10 +997,11 @@ def test_promoted_from_edges_session_cache_and_bridge_fallback(
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    from gauntlet import config, coverage_checks, dep_checks, gate_checks, quality
+    from gauntlet import coverage_checks, dep_checks, gate_checks, quality
     from gauntlet.anticheat import Scope
     from gauntlet.ast_engine import Edge
     from gauntlet.baseline import BaseImports, Baseline, BaseTests, BaseTypes
+    from gauntlet.core import config
 
     # 1. promoted_from_edges skips tests, support, and story seeds; BFS stops at tests and cycles.
     edges = (

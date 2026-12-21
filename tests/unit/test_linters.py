@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import config, gate, git_ops, linters
+from gauntlet import gate, git_ops, linters
+from gauntlet.core import config
 from gauntlet.linters import Hit
 from tests.conftest import Repo, Result, RunCli, add_program, add_script, check_lines, trees
 from tests.stories import caps_line, plan_text, write_plan

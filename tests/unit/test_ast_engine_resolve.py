@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from gauntlet import ast_engine
-from gauntlet.errors import UsageError
+from gauntlet.core.errors import UsageError
 
 
 def checkout(folder: Path, files: Mapping[str, str]) -> Path:

@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import workers
+from gauntlet.core import workers
 
 
 def test_addopts_with_an_unclosed_quote_gives_no_words(

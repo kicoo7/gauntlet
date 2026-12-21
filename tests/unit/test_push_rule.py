@@ -8,7 +8,7 @@ import pytest
 
 from gauntlet.agents.shared import contracts, records
 from gauntlet.agents.shared.records import Event, Install
-from gauntlet.config import Memory
+from gauntlet.core.config import Memory
 from gauntlet.memory import episodes, gate_runs
 from gauntlet.memory.episodes import Handoff
 from gauntlet.memory.gate_runs import GateRun

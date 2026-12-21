@@ -12,9 +12,10 @@ from typing import cast
 
 import pytest
 
-from gauntlet import baseline, gate, gate_checks, git_ops, harden, scenarios, workers
-from gauntlet.config import Config
-from gauntlet.errors import UsageError
+from gauntlet import baseline, gate, gate_checks, git_ops, harden, scenarios
+from gauntlet.core import workers
+from gauntlet.core.config import Config
+from gauntlet.core.errors import UsageError
 from gauntlet.plan import Absent
 from gauntlet.plan_checks import Story
 from gauntlet.quality import Session

@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import config, linters
+from gauntlet import linters
+from gauntlet.core import config
 from tests.conftest import Repo
 
 FAKE = Path(__file__).parents[1] / "fake_linter.py"
