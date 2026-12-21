@@ -120,7 +120,10 @@ def test_a_story_branch_with_nothing_configured_passes_with_skips(
         NO_PLAN,
         *SLOW_UNCONFIGURED,
     ]
-    assert result.next_lines == ["next: the gate passed, continue to review"]
+    assert result.next_lines == [
+        "next: no command is configured in .gauntlet.json; "
+        "configure commands before continuing to review"
+    ]
 
 
 def test_every_command_that_exits_with_0_passes(repo: Repo, run_cli: RunCli) -> None:
@@ -1113,3 +1116,10 @@ def test_an_interruption_neither_waits_past_the_grace_nor_starts_a_queued_lane(
 
     assert took < 2
     assert sorted(held.began) == sorted(_LANES[:2])
+
+
+def test_verdict_defaults_to_configured_when_called_without_flag() -> None:
+    verdict_fn: Callable[
+        [Sequence[gate_checks.Result], str | None, Sequence[str], int], gate.Verdict
+    ] = _GATE["_verdict"]
+    assert verdict_fn((), None, (), 1) == gate.Verdict(True, "the gate passed, continue to review")

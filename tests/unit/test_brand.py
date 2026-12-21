@@ -6,6 +6,7 @@ import sys
 
 import pytest
 
+from gauntlet.core import brand
 from tests.conftest import Repo, Result, RunCli
 from tests.stories import plan_text, write_plan
 
@@ -40,6 +41,7 @@ def _tty(monkeypatch: pytest.MonkeyPatch, term: str = "xterm", no_color: str | N
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
     monkeypatch.setenv("TERM", term)
+    monkeypatch.delenv("GAUNTLET_STYLE", raising=False)
     if no_color is None:
         monkeypatch.delenv("NO_COLOR", raising=False)
     else:
@@ -90,8 +92,6 @@ def test_s1_the_banner_names_role_branch_part_of_total_and_phase() -> None:
     assert importlib.util.find_spec("gauntlet.core.brand") is not None, (
         "gauntlet.core.brand is missing"
     )
-    from gauntlet.core import brand
-
     assert brand.banner("Coder", "feat/x", 2, 3, "Build") == (
         "[GAUNTLET | Coder | feat/x · Part 2/3 · Build]"
     )
@@ -200,14 +200,15 @@ def test_s5_on_a_tty_the_cli_prints_a_phase_strip_and_a_coloured_result_strip(
 
     passed = run_cli("gate", "--only", "plan", cwd=js_repo.root)
     assert passed.code == 0
-    assert passed.err.startswith(GATE_STRIP + "\n")
+    assert passed.err.startswith(brand.header_box(GATE_STRIP, "CLI", True) + "\n")
     assert _before_next(passed) == f"{GATE_STRIP} {PASS_IN_GREEN}"
     assert passed.out == plain.out.replace("PASS", PASS_IN_GREEN, 1)
 
     write_plan(js_repo, "# Plan: broken\n\n- **Branch:** `feat/x` · **Base:** `origin/main`\n")
     failed = run_cli("gate", "--only", "plan", cwd=js_repo.root)
     assert failed.code == 1
-    assert failed.err.startswith("[GAUNTLET | CLI | feat/x")
+    assert failed.err.startswith(f"{brand.BLUE}╭")
+    assert "[GAUNTLET | CLI | feat/x" in failed.err.splitlines()[1]
     assert _before_next(failed).endswith(" \x1b[31mFAIL\x1b[0m")
 
     write_plan(js_repo, _one_part())
@@ -275,3 +276,20 @@ def test_s7_json_and_hook_switch_the_strip_off_on_a_tty(
     assert hook.code == 0
     assert "[GAUNTLET" not in hook.out + hook.err
     assert ESC not in hook.out + hook.err
+
+
+def test_header_box_and_mascot_defaults_and_exact_bar_widths() -> None:
+    box = brand.header_box("hello")
+    assert box.splitlines() == [
+        f"{brand.BLUE}╭───────╮{brand.RESET}",
+        f"{brand.BLUE}│ hello │{brand.RESET}",
+        f"{brand.BLUE}╰───────╯{brand.RESET}",
+    ]
+
+    art = brand.mascot("Gate PASS", "PASS", brand.GREEN)
+    assert art.splitlines() == [
+        f"{brand.GREEN}  ╭───────────╮{brand.RESET}",
+        f"{brand.GREEN}  │ Gate PASS │{brand.RESET}",
+        f"{brand.GREEN}  ╰─┬─────────╯{brand.RESET}",
+        f"    ╲ {brand.GREEN}(^.^)/#{brand.RESET}",
+    ]
