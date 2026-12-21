@@ -8,10 +8,10 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from gauntlet import suite_reports
 from gauntlet.core.errors import UsageError
 from gauntlet.gate import ast_engine, gate_checks
 from gauntlet.gate.gate_checks import Context, Ran, Result
+from gauntlet.gate.testing import suite_reports
 
 NAME = "test"
 MAX_RERUNS = 10

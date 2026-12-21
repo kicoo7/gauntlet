@@ -8,9 +8,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from gauntlet import __version__, anticheat
+from gauntlet import __version__
 from gauntlet.agents.shared import guard, installer
-from gauntlet.anticheat import many
 from gauntlet.core import approvals, brand, caps, config, git_ops, models, state
 from gauntlet.core.config import Config
 from gauntlet.core.errors import EXIT_ASK_USER, EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE, UsageError
@@ -19,6 +18,8 @@ from gauntlet.gate.protocol import locks, plan_checks
 from gauntlet.gate.protocol import plan as plan_file
 from gauntlet.gate.protocol.plan import Absent
 from gauntlet.gate.static import rules
+from gauntlet.gate.testing import anticheat
+from gauntlet.gate.testing.anticheat import many
 from gauntlet.memory import commands as memory_commands
 from gauntlet.memory import retro
 from gauntlet.setup import freshness, scan_probe, setup_scan

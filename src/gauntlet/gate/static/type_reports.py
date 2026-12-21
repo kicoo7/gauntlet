@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from gauntlet.suite_reports import COLOUR, relpath
+from gauntlet.gate.testing.suite_reports import COLOUR, relpath
 
 NO_CODE = "error"
 
