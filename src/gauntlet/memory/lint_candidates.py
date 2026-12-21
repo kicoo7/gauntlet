@@ -12,9 +12,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple, cast
 
-from gauntlet import rules
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
+from gauntlet.gate.static import rules
 from gauntlet.memory.episodes import Episode, Handoff, verified
 
 TOOL_ORDER = ("ruff", "oxlint", "ast-grep")

@@ -19,8 +19,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import NamedTuple, cast
 
-from gauntlet import secret_scan
 from gauntlet.core.errors import UsageError
+from gauntlet.gate.static import secret_scan
 
 ROLES = ("plan", "plan_review", "code", "review")
 ALIASES = {"verifier": "review", "qa": "code"}

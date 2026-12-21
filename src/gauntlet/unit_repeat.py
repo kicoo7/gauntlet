@@ -5,10 +5,11 @@ the same outcome every time: a test that passes by chance proves nothing."""
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
 
-from gauntlet import dep_checks, suite_reports
+from gauntlet import suite_reports
 from gauntlet.anticheat import many
 from gauntlet.gate import related
 from gauntlet.gate.gate_checks import Context, Result, expand, matches_any, run_shell, tail
+from gauntlet.gate.static import dep_checks
 from gauntlet.mutation_check import NO_COMMAND, scenario_line
 from gauntlet.suite_reports import Report
 

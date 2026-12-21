@@ -16,7 +16,7 @@ from queue import Queue
 from threading import Event, Lock
 from typing import NamedTuple
 
-from gauntlet import dep_checks, mutation_trees, secret_scan, suite_reports
+from gauntlet import mutation_trees, suite_reports
 from gauntlet.anticheat import Scope, many
 from gauntlet.core import git_ops, workers
 from gauntlet.core.errors import UsageError
@@ -33,6 +33,7 @@ from gauntlet.gate.gate_checks import (
     run_shell_timed,
     tail,
 )
+from gauntlet.gate.static import dep_checks, secret_scan
 from gauntlet.suite_reports import Report
 
 NAME = "mutation"
