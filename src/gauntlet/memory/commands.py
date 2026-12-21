@@ -156,12 +156,11 @@ def _run_compact(root: Path, a: Namespace) -> tuple[int, str]:
         prs=a.prs,
     )
     if a.json:
-        print(json.dumps(ep.to_dict()), flush=True)
+        print(json.dumps(ep.to_dict()))
     else:
         print(
             f"compacted {ep.branch} part {ep.part} ({ep.task_type}, {ep.outcome}, "
-            f"{len(ep.files)} files, {ep.episodes_raw} raw episodes)",
-            flush=True,
+            f"{len(ep.files)} files, {ep.episodes_raw} raw episodes)"
         )
     return EXIT_OK, "commit .gauntlet/memory/episodes.jsonl with the story or PR"
 
@@ -173,28 +172,26 @@ def _run_recall(root: Path, a: Namespace) -> tuple[int, str]:
             f"warning: {repo_memory.lessons_file(root)} has {res.lessons_chars} chars "
             f"(max {res.max_chars}); trim .gauntlet/memory/lessons.md",
             file=sys.stderr,
-            flush=True,
         )
     if a.json:
-        print(json.dumps(res.to_dict()), flush=True)
+        print(json.dumps(res.to_dict()))
     elif text := recall_mod.format_recall(res):
-        print(text, flush=True)
+        print(text)
     return EXIT_OK, "apply these recalled lessons and churn alerts before making changes"
 
 
 def _run_check(root: Path, a: Namespace) -> tuple[int, str]:
     res = repo_memory.check_memory(root, max_chars=a.max_chars)
     if a.json:
-        print(json.dumps(res.to_dict()), flush=True)
+        print(json.dumps(res.to_dict()))
     else:
         status = "PASS" if res.ok else "FAIL"
         print(
             f"{status} memory: {res.episodes_count} episodes, "
-            f"{res.chars}/{res.max_chars} lessons chars",
-            flush=True,
+            f"{res.chars}/{res.max_chars} lessons chars"
         )
         for problem in res.problems:
-            print(f"  - {problem}", flush=True)
+            print(f"  - {problem}")
     if res.ok:
         return EXIT_OK, "repo memory is valid"
     return EXIT_CHECK_FAILED, "fix the repo memory problems above and rerun memory check"

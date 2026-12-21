@@ -77,11 +77,11 @@ def _matches_prefix(a: str, b: str) -> bool:
     return _is_prefix(a, b) or _is_prefix(b, a)
 
 
-def _stem(path: str) -> str:
+def _stem(path: str) -> str | None:
     if path.endswith("/"):
-        return ""
+        return None
     stem = Path(path).stem.lower()
-    return "" if stem in ("", "__init__", "index") else stem
+    return None if stem in ("", "__init__", "index") else stem
 
 
 def _path_tier(query: str, candidate: str) -> int:

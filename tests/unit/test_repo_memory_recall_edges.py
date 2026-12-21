@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from gauntlet.core.errors import UsageError
-from gauntlet.memory import recall, repo_memory
+from gauntlet.memory import commands, recall, repo_memory
 from tests.conftest import Repo, RunCli
 
 
@@ -126,6 +126,11 @@ def test_recall_errors_cap_boundary_and_formatting(tmp_path: Path) -> None:
 def test_memory_cli_positive_int_boundaries_and_empty_json(
     python_repo: Repo, run_cli: RunCli
 ) -> None:
+    assert callable(commands.add_memory_arguments)
+    missing = run_cli("memory", cwd=python_repo.root)
+    assert missing.code == 2
+    assert "internal error" not in missing.err
+
     for bad in ("0", "-1", "abc", "\u0662"):
         assert run_cli("memory", "check", "--max-chars", bad, cwd=python_repo.root).code == 2
 
