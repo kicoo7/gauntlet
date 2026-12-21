@@ -21,7 +21,9 @@ ROLE_SECTIONS: dict[str, tuple[str, ...]] = {
 }
 INCLUDE_EPISODES = frozenset({"planner", "plan-reviewer", "coder"})
 INCLUDE_ALERTS = frozenset({"planner", "plan-reviewer"})
-_STOPWORDS = frozenset({"src", "tests", "test", "unit", "init", "json", "yml", "yaml", "toml"})
+_STOPWORDS = frozenset(
+    {"src", "tests", "test", "unit", "init", "index", "json", "yml", "yaml", "toml"}
+)
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 
