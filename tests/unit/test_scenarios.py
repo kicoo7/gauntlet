@@ -1494,3 +1494,25 @@ def test_locked_helpers_cleans_up_throwaway_tree_when_inspection_raises(
     assert result.code == 2
     assert "boom" in result.err
     assert trees(js_repo) == []
+
+
+def test_base_env_preserves_tree_env_when_continue_flag_is_already_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree_env = {"UV_NO_SYNC": "1", "PYTHONPATH": str(tmp_path / "shim")}
+
+    def fake_tree_env(_root: Path, _tree: Path, _deps: Sequence[str] = ()) -> dict[str, str]:
+        return dict(tree_env)
+
+    monkeypatch.setattr(git_ops, "tree_env", fake_tree_env)
+    ctx = Context(tmp_path, config.Config(), "a" * 40, (), (), (), tmp_path)
+    base_env: Callable[[Context, Path], dict[str, str]] = vars(scenarios)["_base_env"]
+
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-s --continue-on-collection-errors")
+    assert base_env(ctx, tmp_path) == tree_env
+
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    assert base_env(ctx, tmp_path) == {
+        **tree_env,
+        "PYTEST_ADDOPTS": "--continue-on-collection-errors",
+    }

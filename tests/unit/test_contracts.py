@@ -1,6 +1,7 @@
 import hashlib
 import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -645,5 +646,7 @@ def test_default_base_missing_fails_closed_for_push_and_review_receipt(js_repo: 
     js_repo.git("update-ref", "-d", "refs/remotes/origin/main")
 
     assert contracts.default_base(js_repo.root) is None
+    pushable: Callable[[Path, str, str], list[GateRun]] = vars(contracts)["_pushable_runs"]
+    assert pushable(js_repo.root, BRANCH, head) == []
     assert contracts.pushed_part(js_repo.root, head) is None
     assert contracts.review_receipt(contracts.evidence(js_repo.root, 1, "")).status == "fail"
