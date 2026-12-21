@@ -5,9 +5,9 @@ import pytest
 
 from gauntlet.core.config import Memory
 from gauntlet.core.errors import UsageError
+from gauntlet.gate.protocol.plan import parse
 from gauntlet.memory import episodes, story
 from gauntlet.memory.episodes import Episode, Handoff, StopAsk
-from gauntlet.plan import parse
 from tests.conftest import Repo
 from tests.stories import BRANCH, approve, plan_text, write_plan
 

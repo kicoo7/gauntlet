@@ -5,8 +5,8 @@ approvals keep theirs."""
 import json
 from pathlib import Path
 
-from gauntlet import locks
 from gauntlet.core import git_ops
+from gauntlet.gate.protocol import locks
 from tests.conftest import Repo, RunCli
 from tests.stories import BRANCH
 

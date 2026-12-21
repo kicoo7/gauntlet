@@ -16,9 +16,7 @@ from gauntlet import (
     dep_audit,
     dep_checks,
     linters,
-    locks,
     mutation_check,
-    plan_checks,
     quality,
     scenarios,
     suite_runs,
@@ -30,6 +28,7 @@ from gauntlet.core import config, workers
 from gauntlet.gate import ast_engine, gate, gate_checks, harden, related
 from gauntlet.gate.baseline import BaseImports, Baseline, BaseTests, BaseTypes
 from gauntlet.gate.gate_checks import Context, Groups, Timed
+from gauntlet.gate.protocol import locks, plan_checks
 from gauntlet.mutation_check import Ran, Target, Trees
 from gauntlet.suite_reports import Case, Report
 from tests.conftest import Repo, RunCli

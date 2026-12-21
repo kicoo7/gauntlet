@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import locks
-from gauntlet import plan as plan_file
 from gauntlet.core import git_ops
 from gauntlet.gate import ast_engine
+from gauntlet.gate.protocol import locks
+from gauntlet.gate.protocol import plan as plan_file
 from tests.conftest import Repo, Result, RunCli, check_lines, trees
 from tests.stories import (
     BRANCH,

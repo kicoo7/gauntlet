@@ -3,7 +3,7 @@ is stale only when the base is where HEAD left the default branch of `origin`.""
 
 import json
 
-from gauntlet import locks
+from gauntlet.gate.protocol import locks
 from tests.conftest import Repo, RunCli
 from tests.stories import BRANCH, plan_text, write_plan
 from tests.unit.test_locks import S1_TEST, TEST, branch, commit, lock, locked, orphaned

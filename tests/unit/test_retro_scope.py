@@ -10,10 +10,10 @@ from gauntlet.agents.shared import records
 from gauntlet.core import config, git_ops
 from gauntlet.core.approvals import APPROVALS_FILE
 from gauntlet.core.config import Config
+from gauntlet.gate.protocol.plan import parse
 from gauntlet.memory import episodes, retro
 from gauntlet.memory.episodes import Handoff
 from gauntlet.memory.retro import Anomaly, Report
-from gauntlet.plan import parse
 from tests.conftest import FakeTime, Repo
 from tests.hook_calls import own_home
 from tests.stories import BRANCH, approve, write_plan

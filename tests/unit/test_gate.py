@@ -17,8 +17,8 @@ from gauntlet.core import git_ops, workers
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
 from gauntlet.gate import baseline, gate, gate_checks, harden
-from gauntlet.plan import Absent
-from gauntlet.plan_checks import Story
+from gauntlet.gate.protocol.plan import Absent
+from gauntlet.gate.protocol.plan_checks import Story
 from gauntlet.quality import Session
 from tests.conftest import Repo, Result, RunCli, check_lines
 from tests.stories import caps_line
