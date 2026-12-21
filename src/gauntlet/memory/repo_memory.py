@@ -86,9 +86,12 @@ class CompactedEpisode:
         _req_opt_num(self.at, "at", w)
 
     def to_dict(self) -> dict[str, object]:
-        d = asdict(self)
-        for k in ("files", "lessons", "prs"):
-            d[k] = list(d[k])
+        d = {
+            **asdict(self),
+            "files": list(self.files),
+            "lessons": list(self.lessons),
+            "prs": list(self.prs),
+        }
         if d["at"] is None:
             d.pop("at")
         return {"v": SCHEMA_VERSION, **d}
@@ -130,6 +133,15 @@ class CheckResult:
         return {**d, "maxChars": self.max_chars, "problems": list(self.problems)}
 
 
+def _try_read(path: Path) -> tuple[str | None, str | None]:
+    try:
+        return path.read_text(encoding="utf-8"), None
+    except FileNotFoundError:
+        return None, None
+    except (OSError, UnicodeDecodeError) as err:
+        return None, f"cannot read: {err}"
+
+
 def _parse_line(line: str, w: str) -> CompactedEpisode:
     try:
         raw = cast(object, json.loads(line))
@@ -140,12 +152,10 @@ def _parse_line(line: str, w: str) -> CompactedEpisode:
 
 def read_compacted(root: Path) -> list[CompactedEpisode]:
     path = episodes_file(root)
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except FileNotFoundError:
-        return []
-    except (OSError, UnicodeDecodeError) as err:
-        raise bad(str(path), f"cannot read: {err}") from err
+    text, err = _try_read(path)
+    if err is not None:
+        raise bad(str(path), err)
+    lines = (text or "").splitlines()
     return [_parse_line(ln, f"{path}:{i}") for i, ln in enumerate(lines, 1) if ln.strip()]
 
 
@@ -222,15 +232,6 @@ def compact(
     return upsert_compacted(root, ep)
 
 
-def _try_read(path: Path) -> tuple[str | None, str | None]:
-    try:
-        return path.read_text(encoding="utf-8"), None
-    except FileNotFoundError:
-        return None, None
-    except (OSError, UnicodeDecodeError) as err:
-        return None, f"{path}: cannot read: {err}"
-
-
 def _parse_or_problem(line: str, w: str) -> str | None:
     try:
         _parse_line(line, w)
@@ -247,13 +248,17 @@ def _scan_lines(lines: Sequence[str], path: Path) -> tuple[int, list[str]]:
 
 def _check_episodes(path: Path) -> tuple[int, list[str]]:
     text, err = _try_read(path)
-    return (0, [err] if err else []) if text is None else _scan_lines(text.splitlines(), path)
+    return (
+        (0, [f"{path}: {err}"] if err else [])
+        if text is None
+        else _scan_lines(text.splitlines(), path)
+    )
 
 
 def _check_lessons(path: Path, max_chars: int) -> tuple[int, list[str]]:
     text, err = _try_read(path)
     if text is None:
-        return 0, [err] if err else []
+        return 0, [f"{path}: {err}"] if err else []
     chars = len(text)
     msg = f"{path}: {chars} chars exceeds max_chars {max_chars}"
     return chars, [msg] if chars > max_chars else []
