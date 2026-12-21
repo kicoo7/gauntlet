@@ -15,7 +15,7 @@ from gauntlet.core.errors import UsageError
 from gauntlet.memory import episodes, story
 from gauntlet.memory.episodes import Episode, Handoff, bad, req_obj
 
-MEMORY_REL = Path(".gauntlet") / "memory"
+MEMORY_REL = Path(".gauntlet", "memory")
 EPISODES_FILE, LESSONS_FILE, LOCK_FILE = "episodes.jsonl", "lessons.md", "repo-memory.lock"
 SCHEMA_VERSION, DEFAULT_MAX_CHARS = 1, 6000
 CHURN_WINDOW, FILE_CHURN_MIN, BRANCH_EPISODES_MAX, BRANCH_CHANGES_MAX = 15, 3, 15, 3
