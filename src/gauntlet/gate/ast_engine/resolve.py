@@ -6,11 +6,11 @@ from functools import partial
 from itertools import chain
 from pathlib import Path
 
-from gauntlet.ast_engine import specifiers
-from gauntlet.ast_engine.project import Project, join
-from gauntlet.ast_engine.specifiers import Import
-from gauntlet.ast_engine.syntax import StrPath, parse, supported
 from gauntlet.core.errors import UsageError
+from gauntlet.gate.ast_engine import specifiers
+from gauntlet.gate.ast_engine.project import Project, join
+from gauntlet.gate.ast_engine.specifiers import Import
+from gauntlet.gate.ast_engine.syntax import StrPath, parse, supported
 
 _RELATIVE = re.compile(r"\.\.?(/|$)")
 _SOURCE_OF = {

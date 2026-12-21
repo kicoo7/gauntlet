@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from gauntlet import tiers
-from gauntlet.tiers import Tier
+from gauntlet.gate import tiers
+from gauntlet.gate.tiers import Tier
 from tests.conftest import JS_FILES, Repo, RunCli
 from tests.stories import approve, caps_line, publish, story
 

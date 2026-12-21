@@ -8,8 +8,16 @@ from functools import lru_cache
 
 from tree_sitter import Node
 
-from gauntlet.ast_engine import assertions
-from gauntlet.ast_engine.syntax import Parsed, StrPath, field, first_line, last_line, parse, walk
+from gauntlet.gate.ast_engine import assertions
+from gauntlet.gate.ast_engine.syntax import (
+    Parsed,
+    StrPath,
+    field,
+    first_line,
+    last_line,
+    parse,
+    walk,
+)
 
 _TESTS = frozenset({"it", "test", "fit", "xit", "xtest"})
 _SUITES = frozenset({"describe", "fdescribe", "xdescribe"})

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 from tree_sitter import Node
 
-from gauntlet.ast_engine.syntax import Parsed, StrPath, field, first_line, parse, walk
+from gauntlet.gate.ast_engine.syntax import Parsed, StrPath, field, first_line, parse, walk
 
 _LITERALS = frozenset({"string", "template_string"})
 _TYPE_QUERIES = frozenset({"type_alias_declaration", "type_annotation", "interface_declaration"})

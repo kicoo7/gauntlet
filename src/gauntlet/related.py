@@ -7,9 +7,9 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from pathlib import Path, PurePosixPath
 
-from gauntlet import ast_engine
-from gauntlet.ast_engine import Edge
 from gauntlet.core.errors import UsageError
+from gauntlet.gate import ast_engine
+from gauntlet.gate.ast_engine import Edge
 from gauntlet.gate_checks import is_test_support
 
 _FOLDER_NAMED = frozenset({"index", "__init__", "mod", "main"})

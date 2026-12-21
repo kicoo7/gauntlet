@@ -1427,7 +1427,7 @@ uv run pyright
 
 ### Syntax engine
 
-`gauntlet.ast_engine` reads source files for the checks of the gate. It parses them in-process with [tree-sitter](https://tree-sitter.github.io/tree-sitter/) and never starts `node` or any other program. [The baseline](#the-baseline) reads the tests and the imports of the base commit with it, the `no-skip-only`, `test-count` and `assertions-kept` checks read the changed test files with it, the `scenario-tests-locked` check finds the scenario tests with it (and locks them at their commit SHA), the `deps` check reads the imports of the checkout with it, the `crap` check the functions of the changed files and the `mutation` check makes its mutants with it.
+`gauntlet.gate.ast_engine` reads source files for the checks of the gate. It parses them in-process with [tree-sitter](https://tree-sitter.github.io/tree-sitter/) and never starts `node` or any other program. [The baseline](#the-baseline) reads the tests and the imports of the base commit with it, the `no-skip-only`, `test-count` and `assertions-kept` checks read the changed test files with it, the `scenario-tests-locked` check finds the scenario tests with it (and locks them at their commit SHA), the `deps` check reads the imports of the checkout with it, the `crap` check the functions of the changed files and the `mutation` check makes its mutants with it.
 
 | Extension | Grammar |
 |---|---|

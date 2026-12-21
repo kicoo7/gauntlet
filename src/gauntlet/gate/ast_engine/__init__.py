@@ -2,18 +2,18 @@
 tree-sitter. A file that does not parse cleanly is never skipped: every function here raises
 ParseError for it, and `failed_check` turns that error into a failed check."""
 
-from gauntlet.ast_engine.cases import (
+from gauntlet.gate.ast_engine.cases import (
     TestCase,
     body_hash,
     conditional_skips,
     scenario_tests,
     tests,
 )
-from gauntlet.ast_engine.complexity import ANONYMOUS, Function, functions
-from gauntlet.ast_engine.mutation import Mutant, mutants
-from gauntlet.ast_engine.resolve import Edge, resolve_imports
-from gauntlet.ast_engine.specifiers import Import, imports
-from gauntlet.ast_engine.syntax import (
+from gauntlet.gate.ast_engine.complexity import ANONYMOUS, Function, functions
+from gauntlet.gate.ast_engine.mutation import Mutant, mutants
+from gauntlet.gate.ast_engine.resolve import Edge, resolve_imports
+from gauntlet.gate.ast_engine.specifiers import Import, imports
+from gauntlet.gate.ast_engine.syntax import (
     EXTENSIONS,
     ParseError,
     SyntaxEngineError,

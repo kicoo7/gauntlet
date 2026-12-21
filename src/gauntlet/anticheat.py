@@ -17,12 +17,13 @@ from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from gauntlet import ast_engine, check_files, isolation_scan, rules, secret_scan, suppressions
-from gauntlet.ast_engine import TestCase
-from gauntlet.baseline import BaseTestFile, BaseTests
+from gauntlet import isolation_scan, rules, secret_scan, suppressions
 from gauntlet.core import git_ops
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
+from gauntlet.gate import ast_engine, check_files
+from gauntlet.gate.ast_engine import TestCase
+from gauntlet.gate.baseline import BaseTestFile, BaseTests
 from gauntlet.gate_checks import Context, Result, glob_pattern, is_test_support, promoted_support
 
 SECRETS = "secrets"

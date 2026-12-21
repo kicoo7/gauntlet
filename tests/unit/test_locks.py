@@ -6,9 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import ast_engine, locks
+from gauntlet import locks
 from gauntlet import plan as plan_file
 from gauntlet.core import git_ops
+from gauntlet.gate import ast_engine
 from tests.conftest import Repo, Result, RunCli, check_lines, trees
 from tests.stories import (
     BRANCH,
@@ -1108,7 +1109,7 @@ def test_x5_importing_gate_checks_first_has_no_circular_import(js_repo: Repo) ->
         [
             sys.executable,
             "-c",
-            "import gauntlet.gate_checks, gauntlet.linters, gauntlet.check_files",
+            "import gauntlet.gate_checks, gauntlet.linters, gauntlet.gate.check_files",
         ],
         cwd=js_repo.root,
         capture_output=True,

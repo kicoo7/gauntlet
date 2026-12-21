@@ -6,13 +6,14 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from gauntlet import ast_engine, import_graph
+from gauntlet import import_graph
 from gauntlet.anticheat import Scope, many
-from gauntlet.ast_engine import Edge
-from gauntlet.baseline import BaseImports
 from gauntlet.core import git_ops
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
+from gauntlet.gate import ast_engine
+from gauntlet.gate.ast_engine import Edge
+from gauntlet.gate.baseline import BaseImports
 from gauntlet.gate_checks import Context, Result, is_test_support, matches_any
 
 NAME = "deps"

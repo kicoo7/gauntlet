@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator
 
 from tree_sitter import Node
 
-from gauntlet.ast_engine.syntax import Parsed, SyntaxEngineError, parse, walk
+from gauntlet.gate.ast_engine.syntax import Parsed, SyntaxEngineError, parse, walk
 
 type _Find = Callable[[str], Iterator[re.Match[str]]]
 

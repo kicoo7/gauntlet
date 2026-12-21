@@ -2,7 +2,7 @@ from functools import lru_cache
 
 from tree_sitter import Node
 
-from gauntlet.ast_engine.syntax import Parsed, field, walk
+from gauntlet.gate.ast_engine.syntax import Parsed, field, walk
 
 _ROOTS = frozenset({"expect", "assert"})
 _CHAIN = {"call_expression": "function", "member_expression": "object"}

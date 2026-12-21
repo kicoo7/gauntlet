@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import ast_engine
 from gauntlet.core.errors import UsageError
+from gauntlet.gate import ast_engine
 
 
 def checkout(folder: Path, files: Mapping[str, str]) -> Path:
@@ -1080,7 +1080,7 @@ def test_python_edges_carry_the_line_of_the_import(tmp_path: Path) -> None:
 
 
 def test_symlinked_root_and_resolved_subfolder_find_aliases_without_error(tmp_path: Path) -> None:
-    from gauntlet.ast_engine.project import Project
+    from gauntlet.gate.ast_engine.project import Project
 
     real = checkout(
         tmp_path / "real",

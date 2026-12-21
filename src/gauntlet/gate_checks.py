@@ -71,7 +71,7 @@ def _is_story_file(path: str) -> bool:
 
 
 def _edges_quiet(root: Path, files: Sequence[str], nearest: bool = False) -> list[str]:
-    from gauntlet import ast_engine
+    from gauntlet.gate import ast_engine
 
     targets: list[str] = []
     for path in files:
@@ -87,7 +87,7 @@ def product_support_files(root: Path, settings: Config, changed: Sequence[str]) 
     """Test-support files reachable via imports/re-exports from any changed non-test file
     (excluding Storybook `*.stories.*`/`*.story.*` files). These count as product code, never as
     test support."""
-    from gauntlet import ast_engine
+    from gauntlet.gate import ast_engine
 
     is_test = matches_any(settings.test_globs)
     queue = [
@@ -116,7 +116,7 @@ def product_support_files(root: Path, settings: Config, changed: Sequence[str]) 
 
 
 def _resolvable(root: Path, files: Sequence[str]) -> list[str]:
-    from gauntlet import ast_engine
+    from gauntlet.gate import ast_engine
 
     return [path for path in files if ast_engine.supported(path) and (root / path).is_file()]
 

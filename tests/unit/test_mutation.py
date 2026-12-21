@@ -13,11 +13,12 @@ from typing import cast
 
 import pytest
 
-from gauntlet import ast_engine, mutation_check
-from gauntlet.ast_engine import Mutant
+from gauntlet import mutation_check
 from gauntlet.core import git_ops, workers
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
+from gauntlet.gate import ast_engine
+from gauntlet.gate.ast_engine import Mutant
 from gauntlet.gate_checks import Context, Groups, Timed
 from gauntlet.mutation_check import Ran
 from tests.conftest import Repo, Result, RunCli, trees
@@ -1138,8 +1139,16 @@ def test_repo_isolates_heavy_subprocess_tests_under_integration(tmp_path: Path) 
         repo_root,
         Config(),
         "HEAD",
-        ("src/gauntlet/linters.py", "src/gauntlet/mutation_check.py", "src/gauntlet/sabotage.py"),
-        ("src/gauntlet/linters.py", "src/gauntlet/mutation_check.py", "src/gauntlet/sabotage.py"),
+        (
+            "src/gauntlet/linters.py",
+            "src/gauntlet/mutation_check.py",
+            "src/gauntlet/gate/sabotage.py",
+        ),
+        (
+            "src/gauntlet/linters.py",
+            "src/gauntlet/mutation_check.py",
+            "src/gauntlet/gate/sabotage.py",
+        ),
         (),
         tmp_path,
     )
@@ -1150,7 +1159,7 @@ def test_repo_isolates_heavy_subprocess_tests_under_integration(tmp_path: Path) 
             {
                 "src/gauntlet/linters.py": [(1, 120)],
                 "src/gauntlet/mutation_check.py": [(1, 260)],
-                "src/gauntlet/sabotage.py": [(1, 120)],
+                "src/gauntlet/gate/sabotage.py": [(1, 120)],
             },
         )
     }
@@ -1166,7 +1175,9 @@ def test_repo_isolates_heavy_subprocess_tests_under_integration(tmp_path: Path) 
     )
     assert "tests/unit/test_linters.py" in found["src/gauntlet/linters.py"]
     assert "tests/unit/test_mutation.py" in found["src/gauntlet/mutation_check.py"]
-    assert found["src/gauntlet/sabotage.py"][0] == "tests/integration/test_sabotage_and_hook.py"
+    assert (
+        found["src/gauntlet/gate/sabotage.py"][0] == "tests/integration/test_sabotage_and_hook.py"
+    )
     fail_fast = getattr(workers, "fail_fast", None)
     assert fail_fast is not None
     assert fail_fast("pytest {tests}", repo_root) == "pytest {tests} -x"

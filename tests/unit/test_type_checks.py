@@ -4,8 +4,8 @@ from pathlib import Path
 
 from gauntlet import gate_checks, quality, type_checks, type_reports
 from gauntlet.anticheat import Scope
-from gauntlet.baseline import BaseTypes
 from gauntlet.core import config
+from gauntlet.gate.baseline import BaseTypes
 from tests.conftest import Repo, RunCli, check_lines, run_git
 from tests.stories import checks, only, publish, story
 from tests.tools import TYPE_CHECKER, settings

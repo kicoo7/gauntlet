@@ -4,8 +4,8 @@ from collections.abc import Mapping
 
 import pytest
 
-from gauntlet import bench
 from gauntlet.core.config import Metric
+from gauntlet.gate import bench
 from tests.conftest import Repo, RunCli
 from tests.stories import checks, only, publish, story
 from tests.tools import settings

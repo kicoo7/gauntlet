@@ -7,8 +7,8 @@ from typing import NamedTuple
 
 from gauntlet import gate_checks, type_reports
 from gauntlet.anticheat import many
-from gauntlet.baseline import BaseTypes
 from gauntlet.core import git_ops
+from gauntlet.gate.baseline import BaseTypes
 from gauntlet.gate_checks import Context, Ran, Result
 from gauntlet.type_reports import Diagnostic
 

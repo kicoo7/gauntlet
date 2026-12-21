@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from gauntlet import anticheat, gate
+from gauntlet import anticheat
+from gauntlet.gate import gate
 from gauntlet.secret_scan import REDACTED
 from tests.conftest import JS_FILES, PYTHON_FILES, Repo, RunCli, check_lines
 from tests.stories import (

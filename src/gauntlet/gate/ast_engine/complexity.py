@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 
 from tree_sitter import Node
 
-from gauntlet.ast_engine.syntax import Parsed, StrPath, first_line, last_line, parse, walk
+from gauntlet.gate.ast_engine.syntax import Parsed, StrPath, first_line, last_line, parse, walk
 
 ANONYMOUS = "(anonymous)"
 

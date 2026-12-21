@@ -13,10 +13,11 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from gauntlet import check_files, manifests, rules, secret_scan
+from gauntlet import manifests, rules, secret_scan
 from gauntlet.core import git_ops
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
+from gauntlet.gate import check_files
 from gauntlet.gate_checks import matches_any
 
 SETUP_FILE = ".gauntlet/setup.md"

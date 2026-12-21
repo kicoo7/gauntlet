@@ -30,7 +30,6 @@ from typing import NamedTuple, cast
 from gauntlet import (
     __version__,
     anticheat,
-    ast_engine,
     gate_checks,
     linters,
     mutation_check,
@@ -44,6 +43,7 @@ from gauntlet.anticheat import BaseTestFile, BaseTests, Scope
 from gauntlet.core import atomic, git_ops
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
+from gauntlet.gate import ast_engine
 from gauntlet.gate_checks import Context, Result, matches_any
 from gauntlet.plan_checks import Story
 

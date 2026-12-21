@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from gauntlet import check_files
-from gauntlet.check_files import (
+from gauntlet.gate import check_files
+from gauntlet.gate.check_files import (
     kind,
     only_setup_parts_changed,
     parts_changed,

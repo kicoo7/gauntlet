@@ -8,7 +8,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
-from gauntlet import check_files
+from gauntlet.gate import check_files
 from gauntlet.gate_checks import matches_any
 from gauntlet.setup.scan_files import Checkout, Table, command_lines, strings, table, tables
 

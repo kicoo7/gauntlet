@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import ast_engine
 from gauntlet.agents.shared import installer, records, role_rules, roles
 from gauntlet.agents.shared.guard import Call
+from gauntlet.gate import ast_engine
 from tests.conftest import Repo, RunCli
 from tests.hook_calls import guard, own_home, pre_tool
 from tests.stories import BRANCH
