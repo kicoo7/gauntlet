@@ -120,7 +120,10 @@ def test_a_story_branch_with_nothing_configured_passes_with_skips(
         NO_PLAN,
         *SLOW_UNCONFIGURED,
     ]
-    assert result.next_lines == ["next: the gate passed, continue to review"]
+    assert result.next_lines == [
+        "next: no command is configured in .gauntlet.json; "
+        "configure commands before continuing to review"
+    ]
 
 
 def test_every_command_that_exits_with_0_passes(repo: Repo, run_cli: RunCli) -> None:

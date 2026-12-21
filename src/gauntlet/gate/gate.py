@@ -6,6 +6,7 @@ import tempfile
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
+from dataclasses import astuple
 from pathlib import Path
 from typing import NamedTuple
 
@@ -137,7 +138,7 @@ def _check(name: str, run: _Run, done: Sequence[Result]) -> Result:
     return runner(name, run)
 
 
-_STATUS_COLOURS = {"pass": brand.GREEN, "fail": brand.RED, "skip": brand.YELLOW}
+_STATUS_COLOURS = {"pass": brand.GREEN, "fail": brand.RED, "skip": brand.DIM_YELLOW}
 
 
 def _show(result: Result, on: bool) -> None:
@@ -252,6 +253,7 @@ def _as_json(context: Context, shown: _Shown, done: Sequence[Result]) -> dict[st
 _UNDO = "undo what the failing '{name}' check names"
 _ASK = f"{_UNDO}, or stop and ask the user to approve it"
 _FIXES = {
+    "clean-tree": "commit, stash, or remove the files the failing '{name}' check names",
     **dict.fromkeys((*anticheat.NAMES, *_PLAN, quality.DEPS_AUDIT), _ASK),
     conventions.BRANCH_NAME: (
         "stop and ask the user to approve the branch name the failing '{name}' check names, or "
@@ -365,15 +367,35 @@ def _again(only: str | None) -> str:
     return _AGAIN
 
 
-def _verdict(done: Sequence[Result], only: str | None, stop: Sequence[str], part: int) -> Verdict:
+_UNCONFIGURED_NEXT = (
+    "no command is configured in .gauntlet.json; configure commands before continuing to review"
+)
+
+
+def _has_configured_command(settings: Config) -> bool:
+    """Whether .gauntlet.json configures any command, linter, or benchmark for the gate."""
+    return any((*astuple(settings.commands), settings.linters, settings.bench))
+
+
+def _pass_step(only: str | None, configured: bool) -> str:
+    if only:
+        fallback = f"run {_AGAIN} without --only, the '{only}' check alone is not the whole gate"
+        return _ONLY_PASS.get(only, fallback)
+    return "the gate passed, continue to review" if configured else _UNCONFIGURED_NEXT
+
+
+def _verdict(
+    done: Sequence[Result],
+    only: str | None,
+    stop: Sequence[str],
+    part: int,
+    configured: bool = True,
+) -> Verdict:
     if stop:
         return Verdict(False, caps.stop_step(part), stop=True)
     if failed := [r for r in done if r.status == "fail"]:
         return Verdict(False, f"{_fix(failed[0])}, then run {_again(only)} again")
-    if only:
-        fallback = f"run {_AGAIN} without --only, the '{only}' check alone is not the whole gate"
-        return Verdict(True, _ONLY_PASS.get(only, fallback))
-    return Verdict(True, "the gate passed, continue to review")
+    return Verdict(True, _pass_step(only, configured))
 
 
 class Options(NamedTuple):
@@ -638,7 +660,7 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
         print(json.dumps(_as_json(context, shown, done)))
     else:
         _show_end(shown)
-    v = _verdict(done, options.only, shown.stop, part)
+    v = _verdict(done, options.only, shown.stop, part, _has_configured_command(settings))
     gate_runs.maybe_record(
         root, options.only, options.part, options.fast, v.ok, duration_s, timings
     )
