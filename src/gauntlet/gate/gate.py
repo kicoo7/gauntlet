@@ -304,6 +304,11 @@ _PLAN_BLOCKER_FIX = (
 )
 _DETAIL_FIXES: tuple[tuple[str, Callable[[str], bool], str], ...] = (
     (
+        plan_checks.PLAN_UNCHANGED,
+        lambda detail: detail == plan_checks.PLAN_NOT_APPROVED,
+        "stop and ask the user to run gauntlet-next approve plan",
+    ),
+    (
         LINT,
         lambda detail: detail.startswith(_MUTATED),
         "make the configured pre-test commands leave the working tree unchanged (drop --fix and "
