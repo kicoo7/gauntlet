@@ -6,7 +6,7 @@ import pytest
 
 from gauntlet import approvals
 from gauntlet.approvals import APPROVALS_FILE, Approvals, Given
-from gauntlet.errors import UsageError
+from gauntlet.core.errors import UsageError
 from tests.conftest import Repo
 
 HASH = "a" * 64

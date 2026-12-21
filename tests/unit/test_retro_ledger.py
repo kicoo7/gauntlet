@@ -4,8 +4,8 @@ from typing import cast
 
 import pytest
 
-from gauntlet import state
-from gauntlet.errors import UsageError
+from gauntlet.core import state
+from gauntlet.core.errors import UsageError
 from gauntlet.memory import retro_ledger
 from gauntlet.memory.retro_ledger import RetroEntry
 from tests.conftest import FakeTime, Repo, RunCli, run_git

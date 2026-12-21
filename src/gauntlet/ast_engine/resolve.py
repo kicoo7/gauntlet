@@ -10,7 +10,7 @@ from gauntlet.ast_engine import specifiers
 from gauntlet.ast_engine.project import Project, join
 from gauntlet.ast_engine.specifiers import Import
 from gauntlet.ast_engine.syntax import StrPath, parse, supported
-from gauntlet.errors import UsageError
+from gauntlet.core.errors import UsageError
 
 _RELATIVE = re.compile(r"\.\.?(/|$)")
 _SOURCE_OF = {

@@ -568,7 +568,7 @@ def test_vitest_detection_checks_package_json(tmp_path: Path) -> None:
     (tmp_path / "package.json").write_text(
         json.dumps({"devDependencies": {"vitest": "^2.0.0"}}), encoding="utf-8"
     )
-    from gauntlet import config
+    from gauntlet.core import config
 
     assert sabotage.uses_vitest(tmp_path, config.Config()) is True
 
@@ -736,7 +736,7 @@ def test_hook_ruff_parent_preserves_isort_first_party_and_nested_config(
     assert "2 existing hits kept, 0 new" in res.out
 
     # Editing nested ruff.toml must invalidate the sabotage config hash.
-    from gauntlet import config
+    from gauntlet.core import config
 
     settings = config.load(python_repo.root)
     before = sabotage.config_hash(python_repo.root, settings)
@@ -1164,7 +1164,7 @@ def test_s4_sabotage_core_probes_restore_directly_without_per_probe_git_reset(
     from collections.abc import Callable
     from typing import cast
 
-    from gauntlet import config
+    from gauntlet.core import config
 
     monkeypatch.setenv("XDG_CACHE_HOME", str((tmp_path / "xdg-cache").resolve()))
     python_repo.write(".gitignore", ".venv/\n__pycache__/\n.gauntlet/\n")

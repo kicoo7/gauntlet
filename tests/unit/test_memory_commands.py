@@ -1,6 +1,6 @@
 import json
 
-from gauntlet import config
+from gauntlet.core import config
 from gauntlet.memory import commands as memory_commands
 from gauntlet.memory import episodes
 from gauntlet.plan import parse

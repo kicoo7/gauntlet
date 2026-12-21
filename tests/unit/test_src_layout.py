@@ -1,5 +1,6 @@
 import importlib
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,8 @@ SETUP_MODULES = (
     "scan_probe",
     "scan_scripts",
 )
+
+CORE_MODULES_A = ("errors", "atomic", "config", "workers", "state", "brand")
 
 
 def assert_moved(package: str, names: tuple[str, ...]) -> None:
@@ -46,3 +49,19 @@ def test_s1_setup_package_holds_scanner_and_freshness_modules(
         {"path": "package.json", "name": "shop", "dependencies": []}
     ]
     assert fresh.out == "missing: this repository has no .gauntlet/setup.md\n"
+
+
+def test_s2_core_package_holds_plumbing_modules_and_no_loaded_module_is_named_like_a_test() -> None:
+    assert_moved("core", CORE_MODULES_A)
+    assert (PACKAGE / "core" / "__init__.py").is_file()
+
+    importlib.import_module("gauntlet.cli")
+
+    named_like_tests = sorted(
+        name
+        for name, module in list(sys.modules.items())
+        if (name == "gauntlet" or name.startswith("gauntlet."))
+        and (file := getattr(module, "__file__", None)) is not None
+        and (Path(file).name.startswith("test_") or Path(file).name.endswith("_test.py"))
+    )
+    assert named_like_tests == []

@@ -3,9 +3,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from gauntlet import git_ops, state
-from gauntlet.errors import UsageError
-from gauntlet.state import Attempts, Clock
+from gauntlet import git_ops
+from gauntlet.core import state
+from gauntlet.core.errors import UsageError
+from gauntlet.core.state import Attempts, Clock
 from tests.conftest import FakeTime, Repo
 
 BRANCH = "feat/cart"

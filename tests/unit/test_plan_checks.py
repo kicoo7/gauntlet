@@ -3,7 +3,7 @@ import json
 import pytest
 
 from gauntlet import gate, plan_checks
-from gauntlet.config import Memory
+from gauntlet.core.config import Memory
 from gauntlet.memory import episodes
 from gauntlet.memory.episodes import Handoff
 from gauntlet.plan import parse

@@ -6,7 +6,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
 from gauntlet import git_ops
-from gauntlet.errors import UsageError
+from gauntlet.core.errors import UsageError
 
 CONFIG_FILE = ".gauntlet.json"
 FIX = f"correct {CONFIG_FILE} in the repository root, then run the same command again"

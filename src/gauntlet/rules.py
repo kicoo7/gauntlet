@@ -11,7 +11,7 @@ from typing import NamedTuple, cast
 import yaml
 
 from gauntlet import linters
-from gauntlet.errors import UsageError
+from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import child_env, tail
 
 CONFIG_FILE = "sgconfig.yml"

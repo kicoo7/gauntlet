@@ -87,8 +87,10 @@ def _before_next(result: Result) -> str:
 
 
 def test_s1_the_banner_names_role_branch_part_of_total_and_phase() -> None:
-    assert importlib.util.find_spec("gauntlet.brand") is not None, "gauntlet.brand is missing"
-    from gauntlet import brand
+    assert importlib.util.find_spec("gauntlet.core.brand") is not None, (
+        "gauntlet.core.brand is missing"
+    )
+    from gauntlet.core import brand
 
     assert brand.banner("Coder", "feat/x", 2, 3, "Build") == (
         "[GAUNTLET | Coder | feat/x · Part 2/3 · Build]"

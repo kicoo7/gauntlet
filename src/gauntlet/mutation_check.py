@@ -23,12 +23,12 @@ from gauntlet import (
     mutation_trees,
     related,
     secret_scan,
-    test_reports,
-    workers,
+    suite_reports,
 )
 from gauntlet.anticheat import Scope, many
 from gauntlet.ast_engine import Edge, Mutant
-from gauntlet.errors import UsageError
+from gauntlet.core import workers
+from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import (
     Context,
     Groups,
@@ -40,7 +40,7 @@ from gauntlet.gate_checks import (
     run_shell_timed,
     tail,
 )
-from gauntlet.test_reports import Report
+from gauntlet.suite_reports import Report
 
 NAME = "mutation"
 SHOWN = 20
@@ -299,7 +299,7 @@ def _report(
     except UsageError:
         return Ran(None, None)
     try:
-        return Ran(timed, test_reports.read(out, tree))
+        return Ran(timed, suite_reports.read(out, tree))
     except (OSError, ValueError):
         return Ran(timed, None)
 
@@ -487,7 +487,7 @@ def _kill_files(tests: Stage, ran: Ran, found: str) -> tuple[tuple[str, ...], tu
         return tests, tests
     allowed = set(tests)
     executed = _allowed(ran.report.files, allowed, tests)
-    return executed, _allowed(test_reports.failed_files(ran.report), allowed, executed)
+    return executed, _allowed(suite_reports.failed_files(ran.report), allowed, executed)
 
 
 def _try_at(trees: Trees, job: Job, stage: Stage, base: Baseline) -> Outcome:
@@ -600,7 +600,7 @@ def _recheck_ran(
 def _bad_files(ran: Ran, found: Baseline) -> set[str] | None:
     if ran.timed is None or ran.timed.code is None or ran.report is None:
         return None
-    bad = set(test_reports.failed_files(ran.report))
+    bad = set(suite_reports.failed_files(ran.report))
     return None if found.problem is not None and not bad else bad
 
 

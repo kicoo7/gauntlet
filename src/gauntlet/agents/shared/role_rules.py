@@ -5,7 +5,7 @@ from typing import Protocol
 from gauntlet import approvals, git_ops
 from gauntlet.agents.shared import commands, roles
 from gauntlet.agents.shared.roles import Role
-from gauntlet.errors import UsageError
+from gauntlet.core.errors import UsageError
 from gauntlet.memory import story
 
 

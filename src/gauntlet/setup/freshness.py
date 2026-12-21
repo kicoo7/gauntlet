@@ -14,8 +14,8 @@ from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 from gauntlet import check_files, git_ops, manifests, rules, secret_scan
-from gauntlet.config import Config
-from gauntlet.errors import UsageError
+from gauntlet.core.config import Config
+from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import matches_any
 
 SETUP_FILE = ".gauntlet/setup.md"

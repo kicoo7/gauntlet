@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import config
-from gauntlet.errors import UsageError
+from gauntlet.core import config
+from gauntlet.core.errors import UsageError
 from tests.conftest import Repo
 
 

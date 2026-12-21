@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 
 from gauntlet import mutation_trees
-from gauntlet.config import Config
-from gauntlet.errors import UsageError
+from gauntlet.core.config import Config
+from gauntlet.core.errors import UsageError
 
 DEPS = ("node_modules", ".venv")
 CORE = "packages/core/src/discount.ts"

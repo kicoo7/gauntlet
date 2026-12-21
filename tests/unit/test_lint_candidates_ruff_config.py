@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet.config import Config
+from gauntlet.core.config import Config
 from gauntlet.memory import lint_candidates
 from gauntlet.memory.episodes import Episode, Handoff
 

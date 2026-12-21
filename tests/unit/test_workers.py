@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import workers
-from gauntlet.workers import Runner
+from gauntlet.core import workers
+from gauntlet.core.workers import Runner
 
 ROOT = Path("/nowhere")
 NO_ENV: dict[str, str] = {}

@@ -7,8 +7,8 @@ from typing import cast
 
 import pytest
 
-from gauntlet import config, state
-from gauntlet.config import Config
+from gauntlet.core import config, state
+from gauntlet.core.config import Config
 from gauntlet.memory import episodes, lint_candidates, retro, retro_ledger
 from gauntlet.memory.episodes import Episode, Handoff
 from tests.conftest import FakeTime, Repo, RunCli, add_script

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from gauntlet import gate_checks
-from gauntlet.errors import UsageError
+from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import Groups, Timed
 from tests.tools import PYTHON
 

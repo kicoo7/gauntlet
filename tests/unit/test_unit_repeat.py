@@ -6,7 +6,7 @@ from typing import cast
 import pytest
 
 from gauntlet import unit_repeat
-from gauntlet.test_reports import Case, LoadError, Report
+from gauntlet.suite_reports import Case, LoadError, Report
 from tests.conftest import Repo, RunCli
 from tests.stories import checks, only, publish, story
 from tests.tools import RUNNER, lines, settings
@@ -267,8 +267,9 @@ def test_integration_and_e2e_tests_are_excluded_from_unit_repeat(
 def test_unit_repeat_uses_cached_files_and_graph_and_runs_all_passes(
     python_repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from gauntlet import config, dep_checks, gate_checks, related
-    from gauntlet.test_reports import Case, Report
+    from gauntlet import dep_checks, gate_checks, related
+    from gauntlet.core import config
+    from gauntlet.suite_reports import Case, Report
 
     cmd = "pytest -q --junitxml={out} {tests}"
     publish(python_repo, settings(commands={"scenarioTest": cmd}, repeatCount=3))

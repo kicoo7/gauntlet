@@ -17,7 +17,7 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX
     fcntl = None  # type: ignore[assignment]
 
-from gauntlet.errors import UsageError
+from gauntlet.core.errors import UsageError
 
 LOCAL_PATHS = (
     "/.gauntlet/plan.md",

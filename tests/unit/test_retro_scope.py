@@ -6,10 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import config, git_ops
+from gauntlet import git_ops
 from gauntlet.agents.shared import records
 from gauntlet.approvals import APPROVALS_FILE
-from gauntlet.config import Config
+from gauntlet.core import config
+from gauntlet.core.config import Config
 from gauntlet.memory import episodes, retro
 from gauntlet.memory.episodes import Handoff
 from gauntlet.memory.retro import Anomaly, Report

@@ -13,10 +13,11 @@ from typing import cast
 
 import pytest
 
-from gauntlet import ast_engine, git_ops, mutation_check, workers
+from gauntlet import ast_engine, git_ops, mutation_check
 from gauntlet.ast_engine import Mutant
-from gauntlet.config import Config
-from gauntlet.errors import UsageError
+from gauntlet.core import workers
+from gauntlet.core.config import Config
+from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import Context, Groups, Timed
 from gauntlet.mutation_check import Ran
 from tests.conftest import Repo, Result, RunCli, trees
@@ -1179,7 +1180,7 @@ def test_recheck_boundary_conditions_and_dynamic_worker_cap(
     from collections.abc import Callable
 
     from gauntlet.gate_checks import Timed
-    from gauntlet.test_reports import Case, Report
+    from gauntlet.suite_reports import Case, Report
 
     trees, tree = one_tree(tmp_path)
     t1 = mutation_check.Target("src/a.ts", "a", ("tests/a.spec.ts",), (), ())
@@ -1251,7 +1252,7 @@ def test_recheck_dynamic_worker_cap_and_kill_files_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from gauntlet.gate_checks import Timed
-    from gauntlet.test_reports import Case, Report
+    from gauntlet.suite_reports import Case, Report
 
     # mutate() uses raw_line for dynamic recheck worker cap and falls back to target.tests
     # when Outcome.kill_files is empty.
@@ -1344,7 +1345,7 @@ def test_recheck_executed_files_and_false_fail_safeguard(
 ) -> None:
     from gauntlet import mutation_trees
     from gauntlet.gate_checks import Timed
-    from gauntlet.test_reports import Case, Report
+    from gauntlet.suite_reports import Case, Report
 
     def _no_clean(*_args: object) -> None:
         return None
@@ -1581,7 +1582,7 @@ def _st_target(stages: tuple[tuple[str, ...], ...], count: int = 2) -> mutation_
 
 
 def _st_report(tests: Sequence[str], failing: Sequence[str] = ()) -> Ran:
-    from gauntlet.test_reports import Case, Report
+    from gauntlet.suite_reports import Case, Report
 
     cases = tuple(
         Case(t, "t", "t", "failed" if t in failing else "passed", "boom" if t in failing else "")
@@ -1826,7 +1827,7 @@ _RC_OTHER = "tests/b.spec.ts"
 
 def _rc_report(cases: Sequence[tuple[str, str]], files: Sequence[str] | None = None) -> Ran:
     """A recheck run whose report holds a test of each (spec, status) of `cases`."""
-    from gauntlet.test_reports import Case, Report
+    from gauntlet.suite_reports import Case, Report
 
     tests = tuple(
         Case(spec, "t", "t", found, "boom" if found == "failed" else "") for spec, found in cases

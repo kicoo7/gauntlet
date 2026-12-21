@@ -14,7 +14,6 @@ import pytest
 
 from gauntlet import (
     ast_engine,
-    config,
     dep_audit,
     dep_checks,
     gate,
@@ -27,16 +26,16 @@ from gauntlet import (
     quality,
     related,
     scenarios,
-    test_runs,
+    suite_runs,
     type_checks,
     unit_repeat,
-    workers,
 )
 from gauntlet.anticheat import Scope
 from gauntlet.baseline import BaseImports, Baseline, BaseTests, BaseTypes
+from gauntlet.core import config, workers
 from gauntlet.gate_checks import Context, Groups, Timed
 from gauntlet.mutation_check import Ran, Target, Trees
-from gauntlet.test_reports import Case, Report
+from gauntlet.suite_reports import Case, Report
 from tests.conftest import Repo, RunCli
 from tests.stories import BRANCH, only, plan_text, publish, story, write_plan
 from tests.tools import RUNNER, settings
@@ -337,7 +336,7 @@ def test_s3_session_caches_import_scan_under_rlock_and_preserves_parse_errors_an
         release.wait(timeout=5.0)
         return "done"
 
-    monkeypatch.setattr(test_runs, "run", _slow_run)
+    monkeypatch.setattr(suite_runs, "run", _slow_run)
     session_conc = quality.Session(Scope(ctx_clean, frozenset(), None), base_excused)
 
     def _run_it() -> None:

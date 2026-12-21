@@ -7,9 +7,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Self, cast
 
-from gauntlet import atomic, git_ops
-from gauntlet.config import Memory
-from gauntlet.errors import UsageError
+from gauntlet import git_ops
+from gauntlet.core import atomic
+from gauntlet.core.config import Memory
+from gauntlet.core.errors import UsageError
 
 STORE_FILE, LOCK_FILE, MAX_FIELD = "episodes.jsonl", "episodes.lock", 400
 ROLES = ("orchestrator", "planner", "plan-reviewer", "coder", "code-reviewer")

@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 
 from gauntlet import ast_engine
 from gauntlet.ast_engine import Edge
-from gauntlet.errors import UsageError
+from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import is_test_support
 
 _FOLDER_NAMED = frozenset({"index", "__init__", "mod", "main"})

@@ -8,7 +8,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from gauntlet.errors import UsageError
+from gauntlet.core.errors import UsageError
 
 PLAN_FILE = ".gauntlet/plan.md"
 PASSES_ON_BASE = "@passes-on-base"

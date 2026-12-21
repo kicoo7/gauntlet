@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet.errors import UsageError
+from gauntlet.core.errors import UsageError
 from gauntlet.plan import (
     PLAN_FILE,
     Absent,

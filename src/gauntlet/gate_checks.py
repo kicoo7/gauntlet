@@ -18,8 +18,8 @@ from subprocess import Popen
 from typing import IO, Literal, NamedTuple
 
 from gauntlet import git_ops
-from gauntlet.config import Config
-from gauntlet.errors import UsageError
+from gauntlet.core.config import Config
+from gauntlet.core.errors import UsageError
 
 TAIL_LINES = 40
 NAMED_FILES = 5

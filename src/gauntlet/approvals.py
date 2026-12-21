@@ -23,8 +23,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-from gauntlet import atomic, git_ops
-from gauntlet.errors import UsageError
+from gauntlet import git_ops
+from gauntlet.core import atomic
+from gauntlet.core.errors import UsageError
 
 APPROVALS_FILE = ".gauntlet/approvals.json"
 LOCK_FILE = "approvals.lock"

@@ -7,10 +7,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
-from gauntlet import git_ops, locks, rules, test_reports
+from gauntlet import git_ops, locks, rules, suite_reports
 from gauntlet import plan as plan_file
-from gauntlet.config import Config
-from gauntlet.errors import UsageError
+from gauntlet.core.config import Config
+from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import (
     Context,
     Result,
@@ -24,7 +24,7 @@ from gauntlet.gate_checks import (
 )
 from gauntlet.plan import PASSES_ON_BASE, Absent, Plan, Scenario
 from gauntlet.plan_checks import Story
-from gauntlet.test_reports import Case, LoadError, Report
+from gauntlet.suite_reports import Case, LoadError, Report
 
 NAME = "scenarios"
 
@@ -285,7 +285,7 @@ def _run(
     out = context.scratch / f"{NAME}-{tag}.json"
     ran = run_shell(expand(line, context, out), cwd, context.settings.env_keep, env)
     try:
-        return test_reports.read(out, cwd)
+        return suite_reports.read(out, cwd)
     except (OSError, ValueError) as error:
         detail = f"commands.scenarioTest {_report_problem(error)} (run on {side})"
         raise _NoReport(detail, tail(ran.output)) from error

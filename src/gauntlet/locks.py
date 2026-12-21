@@ -31,12 +31,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple, cast
 
-from gauntlet import approvals, ast_engine, atomic, git_ops
+from gauntlet import approvals, ast_engine, git_ops
 from gauntlet import plan as plan_file
 from gauntlet.anticheat import Scope, many
 from gauntlet.approvals import Given
-from gauntlet.config import Config
-from gauntlet.errors import UsageError
+from gauntlet.core import atomic
+from gauntlet.core.config import Config
+from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import (
     NAMED_FILES,
     Result,

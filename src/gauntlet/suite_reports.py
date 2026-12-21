@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import cast
 from xml.etree import ElementTree
 
-from gauntlet.config import Json
+from gauntlet.core.config import Json
 
 COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 _SUITE_HEADING = ("● Test suite failed to run",)

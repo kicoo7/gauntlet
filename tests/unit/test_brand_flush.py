@@ -4,7 +4,8 @@ from argparse import Namespace
 
 import pytest
 
-from gauntlet import cli, config, gate
+from gauntlet import cli, gate
+from gauntlet.core import config
 from gauntlet.memory import commands as memory_commands
 from tests.conftest import Repo
 from tests.stories import plan_text, write_plan

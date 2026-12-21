@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import config, state
 from gauntlet.agents.shared import records
-from gauntlet.config import Config
+from gauntlet.core import config, state
+from gauntlet.core.config import Config
 from gauntlet.memory import episodes, gate_runs, retro, retro_ledger
 from gauntlet.memory.episodes import Episode, Handoff
 from gauntlet.memory.gate_runs import GateRun

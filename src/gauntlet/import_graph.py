@@ -4,7 +4,7 @@ cycles a change adds, and the imports a layer rule forbids."""
 from collections.abc import Collection, Iterable, Sequence
 from typing import NamedTuple
 
-from gauntlet.config import Layer
+from gauntlet.core.config import Layer
 from gauntlet.gate_checks import matches_any
 
 type Edge = tuple[str, str]

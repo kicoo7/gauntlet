@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from gauntlet import git_ops
-from gauntlet.errors import UsageError
+from gauntlet.core.errors import UsageError
 from tests.conftest import README, Repo, RunCli, run_git, trees
 
 DEP_DIRS = ("node_modules", ".venv")

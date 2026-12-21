@@ -7,7 +7,7 @@ from gauntlet import anticheat, approvals, caps, git_ops
 from gauntlet.agents.shared import records
 from gauntlet.agents.shared.records import Event, Install
 from gauntlet.anticheat import Item, Scope, many
-from gauntlet.errors import UsageError
+from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import Result
 from gauntlet.memory import episodes, gate_runs, story
 from gauntlet.memory.episodes import Handoff
