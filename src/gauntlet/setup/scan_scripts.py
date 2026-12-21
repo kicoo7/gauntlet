@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 from gauntlet import check_files
 from gauntlet.gate_checks import matches_any
-from gauntlet.scan_files import Checkout, Table, command_lines, strings, table, tables
+from gauntlet.setup.scan_files import Checkout, Table, command_lines, strings, table, tables
 
 KINDS = ("test", "lint", "types", "coverage", "bench", "start")
 CI_STEP = "CI step"

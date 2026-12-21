@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 import yaml
 
-from gauntlet import scan_files
+from gauntlet.setup import scan_files
 from tests.conftest import Repo, RunCli, run_git
 
 USE = (

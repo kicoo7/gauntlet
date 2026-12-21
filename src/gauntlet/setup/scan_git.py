@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from gauntlet import git_ops
-from gauntlet.scan_files import Checkout
+from gauntlet.setup.scan_files import Checkout
 
 HISTORY = 100
 STYLES = ("conventional", "ticket", "sentence")

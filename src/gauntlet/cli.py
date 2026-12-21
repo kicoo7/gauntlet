@@ -15,7 +15,6 @@ from gauntlet import (
     brand,
     caps,
     config,
-    freshness,
     gate,
     git_ops,
     locks,
@@ -23,8 +22,6 @@ from gauntlet import (
     plan_checks,
     rules,
     sabotage,
-    scan_probe,
-    setup_scan,
     state,
 )
 from gauntlet import plan as plan_file
@@ -35,6 +32,7 @@ from gauntlet.errors import EXIT_ASK_USER, EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAG
 from gauntlet.memory import commands as memory_commands
 from gauntlet.memory import retro
 from gauntlet.plan import Absent
+from gauntlet.setup import freshness, scan_probe, setup_scan
 
 PROG = "gauntlet-next"
 HOOK_API = 2
