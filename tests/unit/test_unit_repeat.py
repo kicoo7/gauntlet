@@ -267,8 +267,9 @@ def test_integration_and_e2e_tests_are_excluded_from_unit_repeat(
 def test_unit_repeat_uses_cached_files_and_graph_and_runs_all_passes(
     python_repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from gauntlet import dep_checks, gate_checks, related
+    from gauntlet import dep_checks
     from gauntlet.core import config
+    from gauntlet.gate import gate_checks, related
     from gauntlet.suite_reports import Case, Report
 
     cmd = "pytest -q --junitxml={out} {tests}"

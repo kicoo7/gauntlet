@@ -19,7 +19,7 @@ from pathlib import Path, PurePosixPath
 from typing import cast
 
 from gauntlet import linters, secret_scan
-from gauntlet.gate_checks import child_env
+from gauntlet.gate.gate_checks import child_env
 from gauntlet.linters import Hit
 from gauntlet.setup.scan_files import Checkout, items, table
 

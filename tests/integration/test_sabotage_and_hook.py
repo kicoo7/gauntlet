@@ -13,7 +13,7 @@ from tests.conftest import Repo, RunCli, trees
 from gauntlet import anticheat, cli
 from gauntlet.core import git_ops
 from gauntlet.gate import sabotage
-from gauntlet.gate_checks import Result
+from gauntlet.gate.gate_checks import Result
 
 
 def test_sabotage_proves_core_checks_without_touching_checkout_and_leaves_no_trees(

@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 from gauntlet.core.errors import UsageError
 from gauntlet.gate import ast_engine
 from gauntlet.gate.ast_engine import Edge
-from gauntlet.gate_checks import is_test_support
+from gauntlet.gate.gate_checks import is_test_support
 
 _FOLDER_NAMED = frozenset({"index", "__init__", "mod", "main"})
 _TEST_AFFIX = re.compile(r"^test_|_test$|_spec$")

@@ -1109,7 +1109,7 @@ def test_x5_importing_gate_checks_first_has_no_circular_import(js_repo: Repo) ->
         [
             sys.executable,
             "-c",
-            "import gauntlet.gate_checks, gauntlet.linters, gauntlet.gate.check_files",
+            "import gauntlet.gate.gate_checks, gauntlet.linters, gauntlet.gate.check_files",
         ],
         cwd=js_repo.root,
         capture_output=True,

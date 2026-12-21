@@ -14,7 +14,7 @@ from typing import NamedTuple, cast
 
 from gauntlet.core import git_ops
 from gauntlet.core.config import Config
-from gauntlet.gate_checks import Context, Result, child_env, run_shell, run_shell_apart, tail
+from gauntlet.gate.gate_checks import Context, Result, child_env, run_shell, run_shell_apart, tail
 
 NAME = "rules"
 SHOWN_HITS = 10

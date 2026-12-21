@@ -11,7 +11,7 @@ import yaml
 
 from gauntlet.core.config import Json
 from gauntlet.core.errors import UsageError
-from gauntlet.gate_checks import glob_pattern
+from gauntlet.gate.gate_checks import glob_pattern
 
 _CONFIGS = ("tsconfig.json", "jsconfig.json")
 _STRING = r'"(?:\\.|[^"\\])*"'

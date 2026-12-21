@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from typing import cast
 
 from gauntlet.core.config import Json, Metric
-from gauntlet.gate_checks import Context, Result, run_shell_apart, tail
+from gauntlet.gate.gate_checks import Context, Result, run_shell_apart, tail
 
 NAME = "bench"
 

@@ -20,7 +20,7 @@ from gauntlet import plan as plan_file
 from gauntlet.anticheat import Item, Scope, many
 from gauntlet.core import approvals, git_ops
 from gauntlet.core.config import Config
-from gauntlet.gate_checks import (
+from gauntlet.gate.gate_checks import (
     Result,
     glob_pattern,
     is_test_support,

@@ -39,7 +39,7 @@ from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
 from gauntlet.core.git_ops import Commit
 from gauntlet.gate import ast_engine
-from gauntlet.gate_checks import (
+from gauntlet.gate.gate_checks import (
     NAMED_FILES,
     Result,
     is_test_support,

@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import related
-from gauntlet.gate_checks import matches_any
+from gauntlet.gate import related
+from gauntlet.gate.gate_checks import matches_any
 
 IS_TEST = matches_any(("**/*.spec.*", "**/*.test.*", "**/test_*.py", "**/*_test.py"))
 

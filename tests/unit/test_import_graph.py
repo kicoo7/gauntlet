@@ -2,9 +2,9 @@ from itertools import pairwise
 
 import pytest
 
-from gauntlet import import_graph
 from gauntlet.core.config import Layer
-from gauntlet.import_graph import Tangle, Violation
+from gauntlet.gate import import_graph
+from gauntlet.gate.import_graph import Tangle, Violation
 
 RING = [("a", "b"), ("b", "c"), ("c", "a")]
 PAIR = [("x", "y"), ("y", "x")]

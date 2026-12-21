@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from gauntlet import manifests
-from gauntlet.manifests import NPM, PYTHON
+from gauntlet.gate import manifests
+from gauntlet.gate.manifests import NPM, PYTHON
 
 PACKAGE = {
     "name": "shop",
