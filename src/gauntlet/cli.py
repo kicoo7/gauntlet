@@ -12,9 +12,7 @@ from gauntlet import (
     __version__,
     anticheat,
     approvals,
-    brand,
     caps,
-    config,
     gate,
     git_ops,
     locks,
@@ -22,13 +20,13 @@ from gauntlet import (
     plan_checks,
     rules,
     sabotage,
-    state,
 )
 from gauntlet import plan as plan_file
 from gauntlet.agents.shared import guard, installer
 from gauntlet.anticheat import many
-from gauntlet.config import Config
-from gauntlet.errors import EXIT_ASK_USER, EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE, UsageError
+from gauntlet.core import brand, config, state
+from gauntlet.core.config import Config
+from gauntlet.core.errors import EXIT_ASK_USER, EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE, UsageError
 from gauntlet.memory import commands as memory_commands
 from gauntlet.memory import retro
 from gauntlet.plan import Absent

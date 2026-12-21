@@ -25,7 +25,7 @@ from tree_sitter import Node
 from gauntlet.ast_engine import syntax
 from gauntlet.ast_engine.complexity import is_function
 from gauntlet.ast_engine.syntax import Parsed, ParseError
-from gauntlet.config import Config
+from gauntlet.core.config import Config
 from gauntlet.gate_checks import is_test_support, matches_any
 
 READS_SOURCE = "reads-source"

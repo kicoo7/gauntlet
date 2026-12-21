@@ -9,8 +9,8 @@ from contextlib import suppress
 from pathlib import Path, PurePosixPath
 
 from gauntlet import git_ops
-from gauntlet.config import Config
-from gauntlet.errors import UsageError
+from gauntlet.core.config import Config
+from gauntlet.core.errors import UsageError
 
 NODE_MODULES = "node_modules"
 BIN = ".bin"

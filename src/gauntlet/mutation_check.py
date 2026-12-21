@@ -24,11 +24,11 @@ from gauntlet import (
     related,
     secret_scan,
     test_reports,
-    workers,
 )
 from gauntlet.anticheat import Scope, many
 from gauntlet.ast_engine import Edge, Mutant
-from gauntlet.errors import UsageError
+from gauntlet.core import workers
+from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import (
     Context,
     Groups,

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from gauntlet import anticheat, rules
 from gauntlet.anticheat import Scope
-from gauntlet.errors import UsageError
+from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import matches_any
 
 REVIEW = {

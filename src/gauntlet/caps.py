@@ -7,12 +7,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-from gauntlet import approvals, config, git_ops, plan_checks, state
+from gauntlet import approvals, git_ops, plan_checks
 from gauntlet import plan as plan_file
 from gauntlet.approvals import Approvals, Given
-from gauntlet.config import Config
-from gauntlet.errors import EXIT_ASK_USER, EXIT_OK, UsageError
-from gauntlet.state import Clock
+from gauntlet.core import config, state
+from gauntlet.core.config import Config
+from gauntlet.core.errors import EXIT_ASK_USER, EXIT_OK, UsageError
+from gauntlet.core.state import Clock
 
 AGAIN = "gauntlet-next gate"
 EXTEND = "gauntlet-next approve extend-caps"

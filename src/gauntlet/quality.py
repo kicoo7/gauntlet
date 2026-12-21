@@ -11,7 +11,7 @@ from typing import cast
 from gauntlet import coverage_checks, dep_audit, dep_checks, related, test_runs, type_checks
 from gauntlet.anticheat import Scope
 from gauntlet.baseline import Baseline
-from gauntlet.config import Config
+from gauntlet.core.config import Config
 from gauntlet.coverage_checks import NoReport
 from gauntlet.coverage_reports import Coverage
 from gauntlet.gate_checks import Result

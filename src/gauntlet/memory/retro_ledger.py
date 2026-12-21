@@ -9,7 +9,8 @@ from pathlib import Path
 from statistics import fmean
 from typing import NamedTuple, Self, cast
 
-from gauntlet import atomic, git_ops
+from gauntlet import git_ops
+from gauntlet.core import atomic
 from gauntlet.memory.episodes import bad, req_num, req_obj, req_part, req_str
 
 LEDGER_FILE, LOCK_FILE = "retro.jsonl", "retro.lock"

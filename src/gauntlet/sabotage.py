@@ -31,7 +31,6 @@ from gauntlet import (
     __version__,
     anticheat,
     ast_engine,
-    atomic,
     gate_checks,
     git_ops,
     linters,
@@ -43,8 +42,9 @@ from gauntlet import (
 )
 from gauntlet import plan as plan_file
 from gauntlet.anticheat import BaseTestFile, BaseTests, Scope
-from gauntlet.config import Config
-from gauntlet.errors import UsageError
+from gauntlet.core import atomic
+from gauntlet.core.config import Config
+from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import Context, Result, matches_any
 from gauntlet.plan_checks import Story
 

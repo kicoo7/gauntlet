@@ -9,11 +9,12 @@ from contextlib import suppress
 from pathlib import Path
 from typing import NamedTuple, cast
 
-from gauntlet import approvals, config, git_ops, state
+from gauntlet import approvals, git_ops
 from gauntlet import plan as plan_file
 from gauntlet.agents.shared import commands, contracts, records, roles
 from gauntlet.agents.shared.role_rules import role_rule
-from gauntlet.errors import EXIT_OK, UsageError
+from gauntlet.core import config, state
+from gauntlet.core.errors import EXIT_OK, UsageError
 from gauntlet.memory import episodes, story
 
 PREFIX = "gauntlet-next guard: "

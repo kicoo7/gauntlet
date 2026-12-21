@@ -13,7 +13,6 @@ from gauntlet import (
     anticheat,
     approvals,
     baseline,
-    brand,
     caps,
     conventions,
     gate_checks,
@@ -27,7 +26,6 @@ from gauntlet import (
     sabotage,
     scenarios,
     tiers,
-    workers,
 )
 from gauntlet import plan as plan_file
 from gauntlet.agents.shared import contracts
@@ -35,7 +33,8 @@ from gauntlet.anticheat import Scope
 from gauntlet.approvals import Approvals, Given
 from gauntlet.baseline import Baseline
 from gauntlet.caps import GateCaps
-from gauntlet.config import Config
+from gauntlet.core import brand, workers
+from gauntlet.core.config import Config
 from gauntlet.gate_checks import Context, Result
 from gauntlet.memory import gate_runs
 from gauntlet.plan import Absent, Plan

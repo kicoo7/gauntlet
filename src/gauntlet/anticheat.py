@@ -28,8 +28,8 @@ from gauntlet import (
 )
 from gauntlet.ast_engine import TestCase
 from gauntlet.baseline import BaseTestFile, BaseTests
-from gauntlet.config import Config
-from gauntlet.errors import UsageError
+from gauntlet.core.config import Config
+from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import Context, Result, glob_pattern, is_test_support, promoted_support
 
 SECRETS = "secrets"

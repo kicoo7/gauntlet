@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 from gauntlet import ast_engine, gate_checks, test_reports
-from gauntlet.errors import UsageError
+from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import Context, Ran, Result
 
 NAME = "test"

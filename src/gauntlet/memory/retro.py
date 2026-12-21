@@ -17,11 +17,12 @@ from itertools import chain, compress
 from pathlib import Path
 from typing import NamedTuple, TypeGuard
 
-from gauntlet import approvals, caps, config, git_ops, secret_scan, state
+from gauntlet import approvals, caps, git_ops, secret_scan
 from gauntlet import plan as plan_file
 from gauntlet.agents.shared import records, roles
-from gauntlet.config import Config
-from gauntlet.errors import EXIT_OK
+from gauntlet.core import config, state
+from gauntlet.core.config import Config
+from gauntlet.core.errors import EXIT_OK
 from gauntlet.gate_checks import is_test_support, matches_any
 from gauntlet.memory import episodes, gate_runs, lint_candidates, retro_ledger, story
 from gauntlet.memory.episodes import Episode, Handoff

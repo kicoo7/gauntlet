@@ -10,8 +10,8 @@ from gauntlet import ast_engine, git_ops, import_graph
 from gauntlet.anticheat import Scope, many
 from gauntlet.ast_engine import Edge
 from gauntlet.baseline import BaseImports
-from gauntlet.config import Config
-from gauntlet.errors import UsageError
+from gauntlet.core.config import Config
+from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import Context, Result, is_test_support, matches_any
 
 NAME = "deps"

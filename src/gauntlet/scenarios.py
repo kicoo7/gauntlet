@@ -9,8 +9,8 @@ from pathlib import Path, PurePosixPath
 
 from gauntlet import git_ops, locks, rules, test_reports
 from gauntlet import plan as plan_file
-from gauntlet.config import Config
-from gauntlet.errors import UsageError
+from gauntlet.core.config import Config
+from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import (
     Context,
     Result,

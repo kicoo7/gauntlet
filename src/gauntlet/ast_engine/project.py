@@ -9,8 +9,8 @@ from typing import cast
 
 import yaml
 
-from gauntlet.config import Json
-from gauntlet.errors import UsageError
+from gauntlet.core.config import Json
+from gauntlet.core.errors import UsageError
 from gauntlet.gate_checks import glob_pattern
 
 _CONFIGS = ("tsconfig.json", "jsconfig.json")
