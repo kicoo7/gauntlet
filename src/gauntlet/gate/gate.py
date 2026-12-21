@@ -667,6 +667,6 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
         _show_end(shown)
     v = _verdict(done, options.only, shown.stop, part, _has_configured_command(settings))
     gate_runs.maybe_record(
-        root, options.only, options.part, options.fast, v.ok, duration_s, timings
+        root, options.only, options.part, options.fast, v.ok, duration_s, timings, base
     )
     return v

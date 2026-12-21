@@ -4,8 +4,13 @@ import sys
 
 import pytest
 from tests.conftest import Repo, RunCli, check_lines, trees
-from tests.stories import BRANCH, checks, only, plan_text, publish, story, write_plan
+from tests.stories import BRANCH, approve, checks, only, plan_text, publish, story, write_plan
 from tests.tools import PYTHON, settings
+
+from gauntlet.core.config import Memory
+from gauntlet.gate.protocol.plan import parse
+from gauntlet.memory import episodes
+from gauntlet.memory.episodes import Handoff
 
 SHIPPING = (
     "def total(prices: list[float]) -> float:\n"
@@ -241,6 +246,19 @@ def test_v1_python_honest_edits_pass_end_to_end_with_correct_product(
             "tests/helpers.py": "def expected_total() -> int:\n    return 90\n",
         },
     )
+    plan_hash = parse(PY_ONE_PLAN).content_hash
+    head = python_repo.head()
+    episodes.add_handoff(
+        python_repo.root,
+        Handoff(1.0, BRANCH, 1, "planner", "done", "p1", "plan", head, plan_hash, None),
+        Memory(),
+    )
+    episodes.add_handoff(
+        python_repo.root,
+        Handoff(2.0, BRANCH, 1, "plan-reviewer", "approved", "r1", "ok", head, plan_hash, None),
+        Memory(),
+    )
+    approve(python_repo, planHash=plan_hash)
 
     result = run_cli("gate", cwd=python_repo.root)
 
