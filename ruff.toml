@@ -25,16 +25,16 @@ ignore = [
 # Fixtures hold made-up secrets, temp paths and shell lines.
 "tests/**" = ["S"]
 # run_shell and run_shell_timed hand the command lines of .gauntlet.json to the shell.
-"src/gauntlet/**/gate_checks.py" = ["S602"]
+"src/gauntlet/gate/gate_checks.py" = ["S602"]
 # NO_PASS is a verdict text, and the secret-scan names hold the regexes that find secrets.
-"src/gauntlet/**/mutation_check.py" = ["S105"]
-"src/gauntlet/**/secret_scan.py" = ["S105"]
+"src/gauntlet/gate/testing/mutation_check.py" = ["S105"]
+"src/gauntlet/gate/static/secret_scan.py" = ["S105"]
 # The JUnit report is a local file that the repository's own test command wrote.
-"src/gauntlet/**/{test,suite}_reports.py" = ["S314"]
+"src/gauntlet/gate/testing/suite_reports.py" = ["S314"]
 # The append loop keeps every item appended before an exception: the handler restores those
 # signals, or stops those jobs.
 "src/gauntlet/cli.py" = ["PERF401"]
-"src/gauntlet/**/gate.py" = ["PERF401"]
+"src/gauntlet/gate/gate.py" = ["PERF401"]
 
 [lint.mccabe]
 max-complexity = 6
