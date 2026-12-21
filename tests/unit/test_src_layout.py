@@ -43,6 +43,29 @@ GATE_STATIC_MODULES = (
     "conventions",
 )
 
+GATE_TESTING_MODULES = (
+    "suite_runs",
+    "suite_reports",
+    "coverage_checks",
+    "coverage_reports",
+    "quality",
+    "mutation_check",
+    "mutation_trees",
+    "unit_repeat",
+    "scenarios",
+    "anticheat",
+    "isolation_scan",
+)
+
+TOP_LEVEL_ENTRIES = frozenset(
+    {"__init__.py", "cli.py", "agents", "core", "gate", "memory", "setup"}
+)
+
+KNOWN_LAZY_EDGE = (
+    "src/gauntlet/gate/gate_checks.py",
+    "src/gauntlet/gate/ast_engine/__init__.py",
+)
+
 
 def assert_moved(package: str, names: tuple[str, ...]) -> None:
     """Each module of `names` loads from `gauntlet.<package>`, from a file in that folder, and
@@ -130,3 +153,34 @@ def test_s6_gate_protocol_package_holds_plan_review_and_lock_modules() -> None:
 def test_s7_gate_static_package_holds_static_analysis_modules() -> None:
     assert (PACKAGE / "gate" / "static" / "__init__.py").is_file()
     assert_moved("gate.static", GATE_STATIC_MODULES)
+
+
+def _top_level_entries(folder: Path) -> set[str]:
+    entries: set[str] = set()
+    for child in folder.iterdir():
+        if child.name == "__pycache__":
+            continue
+        if child.is_dir() and not any(child.rglob("*.py")):
+            continue
+        entries.add(child.name)
+    return entries
+
+
+def test_s8_gate_testing_package_and_clean_top_level_layout_without_cycles() -> None:
+    from gauntlet.gate import ast_engine, import_graph
+
+    assert (PACKAGE / "gate" / "testing" / "__init__.py").is_file()
+    assert_moved("gate.testing", GATE_TESTING_MODULES)
+    assert _top_level_entries(PACKAGE) == TOP_LEVEL_ENTRIES
+
+    files = sorted(
+        file.relative_to(ROOT).as_posix()
+        for file in PACKAGE.rglob("*.py")
+        if "__pycache__" not in file.parts
+    )
+    edges = [(edge.source, edge.target) for edge in ast_engine.resolve_imports(ROOT, files)]
+    assert edges
+    assert KNOWN_LAZY_EDGE in edges
+
+    remaining = [edge for edge in edges if edge != KNOWN_LAZY_EDGE]
+    assert import_graph.sccs(remaining) == []
