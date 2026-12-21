@@ -12,7 +12,6 @@ from typing import NamedTuple
 from gauntlet import (
     anticheat,
     conventions,
-    gate_checks,
     linters,
     locks,
     plan_checks,
@@ -27,10 +26,10 @@ from gauntlet.core import approvals, brand, caps, git_ops, workers
 from gauntlet.core.approvals import Approvals, Given
 from gauntlet.core.caps import GateCaps
 from gauntlet.core.config import Config
-from gauntlet.gate import baseline, harden, sabotage, tiers
+from gauntlet.gate import baseline, gate_checks, harden, sabotage, tiers
 from gauntlet.gate.baseline import Baseline
+from gauntlet.gate.gate_checks import Context, Result
 from gauntlet.gate.tiers import Tier
-from gauntlet.gate_checks import Context, Result
 from gauntlet.memory import gate_runs
 from gauntlet.plan import Absent, Plan
 from gauntlet.plan_checks import Story

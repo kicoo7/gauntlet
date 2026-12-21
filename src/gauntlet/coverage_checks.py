@@ -13,7 +13,7 @@ from gauntlet.coverage_reports import Coverage
 from gauntlet.gate import ast_engine
 from gauntlet.gate.ast_engine import Function
 from gauntlet.gate.ast_engine.syntax import Parsed, first_line, last_line, parse
-from gauntlet.gate_checks import Context, Result, is_test_support, matches_any
+from gauntlet.gate.gate_checks import Context, Result, is_test_support, matches_any
 from gauntlet.suite_runs import Run
 
 COVERAGE = "coverage"

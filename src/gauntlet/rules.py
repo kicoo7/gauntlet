@@ -12,7 +12,7 @@ import yaml
 
 from gauntlet import linters
 from gauntlet.core.errors import UsageError
-from gauntlet.gate_checks import child_env, tail
+from gauntlet.gate.gate_checks import child_env, tail
 
 CONFIG_FILE = "sgconfig.yml"
 SHOWN_FILES = 20

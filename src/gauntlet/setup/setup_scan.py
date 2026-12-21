@@ -9,9 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, cast
 
-from gauntlet import manifests, secret_scan
+from gauntlet import secret_scan
 from gauntlet.core import git_ops
-from gauntlet.gate_checks import matches_any
+from gauntlet.gate import manifests
+from gauntlet.gate.gate_checks import matches_any
 from gauntlet.setup import scan_files, scan_git, scan_hooks, scan_probe, scan_scripts
 from gauntlet.setup.scan_files import Checkout, folder_of, items, strings, table
 

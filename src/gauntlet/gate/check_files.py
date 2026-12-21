@@ -11,7 +11,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path, PurePosixPath
 from typing import cast
 
-from gauntlet.gate_checks import glob_pattern
+from gauntlet.gate.gate_checks import glob_pattern
 
 GAUNTLET = (".gauntlet.json", ".gauntlet/setup.md", ".gauntlet/memory/**")
 CI = (

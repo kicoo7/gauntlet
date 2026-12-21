@@ -9,7 +9,7 @@ from pathlib import PurePosixPath
 from typing import NamedTuple
 
 from gauntlet.gate import check_files
-from gauntlet.gate_checks import matches_any
+from gauntlet.gate.gate_checks import matches_any
 from gauntlet.setup.scan_files import Checkout, Table, command_lines, strings, table, tables
 
 KINDS = ("test", "lint", "types", "coverage", "bench", "start")

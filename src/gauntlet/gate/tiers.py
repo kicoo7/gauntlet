@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from gauntlet import anticheat, rules
 from gauntlet.anticheat import Scope
 from gauntlet.core.errors import UsageError
-from gauntlet.gate_checks import matches_any
+from gauntlet.gate.gate_checks import matches_any
 
 REVIEW = {
     0: "docs only, no review needed beyond a glance",

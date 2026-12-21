@@ -18,13 +18,13 @@ from pathlib import Path, PurePosixPath
 from typing import cast
 
 import gauntlet
-from gauntlet import gate_checks, type_reports
+from gauntlet import type_reports
 from gauntlet.core import atomic, git_ops
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
-from gauntlet.gate import ast_engine
+from gauntlet.gate import ast_engine, gate_checks
 from gauntlet.gate.ast_engine import syntax
-from gauntlet.gate_checks import Context
+from gauntlet.gate.gate_checks import Context
 
 SCHEMA = 2
 KEPT = 5

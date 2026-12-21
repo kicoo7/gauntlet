@@ -5,7 +5,7 @@ from collections.abc import Collection, Iterable, Sequence
 from typing import NamedTuple
 
 from gauntlet.core.config import Layer
-from gauntlet.gate_checks import matches_any
+from gauntlet.gate.gate_checks import matches_any
 
 type Edge = tuple[str, str]
 

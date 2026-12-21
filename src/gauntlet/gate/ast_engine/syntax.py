@@ -9,7 +9,7 @@ import tree_sitter_python
 import tree_sitter_typescript
 from tree_sitter import Language, Node, Parser, Tree
 
-from gauntlet.gate_checks import Result
+from gauntlet.gate.gate_checks import Result
 
 type StrPath = str | os.PathLike[str]
 

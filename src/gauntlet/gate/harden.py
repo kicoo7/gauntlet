@@ -6,8 +6,8 @@ from collections.abc import Callable
 
 from gauntlet import mutation_check, unit_repeat
 from gauntlet.gate import bench
+from gauntlet.gate.gate_checks import Result
 from gauntlet.gate.tiers import Tier
-from gauntlet.gate_checks import Result
 from gauntlet.quality import Session
 
 MUTATION = mutation_check.NAME
