@@ -2,7 +2,7 @@ from textwrap import dedent
 
 import pytest
 
-from gauntlet import ast_engine
+from gauntlet.gate import ast_engine
 
 
 def found(path: str, source: str) -> list[tuple[str, int]]:

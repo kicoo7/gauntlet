@@ -9,8 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import ast_engine, gate_checks, scenarios
+from gauntlet import gate_checks, scenarios
 from gauntlet.core import config, git_ops, workers
+from gauntlet.gate import ast_engine
 from gauntlet.gate_checks import Context
 from gauntlet.suite_reports import Report
 from tests.conftest import Repo, Result, RunCli, check_lines, trees

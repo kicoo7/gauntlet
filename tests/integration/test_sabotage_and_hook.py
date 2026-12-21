@@ -10,8 +10,9 @@ from pathlib import Path
 import pytest
 from tests.conftest import Repo, RunCli, trees
 
-from gauntlet import anticheat, cli, sabotage
+from gauntlet import anticheat, cli
 from gauntlet.core import git_ops
+from gauntlet.gate import sabotage
 from gauntlet.gate_checks import Result
 
 

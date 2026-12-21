@@ -3,8 +3,8 @@ source text or run git."""
 
 import pytest
 
-from gauntlet.ast_engine import ParseError
 from gauntlet.core.config import Config
+from gauntlet.gate.ast_engine import ParseError
 from gauntlet.isolation_scan import READS_SOURCE, RUNS_GIT, Finding, scan
 
 

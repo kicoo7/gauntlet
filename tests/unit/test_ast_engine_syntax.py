@@ -4,8 +4,8 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from gauntlet import ast_engine
-from gauntlet.ast_engine import syntax
+from gauntlet.gate import ast_engine
+from gauntlet.gate.ast_engine import syntax
 
 TS_DISCOUNT = """\
 export function discount(total: number, vip: boolean): number {

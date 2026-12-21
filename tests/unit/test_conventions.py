@@ -3,7 +3,8 @@ from collections.abc import Sequence
 
 import pytest
 
-from gauntlet import conventions, gate
+from gauntlet import conventions
+from gauntlet.gate import gate
 from tests.conftest import Repo, RunCli
 from tests.stories import BRANCH, approve, only, used
 

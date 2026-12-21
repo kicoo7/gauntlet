@@ -13,11 +13,12 @@ from typing import cast
 import pytest
 
 import gauntlet
-from gauntlet import baseline, type_reports
-from gauntlet.baseline import BaseImports, BaseTestFile, BaseTests, BaseTypes
+from gauntlet import type_reports
 from gauntlet.core import config, git_ops
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
+from gauntlet.gate import baseline
+from gauntlet.gate.baseline import BaseImports, BaseTestFile, BaseTests, BaseTypes
 from tests.conftest import Repo, RunCli, check_lines, trees
 
 CHECKER = Path(__file__).parents[1] / "fake_type_checker.py"

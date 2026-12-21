@@ -13,12 +13,9 @@ from typing import NamedTuple, cast
 import pytest
 
 from gauntlet import (
-    ast_engine,
     dep_audit,
     dep_checks,
-    gate,
     gate_checks,
-    harden,
     linters,
     locks,
     mutation_check,
@@ -31,8 +28,9 @@ from gauntlet import (
     unit_repeat,
 )
 from gauntlet.anticheat import Scope
-from gauntlet.baseline import BaseImports, Baseline, BaseTests, BaseTypes
 from gauntlet.core import config, workers
+from gauntlet.gate import ast_engine, gate, harden
+from gauntlet.gate.baseline import BaseImports, Baseline, BaseTests, BaseTypes
 from gauntlet.gate_checks import Context, Groups, Timed
 from gauntlet.mutation_check import Ran, Target, Trees
 from gauntlet.suite_reports import Case, Report
