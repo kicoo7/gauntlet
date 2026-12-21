@@ -8,8 +8,9 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from gauntlet import ast_engine, gate_checks, suite_reports
+from gauntlet import gate_checks, suite_reports
 from gauntlet.core.errors import UsageError
+from gauntlet.gate import ast_engine
 from gauntlet.gate_checks import Context, Ran, Result
 
 NAME = "test"

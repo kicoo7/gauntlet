@@ -5,8 +5,8 @@ from typing import NamedTuple
 
 from tree_sitter import Node
 
-from gauntlet.ast_engine import assertions
-from gauntlet.ast_engine.syntax import (
+from gauntlet.gate.ast_engine import assertions
+from gauntlet.gate.ast_engine.syntax import (
     Parsed,
     StrPath,
     first_line,

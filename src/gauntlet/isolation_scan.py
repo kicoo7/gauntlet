@@ -22,10 +22,10 @@ from pathlib import PurePosixPath
 
 from tree_sitter import Node
 
-from gauntlet.ast_engine import syntax
-from gauntlet.ast_engine.complexity import is_function
-from gauntlet.ast_engine.syntax import Parsed, ParseError
 from gauntlet.core.config import Config
+from gauntlet.gate.ast_engine import syntax
+from gauntlet.gate.ast_engine.complexity import is_function
+from gauntlet.gate.ast_engine.syntax import Parsed, ParseError
 from gauntlet.gate_checks import is_test_support, matches_any
 
 READS_SOURCE = "reads-source"
