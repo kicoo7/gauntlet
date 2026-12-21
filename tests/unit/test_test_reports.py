@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet.suite_reports import (
+from gauntlet.gate.testing.suite_reports import (
     Case,
     LoadError,
     Report,

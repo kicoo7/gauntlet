@@ -16,8 +16,6 @@ from queue import Queue
 from threading import Event, Lock
 from typing import NamedTuple
 
-from gauntlet import mutation_trees, suite_reports
-from gauntlet.anticheat import Scope, many
 from gauntlet.core import git_ops, workers
 from gauntlet.core.errors import UsageError
 from gauntlet.gate import ast_engine, related
@@ -34,7 +32,9 @@ from gauntlet.gate.gate_checks import (
     tail,
 )
 from gauntlet.gate.static import dep_checks, secret_scan
-from gauntlet.suite_reports import Report
+from gauntlet.gate.testing import mutation_trees, suite_reports
+from gauntlet.gate.testing.anticheat import Scope, many
+from gauntlet.gate.testing.suite_reports import Report
 
 NAME = "mutation"
 SHOWN = 20

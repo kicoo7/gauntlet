@@ -8,12 +8,12 @@ from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, cast
 
-from gauntlet.anticheat import Item, Scope, many, plain_text
 from gauntlet.core import git_ops
 from gauntlet.gate import gate_checks, manifests
 from gauntlet.gate.gate_checks import Context, Result
 from gauntlet.gate.static import advisories
 from gauntlet.gate.static.advisories import Advisory
+from gauntlet.gate.testing.anticheat import Item, Scope, many, plain_text
 
 NAME = "deps-audit"
 NOT_CONFIGURED = "advisories not checked, no commands.audit configured"

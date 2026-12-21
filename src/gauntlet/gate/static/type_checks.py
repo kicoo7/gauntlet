@@ -5,13 +5,13 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
-from gauntlet.anticheat import many
 from gauntlet.core import git_ops
 from gauntlet.gate import gate_checks
 from gauntlet.gate.baseline import BaseTypes
 from gauntlet.gate.gate_checks import Context, Ran, Result
 from gauntlet.gate.static import type_reports
 from gauntlet.gate.static.type_reports import Diagnostic
+from gauntlet.gate.testing.anticheat import many
 
 NAME = "types"
 SHOWN = 20

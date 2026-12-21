@@ -3,13 +3,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from gauntlet import anticheat
 from gauntlet.agents.shared import records
 from gauntlet.agents.shared.records import Event, Install
-from gauntlet.anticheat import Item, Scope, many
 from gauntlet.core import approvals, caps, git_ops
 from gauntlet.core.errors import UsageError
 from gauntlet.gate.gate_checks import Result
+from gauntlet.gate.testing import anticheat
+from gauntlet.gate.testing.anticheat import Item, Scope, many
 from gauntlet.memory import episodes, gate_runs, story
 from gauntlet.memory.episodes import Handoff
 from gauntlet.memory.gate_runs import GateRun

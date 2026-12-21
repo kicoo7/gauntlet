@@ -6,16 +6,16 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-from gauntlet import coverage_reports
-from gauntlet.anticheat import Scope, many
 from gauntlet.core import git_ops
-from gauntlet.coverage_reports import Coverage
 from gauntlet.gate import ast_engine
 from gauntlet.gate.ast_engine import Function
 from gauntlet.gate.ast_engine.syntax import Parsed, first_line, last_line, parse
 from gauntlet.gate.gate_checks import Context, Result, is_test_support, matches_any
 from gauntlet.gate.static import dep_checks
-from gauntlet.suite_runs import Run
+from gauntlet.gate.testing import coverage_reports
+from gauntlet.gate.testing.anticheat import Scope, many
+from gauntlet.gate.testing.coverage_reports import Coverage
+from gauntlet.gate.testing.suite_runs import Run
 
 COVERAGE = "coverage"
 CRAP = "crap"

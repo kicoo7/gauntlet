@@ -4,11 +4,11 @@ before them passed, and never with `--fast` or on a change of tier 0."""
 
 from collections.abc import Callable
 
-from gauntlet import mutation_check, unit_repeat
 from gauntlet.gate import bench
 from gauntlet.gate.gate_checks import Result
+from gauntlet.gate.testing import mutation_check, unit_repeat
+from gauntlet.gate.testing.quality import Session
 from gauntlet.gate.tiers import Tier
-from gauntlet.quality import Session
 
 MUTATION = mutation_check.NAME
 UNIT_REPEAT = unit_repeat.NAME

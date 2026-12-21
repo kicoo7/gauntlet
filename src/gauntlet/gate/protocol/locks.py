@@ -31,7 +31,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple, cast
 
-from gauntlet.anticheat import Scope, many
 from gauntlet.core import approvals, atomic, git_ops
 from gauntlet.core.approvals import Given
 from gauntlet.core.config import Config
@@ -49,6 +48,7 @@ from gauntlet.gate.gate_checks import (
 from gauntlet.gate.protocol import plan as plan_file
 from gauntlet.gate.protocol.plan import Absent, Plan
 from gauntlet.gate.protocol.plan_checks import Story, continues_record
+from gauntlet.gate.testing.anticheat import Scope, many
 
 NAME = "scenario-tests-locked"
 LOCKS_FILE = "locks.json"

@@ -12,9 +12,9 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple, cast
 
-from gauntlet.anticheat import Scope, many
 from gauntlet.core import git_ops
 from gauntlet.gate.gate_checks import Context, Result
+from gauntlet.gate.testing.anticheat import Scope, many
 
 BRANCH_NAME = "branch-name"
 COMMIT_FORMAT = "commit-format"

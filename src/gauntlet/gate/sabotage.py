@@ -27,8 +27,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, cast
 
-from gauntlet import __version__, anticheat, mutation_check, mutation_trees, unit_repeat
-from gauntlet.anticheat import BaseTestFile, BaseTests, Scope
+from gauntlet import __version__
 from gauntlet.core import atomic, git_ops
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
@@ -38,6 +37,8 @@ from gauntlet.gate.protocol import plan as plan_file
 from gauntlet.gate.protocol import plan_checks
 from gauntlet.gate.protocol.plan_checks import Story
 from gauntlet.gate.static import linters, suppressions
+from gauntlet.gate.testing import anticheat, mutation_check, mutation_trees, unit_repeat
+from gauntlet.gate.testing.anticheat import BaseTestFile, BaseTests, Scope
 
 CACHE_FILE = "sabotage.json"
 CORE_CHECKS: tuple[str, ...] = (

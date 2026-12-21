@@ -13,14 +13,14 @@ from typing import cast
 
 import pytest
 
-from gauntlet import mutation_check
 from gauntlet.core import git_ops, workers
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
 from gauntlet.gate import ast_engine
 from gauntlet.gate.ast_engine import Mutant
 from gauntlet.gate.gate_checks import Context, Groups, Timed
-from gauntlet.mutation_check import Ran
+from gauntlet.gate.testing import mutation_check
+from gauntlet.gate.testing.mutation_check import Ran
 from tests.conftest import Repo, Result, RunCli, trees
 from tests.stories import approve, checks, only, publish, story, used, used_json
 from tests.tools import RUNNER, lines, settings
@@ -1141,12 +1141,12 @@ def test_repo_isolates_heavy_subprocess_tests_under_integration(tmp_path: Path) 
         "HEAD",
         (
             "src/gauntlet/gate/static/linters.py",
-            "src/gauntlet/mutation_check.py",
+            "src/gauntlet/gate/testing/mutation_check.py",
             "src/gauntlet/gate/sabotage.py",
         ),
         (
             "src/gauntlet/gate/static/linters.py",
-            "src/gauntlet/mutation_check.py",
+            "src/gauntlet/gate/testing/mutation_check.py",
             "src/gauntlet/gate/sabotage.py",
         ),
         (),
@@ -1158,7 +1158,7 @@ def test_repo_isolates_heavy_subprocess_tests_under_integration(tmp_path: Path) 
             ctx,
             {
                 "src/gauntlet/gate/static/linters.py": [(1, 120)],
-                "src/gauntlet/mutation_check.py": [(1, 260)],
+                "src/gauntlet/gate/testing/mutation_check.py": [(1, 260)],
                 "src/gauntlet/gate/sabotage.py": [(1, 120)],
             },
         )
@@ -1173,14 +1173,15 @@ def test_repo_isolates_heavy_subprocess_tests_under_integration(tmp_path: Path) 
         not in found["src/gauntlet/gate/static/linters.py"]
     )
     assert (
-        "tests/integration/test_sabotage_and_hook.py" not in found["src/gauntlet/mutation_check.py"]
+        "tests/integration/test_sabotage_and_hook.py"
+        not in found["src/gauntlet/gate/testing/mutation_check.py"]
     )
     assert (
         "tests/integration/test_mutation_integration.py"
-        not in found["src/gauntlet/mutation_check.py"]
+        not in found["src/gauntlet/gate/testing/mutation_check.py"]
     )
     assert "tests/unit/test_linters.py" in found["src/gauntlet/gate/static/linters.py"]
-    assert "tests/unit/test_mutation.py" in found["src/gauntlet/mutation_check.py"]
+    assert "tests/unit/test_mutation.py" in found["src/gauntlet/gate/testing/mutation_check.py"]
     assert (
         found["src/gauntlet/gate/sabotage.py"][0] == "tests/integration/test_sabotage_and_hook.py"
     )
@@ -1197,7 +1198,7 @@ def test_recheck_boundary_conditions_and_dynamic_worker_cap(
     from collections.abc import Callable
 
     from gauntlet.gate.gate_checks import Timed
-    from gauntlet.suite_reports import Case, Report
+    from gauntlet.gate.testing.suite_reports import Case, Report
 
     trees, tree = one_tree(tmp_path)
     t1 = mutation_check.Target("src/a.ts", "a", ("tests/a.spec.ts",), (), ())
@@ -1269,7 +1270,7 @@ def test_recheck_dynamic_worker_cap_and_kill_files_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from gauntlet.gate.gate_checks import Timed
-    from gauntlet.suite_reports import Case, Report
+    from gauntlet.gate.testing.suite_reports import Case, Report
 
     # mutate() uses raw_line for dynamic recheck worker cap and falls back to target.tests
     # when Outcome.kill_files is empty.
@@ -1360,9 +1361,9 @@ def test_survived_outcome_with_tree_skips_recheck(
 def test_recheck_executed_files_and_false_fail_safeguard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from gauntlet import mutation_trees
     from gauntlet.gate.gate_checks import Timed
-    from gauntlet.suite_reports import Case, Report
+    from gauntlet.gate.testing import mutation_trees
+    from gauntlet.gate.testing.suite_reports import Case, Report
 
     def _no_clean(*_args: object) -> None:
         return None
@@ -1562,7 +1563,7 @@ _ST_TEXT = "m0 m1\n"
 def _st_trees(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deadline: float = 600.0, solo: bool = True
 ) -> mutation_check.Trees:
-    from gauntlet import mutation_trees
+    from gauntlet.gate.testing import mutation_trees
 
     def _no_clean(*_args: object) -> None:
         return None
@@ -1599,7 +1600,7 @@ def _st_target(stages: tuple[tuple[str, ...], ...], count: int = 2) -> mutation_
 
 
 def _st_report(tests: Sequence[str], failing: Sequence[str] = ()) -> Ran:
-    from gauntlet.suite_reports import Case, Report
+    from gauntlet.gate.testing.suite_reports import Case, Report
 
     cases = tuple(
         Case(t, "t", "t", "failed" if t in failing else "passed", "boom" if t in failing else "")
@@ -1700,7 +1701,7 @@ def test_baselines_are_not_shared_across_command_lines_and_waits_end_with_the_ti
 def test_a_stage_that_cannot_judge_a_mutant_mid_target_fails_it_unapprovably(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from gauntlet.anticheat import Scope
+    from gauntlet.gate.testing.anticheat import Scope
 
     trees = _st_trees(tmp_path, monkeypatch)
     target = _st_target((("t/a.spec",), ("t/b.spec",)))
@@ -1817,7 +1818,7 @@ def test_a_hang_with_exactly_its_limit_left_kills_the_mutant(
 def test_only_the_unjudged_mutants_of_a_target_count_as_not_tested(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from gauntlet.anticheat import Scope
+    from gauntlet.gate.testing.anticheat import Scope
 
     trees = _st_trees(tmp_path, monkeypatch)
     target = _st_target((("t/a.spec",),), count=3)
@@ -1844,7 +1845,7 @@ _RC_OTHER = "tests/b.spec.ts"
 
 def _rc_report(cases: Sequence[tuple[str, str]], files: Sequence[str] | None = None) -> Ran:
     """A recheck run whose report holds a test of each (spec, status) of `cases`."""
-    from gauntlet.suite_reports import Case, Report
+    from gauntlet.gate.testing.suite_reports import Case, Report
 
     tests = tuple(
         Case(spec, "t", "t", found, "boom" if found == "failed" else "") for spec, found in cases

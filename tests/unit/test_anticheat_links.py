@@ -5,7 +5,7 @@ and `no-suppressions` scans a source link only through a file of the repository.
 import json
 from pathlib import Path
 
-from gauntlet import anticheat
+from gauntlet.gate.testing import anticheat
 from tests.conftest import JS_FILES, Repo, Result, RunCli
 from tests.stories import BRANCH, SAMPLES, approve, only, publish, sha256, story
 

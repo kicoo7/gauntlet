@@ -3,11 +3,11 @@ needs. The tier is information for the people who review: it never fails the gat
 
 from dataclasses import dataclass
 
-from gauntlet import anticheat
-from gauntlet.anticheat import Scope
 from gauntlet.core.errors import UsageError
 from gauntlet.gate.gate_checks import matches_any
 from gauntlet.gate.static import rules
+from gauntlet.gate.testing import anticheat
+from gauntlet.gate.testing.anticheat import Scope
 
 REVIEW = {
     0: "docs only, no review needed beyond a glance",

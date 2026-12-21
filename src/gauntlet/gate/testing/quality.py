@@ -8,16 +8,16 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import cast
 
-from gauntlet import coverage_checks, suite_runs
-from gauntlet.anticheat import Scope
 from gauntlet.core.config import Config
-from gauntlet.coverage_checks import NoReport
-from gauntlet.coverage_reports import Coverage
 from gauntlet.gate import related
 from gauntlet.gate.baseline import Baseline
 from gauntlet.gate.gate_checks import Result
 from gauntlet.gate.static import dep_audit, dep_checks, type_checks
-from gauntlet.suite_runs import Run
+from gauntlet.gate.testing import coverage_checks, suite_runs
+from gauntlet.gate.testing.anticheat import Scope
+from gauntlet.gate.testing.coverage_checks import NoReport
+from gauntlet.gate.testing.coverage_reports import Coverage
+from gauntlet.gate.testing.suite_runs import Run
 
 TYPES = type_checks.NAME
 DEPS = dep_checks.NAME

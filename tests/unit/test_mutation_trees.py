@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import mutation_trees
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
+from gauntlet.gate.testing import mutation_trees
 
 DEPS = ("node_modules", ".venv")
 CORE = "packages/core/src/discount.ts"

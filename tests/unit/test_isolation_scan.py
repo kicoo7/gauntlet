@@ -5,7 +5,7 @@ import pytest
 
 from gauntlet.core.config import Config
 from gauntlet.gate.ast_engine import ParseError
-from gauntlet.isolation_scan import READS_SOURCE, RUNS_GIT, Finding, scan
+from gauntlet.gate.testing.isolation_scan import READS_SOURCE, RUNS_GIT, Finding, scan
 
 
 def found(path: str, source: str) -> list[tuple[str, int, str]]:

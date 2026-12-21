@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import scenarios
 from gauntlet.core import config, git_ops, workers
 from gauntlet.gate import ast_engine, gate_checks
 from gauntlet.gate.gate_checks import Context
-from gauntlet.suite_reports import Report
+from gauntlet.gate.testing import scenarios
+from gauntlet.gate.testing.suite_reports import Report
 from tests.conftest import Repo, Result, RunCli, check_lines, trees
 from tests.stories import plan_text
 
