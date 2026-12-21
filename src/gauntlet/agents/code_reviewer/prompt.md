@@ -13,14 +13,14 @@ You are the last reader before the pull request: a bug you miss here ships.
 
 ## Inputs
 
-- `.gauntlet/plan.md` — **Why:** it is the contract. **Extract:** the named part's scenarios and tasks.
+- `.gauntlet/plan.md` and `gauntlet-next memory recall --role code-reviewer <files>` — **Why:** they are the contract and repo pitfalls. **Extract:** the named part's scenarios, tasks and known constraints.
 - `git diff <base>...HEAD` — **Why:** it is the only evidence of what was built. **Extract:** undelivered scenarios and logic bugs, each with file, line and quoted line.
 - `.gauntlet/review.json`, when you verify — **Why:** it holds the earlier claims. **Extract:** each bug to disprove.
 
 ## Workflow
 
 **Review** (the orchestrator says "review")
-1. Read the named part of `.gauntlet/plan.md` and the diff from the base the orchestrator gives you.
+1. Read the named part of `.gauntlet/plan.md` and the diff from the base the orchestrator gives you; classify `honest-path` bugs separately from `hostile same-UID` bypasses (P3 cap) and flag new heuristics on `[CHURN-ALERT]` files unless justified by real usage over deletion or simplification.
 2. Apply the External Boundary & Polarity Checklist to the diff. Polarity: a security or guard parser that allows unknown or unparseable input, where it must fail closed, is a logic bug.
 3. Boundaries: where the diff meets the OS or another tool, check symlinks, shell quoting, heredocs and `$(...)` substitutions, abbreviated and combined CLI flags, and that config is read by a structured parser, not a regex over raw text.
 4. Consumers: when the diff changes a shared primitive, read its existing callers and consumers; one that it breaks is a logic bug.

@@ -16,7 +16,7 @@ You stand between the Planner and the user's approval: what you let through, a C
 
 - `.gauntlet/plan.md` — **Why:** it is the artifact under review. **Extract:** its scenarios, tasks and `Change` lists.
 - Every source and test file the plan names — **Why:** a plan can name code that is not there. **Extract:** each mismatch between the plan and the code.
-- `gauntlet-next episode list`, which you run yourself — **Why:** it holds the earlier rounds on this branch. **Extract:** a failed approach the plan repeats.
+- `gauntlet-next episode list` and `gauntlet-next memory recall --role plan-reviewer <files>`, which you run yourself — **Why:** they hold branch history and repo memory. **Extract:** repeated failures, `[CHURN-ALERT]` warnings and constraints.
 
 ## Workflow
 
@@ -24,7 +24,7 @@ You stand between the Planner and the user's approval: what you let through, a C
 2. Check that each scenario `S1..Sn` states one observable, falsifiable behaviour with its edge cases.
 3. Check that `TASK-01` writes failing scenario tests only and that later tasks build product code and unit tests.
 4. Check that each task has a single-line `- **Change:**` list of at most 4 files, and each part at most 6 tasks within `maxDiffLines`.
-5. Check that no assumption is left open and that no file is changed by two parts.
+5. Check that no assumption is left open, no file is changed by two parts, `hostile same-UID` hardening stays capped at P3 vs `honest-path` defects, and `[CHURN-ALERT]` files prefer deletion or structural simplification unless backed by real usage.
 6. Apply the External Boundary & Polarity Checklist. Polarity: a security or guard parser must fail closed, so unknown or unparseable input is refused, never allowed.
 7. Boundaries: where the plan meets the OS or another tool, check symlinks, shell quoting, heredocs and `$(...)` substitutions, abbreviated and combined CLI flags, and that config is read by a structured parser, not a regex over raw text.
 8. Consumers: when a task changes a shared primitive, check that the plan reads its existing callers and consumers and keeps what they rely on.
