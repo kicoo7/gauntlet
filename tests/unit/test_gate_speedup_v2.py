@@ -12,16 +12,16 @@ from typing import NamedTuple, cast
 
 import pytest
 
-from gauntlet import mutation_check, quality, scenarios, suite_runs, unit_repeat
-from gauntlet.anticheat import Scope
 from gauntlet.core import config, workers
 from gauntlet.gate import ast_engine, gate, gate_checks, harden, related
 from gauntlet.gate.baseline import BaseImports, Baseline, BaseTests, BaseTypes
 from gauntlet.gate.gate_checks import Context, Groups, Timed
 from gauntlet.gate.protocol import locks, plan_checks
 from gauntlet.gate.static import dep_audit, dep_checks, linters, type_checks
-from gauntlet.mutation_check import Ran, Target, Trees
-from gauntlet.suite_reports import Case, Report
+from gauntlet.gate.testing import mutation_check, quality, scenarios, suite_runs, unit_repeat
+from gauntlet.gate.testing.anticheat import Scope
+from gauntlet.gate.testing.mutation_check import Ran, Target, Trees
+from gauntlet.gate.testing.suite_reports import Case, Report
 from tests.conftest import Repo, RunCli
 from tests.stories import BRANCH, only, plan_text, publish, story, write_plan
 from tests.tools import RUNNER, settings
@@ -537,7 +537,7 @@ def _staged_target(
 def _staged_trees(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int = 1, deadline: float = 600.0
 ) -> Trees:
-    from gauntlet import mutation_trees
+    from gauntlet.gate.testing import mutation_trees
 
     def _no_clean(*_args: object) -> None:
         return None

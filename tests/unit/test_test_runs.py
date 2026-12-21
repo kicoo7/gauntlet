@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import suite_runs
+from gauntlet.gate.testing import suite_runs
 from tests.conftest import Repo, Result, RunCli, check_lines
 from tests.stories import checks, only, publish, story
 from tests.tools import RUNNER, lines, settings

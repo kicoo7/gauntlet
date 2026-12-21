@@ -5,8 +5,8 @@ from typing import cast
 
 import pytest
 
-from gauntlet import unit_repeat
-from gauntlet.suite_reports import Case, LoadError, Report
+from gauntlet.gate.testing import unit_repeat
+from gauntlet.gate.testing.suite_reports import Case, LoadError, Report
 from tests.conftest import Repo, RunCli
 from tests.stories import checks, only, publish, story
 from tests.tools import RUNNER, lines, settings
@@ -270,7 +270,7 @@ def test_unit_repeat_uses_cached_files_and_graph_and_runs_all_passes(
     from gauntlet.core import config
     from gauntlet.gate import gate_checks, related
     from gauntlet.gate.static import dep_checks
-    from gauntlet.suite_reports import Case, Report
+    from gauntlet.gate.testing.suite_reports import Case, Report
 
     cmd = "pytest -q --junitxml={out} {tests}"
     publish(python_repo, settings(commands={"scenarioTest": cmd}, repeatCount=3))

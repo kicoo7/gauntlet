@@ -1,7 +1,7 @@
 """Which files the `test-isolation` check scans, and how it treats a test file that does not
 parse on the branch or on the base commit."""
 
-from gauntlet import anticheat
+from gauntlet.gate.testing import anticheat
 from tests.conftest import Repo, RunCli
 from tests.stories import only, publish, story
 

@@ -12,14 +12,14 @@ from typing import cast
 
 import pytest
 
-from gauntlet import scenarios
 from gauntlet.core import git_ops, workers
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
 from gauntlet.gate import baseline, gate, gate_checks, harden
 from gauntlet.gate.protocol.plan import Absent
 from gauntlet.gate.protocol.plan_checks import Story
-from gauntlet.quality import Session
+from gauntlet.gate.testing import scenarios
+from gauntlet.gate.testing.quality import Session
 from tests.conftest import Repo, Result, RunCli, check_lines
 from tests.stories import caps_line
 

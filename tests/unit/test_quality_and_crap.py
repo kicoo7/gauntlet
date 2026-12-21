@@ -6,12 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import coverage_checks, quality
 from gauntlet.core import config
-from gauntlet.coverage_checks import NoReport, Row, Score
-from gauntlet.coverage_reports import Coverage
 from gauntlet.gate import ast_engine, gate, gate_checks
 from gauntlet.gate.ast_engine import Function
+from gauntlet.gate.testing import coverage_checks, quality
+from gauntlet.gate.testing.coverage_checks import NoReport, Row, Score
+from gauntlet.gate.testing.coverage_reports import Coverage
 from tests.conftest import Repo, Result, RunCli, check_lines
 from tests.stories import checks, only, plan_text, publish, story, write_plan
 from tests.tools import COVERAGE, lines, settings
@@ -998,13 +998,13 @@ def test_promoted_from_edges_session_cache_and_bridge_fallback(
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    from gauntlet import coverage_checks, quality
-    from gauntlet.anticheat import Scope
     from gauntlet.core import config
     from gauntlet.gate import gate_checks
     from gauntlet.gate.ast_engine import Edge
     from gauntlet.gate.baseline import BaseImports, Baseline, BaseTests, BaseTypes
     from gauntlet.gate.static import dep_checks
+    from gauntlet.gate.testing import coverage_checks, quality
+    from gauntlet.gate.testing.anticheat import Scope
 
     # 1. promoted_from_edges skips tests, support, and story seeds; BFS stops at tests and cycles.
     edges = (
