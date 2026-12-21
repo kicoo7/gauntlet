@@ -84,6 +84,7 @@ _LOAD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 _LINK_HINT = " (add gitignored generated files to linkPaths in .gauntlet.json if needed)"
+_PYTEST_CONTINUE = "--continue-on-collection-errors"
 
 
 class _NoReport(Exception):
@@ -338,6 +339,14 @@ def _copy_tests(context: Context, tree: Path, promoted: frozenset[str]) -> None:
             ) from error
 
 
+def _base_env(context: Context, tree: Path) -> dict[str, str]:
+    env = git_ops.tree_env(context.root, tree, context.settings.dep_dirs)
+    existing = env.get("PYTEST_ADDOPTS", os.environ.get("PYTEST_ADDOPTS", "")).strip()
+    if _PYTEST_CONTINUE in existing.split():
+        return env
+    return {**env, "PYTEST_ADDOPTS": f"{existing} {_PYTEST_CONTINUE}".strip()}
+
+
 def _base_report(context: Context, line: str, promoted: frozenset[str]) -> tuple[Report, Path]:
     name = f"gate-{context.base[:12]}-{secrets.token_hex(3)}"
     settings = context.settings
@@ -353,7 +362,7 @@ def _base_report(context: Context, line: str, promoted: frozenset[str]) -> tuple
                 tree,
                 "the base commit",
                 "base",
-                git_ops.tree_env(context.root, tree, settings.dep_dirs),
+                _base_env(context, tree),
             ),
             tree,
         )
@@ -381,6 +390,7 @@ def _run_locked_tree(
     promoted: frozenset[str],
     side: str,
     tag: str,
+    on_base: bool = False,
 ) -> tuple[Report, Path]:
     settings = context.settings
     name = f"gate-{tag}-{secrets.token_hex(3)}"
@@ -394,17 +404,12 @@ def _run_locked_tree(
         rule_config = _is_rule_config(context.root)
         gone = sorted(p for p in present - lock_files if not rule_config(p))
         git_ops.rewind_files(tree, lock_sha, gone, sorted(lock_files))
-        return (
-            _run(
-                context,
-                line,
-                tree,
-                side,
-                tag,
-                git_ops.tree_env(context.root, tree, settings.dep_dirs),
-            ),
-            tree,
+        env = (
+            _base_env(context, tree)
+            if on_base
+            else git_ops.tree_env(context.root, tree, settings.dep_dirs)
         )
+        return (_run(context, line, tree, side, tag, env), tree)
     finally:
         git_ops.remove_tree(context.root, name, settings.dep_dirs)
 
@@ -526,6 +531,7 @@ def _run_group(
         effective,
         "the base commit",
         f"base-{lock_sha[:8]}",
+        on_base=True,
     )
     return head, _base(base_report, context, product_changed, product_added, effective, base_tree)
 
