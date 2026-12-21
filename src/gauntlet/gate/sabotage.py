@@ -33,18 +33,18 @@ from gauntlet import (
     linters,
     mutation_check,
     mutation_trees,
-    plan_checks,
     suppressions,
     unit_repeat,
 )
-from gauntlet import plan as plan_file
 from gauntlet.anticheat import BaseTestFile, BaseTests, Scope
 from gauntlet.core import atomic, git_ops
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
 from gauntlet.gate import ast_engine, gate_checks
 from gauntlet.gate.gate_checks import Context, Result, matches_any
-from gauntlet.plan_checks import Story
+from gauntlet.gate.protocol import plan as plan_file
+from gauntlet.gate.protocol import plan_checks
+from gauntlet.gate.protocol.plan_checks import Story
 
 CACHE_FILE = "sabotage.json"
 CORE_CHECKS: tuple[str, ...] = (

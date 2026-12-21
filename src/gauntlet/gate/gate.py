@@ -9,17 +9,7 @@ from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import NamedTuple
 
-from gauntlet import (
-    anticheat,
-    conventions,
-    linters,
-    locks,
-    plan_checks,
-    quality,
-    review_quotes,
-    scenarios,
-)
-from gauntlet import plan as plan_file
+from gauntlet import anticheat, conventions, linters, quality, scenarios
 from gauntlet.agents.shared import contracts
 from gauntlet.anticheat import Scope
 from gauntlet.core import approvals, brand, caps, git_ops, workers
@@ -29,10 +19,12 @@ from gauntlet.core.config import Config
 from gauntlet.gate import baseline, gate_checks, harden, sabotage, tiers
 from gauntlet.gate.baseline import Baseline
 from gauntlet.gate.gate_checks import Context, Result
+from gauntlet.gate.protocol import locks, plan_checks, review_quotes
+from gauntlet.gate.protocol import plan as plan_file
+from gauntlet.gate.protocol.plan import Absent, Plan
+from gauntlet.gate.protocol.plan_checks import Story
 from gauntlet.gate.tiers import Tier
 from gauntlet.memory import gate_runs
-from gauntlet.plan import Absent, Plan
-from gauntlet.plan_checks import Story
 from gauntlet.quality import Session
 
 LINT = "lint"

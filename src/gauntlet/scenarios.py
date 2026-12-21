@@ -7,8 +7,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
-from gauntlet import locks, rules, suite_reports
-from gauntlet import plan as plan_file
+from gauntlet import rules, suite_reports
 from gauntlet.core import git_ops
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
@@ -23,8 +22,10 @@ from gauntlet.gate.gate_checks import (
     tail,
     test_support_imports,
 )
-from gauntlet.plan import PASSES_ON_BASE, Absent, Plan, Scenario
-from gauntlet.plan_checks import Story
+from gauntlet.gate.protocol import locks
+from gauntlet.gate.protocol import plan as plan_file
+from gauntlet.gate.protocol.plan import PASSES_ON_BASE, Absent, Plan, Scenario
+from gauntlet.gate.protocol.plan_checks import Story
 from gauntlet.suite_reports import Case, LoadError, Report
 
 NAME = "scenarios"
