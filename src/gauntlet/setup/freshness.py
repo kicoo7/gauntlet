@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from gauntlet.core import git_ops
+from gauntlet.core import atomic, git_ops
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
 from gauntlet.gate import check_files, manifests
@@ -442,3 +442,49 @@ def run(root: Path, settings: Config, as_json: bool, clock: Callable[[], float] 
     else:
         print("\n".join(map(secret_scan.redact_secrets, report.lines())))
     return report.next_step
+
+
+@dataclass(frozen=True)
+class ScanRecord:
+    """What `record_scan` wrote to `<git-common-dir>/gauntlet/last_scan`."""
+
+    head: str
+    recorded_at: str
+
+    def as_json(self) -> dict[str, str]:
+        return {"head": self.head, "recordedAt": self.recorded_at}
+
+    def line(self) -> str:
+        return f"recorded scan at {self.head} ({self.recorded_at})"
+
+
+def _format_utc(now: float) -> str:
+    return datetime.fromtimestamp(int(now), UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def record_scan(root: Path, now: float) -> ScanRecord:
+    """Validate setup state and atomically write `<HEAD> <UTC ISO-8601>\n` to `last_scan`."""
+    head = _head(root)
+    scanned = scanned_commit(root)
+    if scanned is None:
+        raise UsageError(
+            f"this repository has no {SETUP_FILE}",
+            "run the gauntlet-setup skill first to set up this repository",
+        )
+    broken = _unusable(root, scanned, head)
+    if broken is not None:
+        raise UsageError(
+            broken.detail,
+            f"run the gauntlet-setup skill to refresh {SETUP_FILE} for this history",
+        )
+    recorded_at = _format_utc(now)
+    path = git_ops.state_dir(root) / LAST_SCAN
+    atomic.write(path, f"{head} {recorded_at}\n")
+    return ScanRecord(head, recorded_at)
+
+
+def run_record_scan(root: Path, as_json: bool, clock: Callable[[], float] = time.time) -> str:
+    """Write `last_scan` for HEAD, print the record, and return the next step."""
+    record = record_scan(root, clock())
+    print(json.dumps(record.as_json()) if as_json else record.line())
+    return "run gauntlet-next check-freshness to verify setup is fresh"

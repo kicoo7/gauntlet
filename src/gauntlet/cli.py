@@ -267,6 +267,12 @@ def _check_freshness(args: argparse.Namespace) -> Outcome:
     return Outcome(EXIT_OK, freshness.run(root, config.load(root), args.json))
 
 
+def _record_scan(args: argparse.Namespace) -> Outcome:
+    root = config.repo_root()
+    config.load(root)
+    return Outcome(EXIT_OK, freshness.run_record_scan(root, args.json))
+
+
 def _hook_api(args: argparse.Namespace) -> Outcome:
     print(HOOK_API)
     return Outcome(EXIT_OK, f"install only hooks written for hook API {HOOK_API}")
@@ -295,6 +301,7 @@ _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "guard": lambda args: Outcome(*guard.run(args)),
     "init-scan": _init_scan,
     "check-freshness": _check_freshness,
+    "record-scan": _record_scan,
     "install-agents": lambda args: Outcome(*installer.run(args)),
     "hook-api": _hook_api,
     "version": _version,
@@ -498,6 +505,13 @@ def build_parser() -> argparse.ArgumentParser:
     _add_json_option(
         commands.add_parser(
             "check-freshness", help="say whether setup still describes the code, writing nothing"
+        )
+    )
+    _add_json_option(
+        commands.add_parser(
+            "record-scan",
+            help="record HEAD and the current UTC time in last_scan after a clean setup refresh",
+            allow_abbrev=False,
         )
     )
     installer.add_arguments(
