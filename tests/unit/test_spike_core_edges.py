@@ -343,3 +343,29 @@ def test_finish_removes_unrecorded_leftover_dir_and_rejects_errors(
     assert res == spike.FinishResult(rec, worktree_removed=True, branch_deleted=True)
     assert not os.path.lexists(rec.worktree)
     assert not git_ops.trees_dir(repo.root).exists()
+
+
+def test_start_rollback_calls_clear_deps_before_removing_worktree(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.story_branch("feat/rollback-deps")
+    settings = config.load(repo.root)
+    expected_tree = git_ops.tree_path(repo.root, "spike-clear-spy")
+    cleared: list[Path] = []
+    real_clear_deps = git_ops.clear_deps
+
+    def spy_clear_deps(root: Path, tree: Path, dep_dirs: Sequence[str]) -> list[Path]:
+        cleared.append(tree)
+        return real_clear_deps(root, tree, dep_dirs)
+
+    def fail_copy(root: Path, tree: Path, link_paths: Sequence[str]) -> list[str]:
+        del root, tree, link_paths
+        raise OSError("copy fail")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(git_ops, "clear_deps", spy_clear_deps)
+        mp.setattr(git_ops, "copy_local", fail_copy)
+        with pytest.raises(UsageError, match="copy fail"):
+            spike.start(repo.root, settings, "clear-spy")
+    assert cleared == [expected_tree]
+    assert not os.path.lexists(expected_tree)

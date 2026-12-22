@@ -208,9 +208,8 @@ def _check_git_conflicts(root: Path, spike_branch: str, tree: Path) -> None:
 
 
 def _rollback_start(root: Path, tree: Path, spike_branch: str, dep_dirs: Sequence[str]) -> None:
-    if tree.is_dir() and not tree.is_symlink():
-        with suppress(UsageError, OSError):
-            git_ops.clear_deps(root, tree, dep_dirs)
+    with suppress(UsageError, OSError):
+        git_ops.clear_deps(root, tree, dep_dirs)
     with suppress(UsageError, OSError):
         _remove_worktree(root, tree)
     with suppress(UsageError):
