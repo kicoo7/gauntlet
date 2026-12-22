@@ -15,6 +15,7 @@ This repository is under construction. Until the first release the command is in
 |---|---|
 | `gauntlet-next tree create [--ref <ref>] [--name <name>]` | Checks a commit out as a throwaway git worktree, links the checkout's dependency folders into it, copies the checkout's `linkPaths` into it and prints its path (plus an `export` line on stderr when a Python virtual environment is linked, to isolate `uv` and editable imports). Without `--ref` it takes the commit where the branch left `origin/<defaultBranch>`. The `gate-` and `baseline-` prefixes are reserved for the gate's own managed trees (swept automatically on startup when their owning process has died). |
 | `gauntlet-next tree remove <name>` | Deletes that tree and its git worktree record. Dependency links are unlinked first, so the folders they lead to are never touched. |
+| `gauntlet-next spike start\|status\|finish ...` | Creates a throwaway discovery spike worktree (`spike/<slug>`), inspects its budget status, and tears it down while logging a structured `kind: "spike"` episode (`--summary`, `--summary-file`, or `--abort`). |
 | `gauntlet-next gate [--base <ref>] [--only <check>] [--part <n>] [--fast] [--json] [--no-baseline-cache] [--hook]` | Runs the checks described under [The gate](#the-gate) on a story branch and prints one line per check. With `--hook`, runs a fast staged-file pre-commit check against `HEAD`. |
 | `gauntlet-next sabotage [--json] [--force]` | Plants controlled violations in a throwaway worktree and verifies that each covered gate check catches its defect, caching the proof per `(version, configHash)`. |
 | `gauntlet-next lock tests [--base <ref>]` | Records the scenario tests as they are now, before any product code is written. See [Locked scenario tests](#locked-scenario-tests). |
@@ -74,6 +75,9 @@ Gauntlet reads `.gauntlet.json` from the root of the repository it runs in. Ever
 | `memory` | `{"maxRepeats": 2, "maxPlanRounds": 2, "digestChars": 3200, "handoffChars": 3200}` | Loop, plan-round, digest, and handoff-summary caps read from the base commit. See [Episodes and receipts](#episodes-and-receipts) |
 | `setupMaxAgeDays` | `3` | Days since setup ran after which changed source files make setup stale. See [The freshness check](#the-freshness-check) |
 | `protocol` | `{"receipts": "agent"}` | Role-receipt mode (`agent` or `hooks`) read from the base commit; an install record always activates `hooks`. See [The role checks](#the-role-checks) |
+| `spikeMaxMinutes` | `10` | Time budget in minutes for one discovery spike worktree |
+| `spikeMaxTurns` | `15` | Turn cap for one discovery spike subagent |
+| `spikeMaxProbes` | `3` | Maximum probe iterations in one discovery spike |
 
 Keys Gauntlet does not know are kept. A value of the wrong type stops the command with a message that names the key. A key named `model` or `models` is refused: a repository never pins a model.
 
@@ -89,7 +93,7 @@ A tree holds the files of its commit, so a file that git ignores is missing ther
 
 | Check | Passes when |
 |---|---|
-| `clean-tree` | No tracked file has uncommitted changes, no untracked file exists that git does not ignore, and none of Gauntlet's local `.gauntlet/` paths are tracked by git |
+| `clean-tree` | No tracked file has uncommitted changes, no untracked file exists that git does not ignore, none of Gauntlet's local `.gauntlet/` paths are tracked by git, and no discovery spike is open for the current branch |
 | `secrets` | No added line holds a credential |
 | `no-skip-only` | No changed test file has a newly focused or skipped test |
 | `no-suppressions` | No changed source file has more of a suppression marker than on the base commit |

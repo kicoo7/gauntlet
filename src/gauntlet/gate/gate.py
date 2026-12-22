@@ -322,6 +322,12 @@ _DETAIL_FIXES: tuple[tuple[str, Callable[[str], bool], str], ...] = (
         "remove the tracked local Gauntlet paths with git rm --cached and commit that",
     ),
     (
+        "clean-tree",
+        lambda detail: detail.startswith(gate_checks.OPEN_SPIKE_PREFIX),
+        "finish or abort the open discovery spike named by the failing '{name}' check "
+        "(run gauntlet-next spike finish <slug> --summary <findings> or --abort)",
+    ),
+    (
         linters.NAME,
         lambda detail: linters.MISSING_NOTE in detail,
         "install the missing configured linter the failing '{name}' check names",

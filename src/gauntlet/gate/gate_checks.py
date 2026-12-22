@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 from subprocess import Popen
 from typing import IO, Literal, NamedTuple
 
-from gauntlet.core import git_ops
+from gauntlet.core import git_ops, spike
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
 
@@ -638,23 +638,44 @@ def tail(output: str, lines: int = TAIL_LINES) -> str:
     return "\n".join(output.splitlines()[-lines:])
 
 
+OPEN_SPIKE_PREFIX = "open discovery spike on this branch:"
+
+
+def _named_list(paths: Sequence[str]) -> str:
+    more = f", and {len(paths) - NAMED_FILES} more" if len(paths) > NAMED_FILES else ""
+    return f"{', '.join(paths[:NAMED_FILES])}{more}"
+
+
+def _tracked_local_failure(tracked: Sequence[str]) -> Result:
+    cmd_paths = " ".join(shlex.quote(p) for p in tracked[:NAMED_FILES])
+    return Result(
+        "clean-tree",
+        "fail",
+        f"local Gauntlet path is tracked by git: {_named_list(tracked)}: "
+        f"run git rm --cached {cmd_paths} and commit that",
+    )
+
+
+def _open_spike_failure(active: Sequence[spike.SpikeRecord]) -> Result:
+    slugs = ", ".join(r.slug for r in active)
+    return Result(
+        "clean-tree",
+        "fail",
+        f"{OPEN_SPIKE_PREFIX} {slugs}; "
+        f"run gauntlet-next spike finish {active[0].slug} --summary <findings> (or --abort)",
+    )
+
+
 def clean_tree(context: Context) -> Result:
     names = git_ops.uncommitted(context.root)
     if names:
-        more = f", and {len(names) - NAMED_FILES} more" if len(names) > NAMED_FILES else ""
-        shown = ", ".join(names[:NAMED_FILES])
-        return Result("clean-tree", "fail", f"uncommitted or untracked: {shown}{more}")
+        return Result("clean-tree", "fail", f"uncommitted or untracked: {_named_list(names)}")
     tracked = git_ops.tracked_local_paths(context.root)
     if tracked:
-        more = f", and {len(tracked) - NAMED_FILES} more" if len(tracked) > NAMED_FILES else ""
-        shown = ", ".join(tracked[:NAMED_FILES])
-        cmd_paths = " ".join(shlex.quote(p) for p in tracked[:NAMED_FILES])
-        return Result(
-            "clean-tree",
-            "fail",
-            f"local Gauntlet path is tracked by git: {shown}{more}: "
-            f"run git rm --cached {cmd_paths} and commit that",
-        )
+        return _tracked_local_failure(tracked)
+    active = spike.active_for_branch(context.root, git_ops.current_branch(context.root))
+    if active:
+        return _open_spike_failure(active)
     return Result("clean-tree", "pass", "nothing uncommitted or untracked")
 
 
