@@ -95,6 +95,7 @@ def test_s2_spike_start_creates_isolated_worktree_state_and_rollback(
     }
 
     # Partial setup failure on a second story branch must roll back worktree, shim, deps, branch.
+    (repo.root / ".git" / "hooks" / "post-checkout").unlink()
     repo.story_branch("feat/spike-rollback")
     fail_tree = git_ops.tree_path(repo.root, "spike-probe-fail")
     fail_shim = fail_tree.parent / f".{fail_tree.name}.py"
