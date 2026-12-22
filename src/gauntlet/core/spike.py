@@ -187,9 +187,7 @@ def _story_branch(root: Path, settings: config.Config) -> str:
     return branch
 
 
-def _check_conflicts(
-    root: Path, records: Mapping[str, SpikeRecord], slug: str, story: str, tree: Path
-) -> None:
+def _check_record_conflicts(records: Mapping[str, SpikeRecord], slug: str, story: str) -> None:
     if slug in records:
         fix = f"run gauntlet-next spike finish {slug} first"
         raise UsageError(f"a discovery spike named '{slug}' is already active", fix)
@@ -198,7 +196,9 @@ def _check_conflicts(
             fix = f"run gauntlet-next spike finish {existing.slug} first"
             msg = f"story branch '{story}' already has active spike '{existing.slug}'"
             raise UsageError(msg, fix)
-    spike_branch = f"{BRANCH_PREFIX}{slug}"
+
+
+def _check_git_conflicts(root: Path, spike_branch: str, tree: Path) -> None:
     if _branch_exists(root, spike_branch):
         msg = f"branch '{spike_branch}' already exists"
         raise UsageError(msg, f"delete '{spike_branch}' or use another slug")
@@ -248,7 +248,8 @@ def start(root: Path, settings: config.Config, slug: str) -> SpikeRecord:
     path = spikes_file(root)
     with atomic.exclusive(path.with_name(LOCK_FILE)):
         records = _read(path)
-        _check_conflicts(root, records, slug, story, tree)
+        _check_record_conflicts(records, slug, story)
+        _check_git_conflicts(root, f"{BRANCH_PREFIX}{slug}", tree)
         base = git_ops.git("rev-parse", "HEAD", cwd=root).strip()
         record = SpikeRecord(
             slug,
@@ -282,16 +283,21 @@ def _snapshot(record: SpikeRecord, at: float) -> SpikeStatus:
     )
 
 
+def _matches_status(record: SpikeRecord, root_real: Path | None, branch: str | None) -> bool:
+    if root_real is not None:
+        return record.worktree.resolve() == root_real
+    return branch in (record.story_branch, record.spike_branch)
+
+
 def status(root: Path, branch: str | None) -> tuple[SpikeStatus, ...]:
     """Return read-only status for `branch`, matching worktree path when detached."""
-    records = _read(spikes_file(root)).values()
-    if branch is None:
-        root_real = root.resolve()
-        matched = [r for r in records if r.worktree.resolve() == root_real]
-    else:
-        matched = [r for r in records if branch in (r.story_branch, r.spike_branch)]
+    root_real = root.resolve() if branch is None else None
     at = state.now()
-    return tuple(_snapshot(record, at) for record in matched)
+    return tuple(
+        _snapshot(r, at)
+        for r in _read(spikes_file(root)).values()
+        if _matches_status(r, root_real, branch)
+    )
 
 
 def _validate_worktree_for_finish(root: Path, tree: Path) -> None:
