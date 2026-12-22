@@ -13,7 +13,7 @@ from typing import Self, cast
 from gauntlet.core import atomic, caps, git_ops, state
 from gauntlet.core.errors import UsageError
 from gauntlet.memory import episodes, story
-from gauntlet.memory.episodes import Episode, Handoff, bad, req_obj
+from gauntlet.memory.episodes import Entry, Handoff, bad, req_obj
 
 MEMORY_REL = Path(".gauntlet", "memory")
 EPISODES_FILE, LESSONS_FILE, LOCK_FILE = "episodes.jsonl", "lessons.md", "repo-memory.lock"
@@ -198,7 +198,7 @@ def _changed_files(root: Path) -> tuple[str, ...]:
     )
 
 
-def _derive_outcome(items: Sequence[Episode | Handoff]) -> str:
+def _derive_outcome(items: Sequence[Entry]) -> str:
     handoffs = [x for x in items if isinstance(x, Handoff)]
     if not handoffs:
         return "pass"

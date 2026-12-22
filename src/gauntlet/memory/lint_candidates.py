@@ -15,7 +15,7 @@ from typing import NamedTuple, cast
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
 from gauntlet.gate.static import rules
-from gauntlet.memory.episodes import Episode, Handoff, verified
+from gauntlet.memory.episodes import Entry, Episode, Handoff, verified
 
 TOOL_ORDER = ("ruff", "oxlint", "ast-grep")
 MIN_EVIDENCE, MAX_CANDIDATES = 2, 10
@@ -126,17 +126,25 @@ class _Item(NamedTuple):
     checks: frozenset[str]
 
 
-def _item(x: Episode | Handoff) -> _Item | None:
-    """A code-reviewer rejection or a failed or blocked episode, as evidence; else None."""
-    if isinstance(x, Handoff):
-        if (x.role, x.verdict) != ("code-reviewer", "changes"):
-            return None
-        text, weight = x.summary, REVIEW_WEIGHT
-    elif x.outcome in ("fail", "blocked"):
+def _weight(text: str) -> int:
+    return CHECK_WEIGHT if _CHECK.search(text) else FAIL_WEIGHT
+
+
+def _evidence(x: Entry) -> tuple[str, int] | None:
+    if isinstance(x, Handoff) and (x.role, x.verdict) == ("code-reviewer", "changes"):
+        return x.summary, REVIEW_WEIGHT
+    if isinstance(x, Episode) and x.outcome in ("fail", "blocked"):
         text = f"{x.tried}\n{x.reason}"
-        weight = CHECK_WEIGHT if _CHECK.search(text) else FAIL_WEIGHT
-    else:
+        return text, _weight(text)
+    return None
+
+
+def _item(x: Entry) -> _Item | None:
+    """A code-reviewer rejection or a failed or blocked episode, as evidence; else None."""
+    found = _evidence(x)
+    if found is None:
         return None
+    text, weight = found
     checks = frozenset(word.lower() for word in _CHECK.findall(text))
     return _Item(text, weight, f"{x.branch}#p{x.part}", checks)
 
@@ -336,7 +344,7 @@ def _order(c: Candidate) -> tuple[int, int, int, int, str]:
     )
 
 
-def _groups(history: Iterable[Episode | Handoff]) -> list[_Group]:
+def _groups(history: Iterable[Entry]) -> list[_Group]:
     """The evidence items and hit summaries of each (tool, rule id) that `MIN_EVIDENCE` items or
     more name."""
     groups: dict[tuple[str, str], _Group] = {}
@@ -349,7 +357,7 @@ def _groups(history: Iterable[Episode | Handoff]) -> list[_Group]:
 
 
 def rank(
-    root: Path, settings: Config, history: Iterable[Episode | Handoff]
+    root: Path, settings: Config, history: Iterable[Entry]
 ) -> tuple[tuple[Candidate, ...], tuple[str, ...]]:
     """(the ranked candidates, the notes on configs that could not be read). A rule needs
     `MIN_EVIDENCE` items and must be listed in no config of its tool."""
