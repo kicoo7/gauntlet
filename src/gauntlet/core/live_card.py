@@ -24,16 +24,14 @@ def active(
     stream: TextIO | None = None, *, as_json: bool = False, env: Mapping[str, str] = os.environ
 ) -> bool:
     """True only for coloured TTYs in `hybrid` or `box` style."""
-    return (
-        brand.coloured(sys.stderr if stream is None else stream, as_json, env)
-        and brand.style(env) in LIVE_STYLES
-    )
+    target = sys.stderr if stream is None else stream
+    return brand.coloured(target, as_json, env) and brand.style(env) in LIVE_STYLES
 
 
 def _char_width(ch: str) -> int:
     if unicodedata.category(ch) in ("Mn", "Me", "Cf"):
         return 0
-    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") or ord(ch) >= 0x1F300 else 1
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") or ord(ch) >= 0x1F321 else 1
 
 
 def visible_width(text: str) -> int:
@@ -52,9 +50,10 @@ def _take_visible(chunk: str, remaining: int) -> tuple[str, int]:
     return "".join(out), remaining
 
 
-def _clamp_tokens(line: str, limit: int) -> str:
+def clamp_line(line: str, width: int) -> str:
+    """Clamp `line` to at most `width` visible columns, preserving ANSI SGR and closing reset."""
     parts: list[str] = []
-    remaining, ansi_open = limit, False
+    remaining, ansi_open = max(1, width), False
     for idx, token in enumerate(_ANSI_RE.split(line)):
         if idx % 2 == 1:
             ansi_open = token != brand.RESET
@@ -65,12 +64,6 @@ def _clamp_tokens(line: str, limit: int) -> str:
             if remaining == 0:
                 break
     return "".join((*parts, brand.RESET)) if ansi_open else "".join(parts)
-
-
-def clamp_line(line: str, width: int) -> str:
-    """Clamp `line` to at most `width` visible columns, preserving ANSI SGR and closing reset."""
-    limit = max(1, width)
-    return line if visible_width(line) <= limit else _clamp_tokens(line, limit)
 
 
 class LiveCard:
@@ -141,7 +134,7 @@ class LiveCard:
     def _loop(self) -> None:
         while not self._stop.wait(self._interval):
             with self._lock:
-                if not self._finished and self._pause_depth == 0:
+                if not self._finished:
                     self._frame += 1
                     self._draw_working_locked()
 

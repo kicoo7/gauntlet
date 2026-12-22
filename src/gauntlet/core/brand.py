@@ -4,6 +4,7 @@ terminal. It writes the ANSI codes by hand and imports nothing from gauntlet."""
 
 import os
 from collections.abc import Mapping, Sequence
+from functools import cache
 from typing import NamedTuple, TextIO
 
 SEPARATOR = " · "
@@ -33,12 +34,7 @@ ROLE_COLOURS: dict[str, str] = {
 STYLES = ("hybrid", "box", "mascot", "plain")
 MASCOT_COMMANDS = ("gate", "retro")
 
-
-def _pairs(spec: str) -> dict[str, str]:
-    return {k: v for k, _, v in (item.partition("=") for item in spec.split())}
-
-
-_ASCII_MAP: dict[int, int | str | None] = str.maketrans(
+_ASCII_MAP = str.maketrans(
     {
         "·": "-",
         "╭": "+",
@@ -51,27 +47,35 @@ _ASCII_MAP: dict[int, int | str | None] = str.maketrans(
         "╲": "\\",
     }
 )
-_ASCII_MAP.update(str.maketrans("├╠═•✓✗\u2013⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏", "++=*+x-|/-\\|/-\\|/", "\ufe0f"))
-_ASCII_MAP.update(
-    str.maketrans(
-        _pairs(
-            "\u2014=-- 🛠=[SETUP] 🛡=[PASS] 🚨=[FAIL] ✋=[ASK] 👉=[NEXT] 🧠=[PLAN] 🔬=[SPIKE] "
-            "🧐=[REVIEW] ⚒=[CODE] 🔍=[REVIEW] 📜=[RETRO] 🏆=[TROPHY] 🔒=[LOCK] 📝=[MEM] "
-            "⏱=[CAPS] 🧪=[SABOTAGE]"
-        )
-    )
+_EMOJI_SPEC = (
+    "\u2014=-- 🛠=[SETUP] 🛡=[PASS] 🚨=[FAIL] ✋=[ASK] 👉=[NEXT] 🧠=[PLAN] 🔬=[SPIKE] "
+    "🧐=[REVIEW] ⚒=[CODE] 🔍=[REVIEW] 📜=[RETRO] 🏆=[TROPHY] 🔒=[LOCK] 📝=[MEM] "
+    "⏱=[CAPS] 🧪=[SABOTAGE]"
 )
 
 ROLE_EMOJIS: dict[str, str] = {
-    **_pairs("Setup=🛠️ Planner=🧠 Spike=🔬 Approve=✋ Coder=⚒️ Retro=📜 CLI=🛡️"),
+    "Setup": "🛠️",
+    "Planner": "🧠",
+    "Spike": "🔬",
     "Plan Reviewer": "🧐",
+    "Approve": "✋",
+    "Coder": "⚒️",
     "Code Reviewer": "🔍",
+    "Retro": "📜",
+    "CLI": "🛡️",
 }
 PHASE_EMOJIS: dict[str, str] = {
     **ROLE_EMOJIS,
-    **_pairs("Plan=🧠 Build=⚒️ Gate=🛡️ Trophy=🏆 Lock=🔒 Memory=📝 Caps=⏱️ Sabotage=🧪"),
+    "Plan": "🧠",
     "Plan Review": "🧐",
+    "Build": "⚒️",
+    "Gate": "🛡️",
     "Code Review": "🔍",
+    "Trophy": "🏆",
+    "Lock": "🔒",
+    "Memory": "📝",
+    "Caps": "⏱️",
+    "Sabotage": "🧪",
 }
 _VERDICT_EMOJIS: dict[str, str] = {"FAIL": "🚨", "ERROR": "🚨", "ASK": "✋"}
 SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
@@ -285,8 +289,18 @@ def verdict_word(command: str, code: int) -> tuple[str, str]:
     return _FAILED.get(code, ("ERROR", RED))
 
 
+@cache
+def _ascii_table() -> dict[int, int | str | None]:
+    extra = {k: v for k, _, v in (p.partition("=") for p in _EMOJI_SPEC.split())}
+    return (
+        _ASCII_MAP
+        | str.maketrans("├╠═•✓✗\u2013⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏", "++=*+x-|/-\\|/-\\|/", "\ufe0f")
+        | str.maketrans(extra)
+    )
+
+
 def _safe_ascii(text: str, encoding: str) -> str:
-    mapped = text.translate(_ASCII_MAP)
+    mapped = text.translate(_ascii_table())
     try:
         return mapped.encode(encoding, errors="replace").decode(encoding)
     except LookupError:

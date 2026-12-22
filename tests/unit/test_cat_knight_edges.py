@@ -1,6 +1,7 @@
 import io
 import re
 import sys
+import threading
 import time
 
 import pytest
@@ -34,6 +35,14 @@ def test_brand_emoji_fallbacks_custom_poses_and_lookup_error_fit() -> None:
     assert brand.phase_emoji("setup") == "🛠️"
     assert brand.phase_emoji("unknown-phase") == "🛡️"
     assert brand.phase_emoji("Gate", "ERROR") == "🚨"
+
+    default_cat = brand.cat_knight("PASS")
+    assert brand.GREEN in default_cat and brand.RESET in default_cat
+    default_bubble = brand.speech_bubble(
+        "Gate", "feat/x", verdict="PASS", message="go", env={"COLORTERM": "truecolor"}
+    )
+    assert brand.VERMILION_TRUECOLOR in default_bubble
+    assert brand.BOLD_WHITE in default_bubble
 
     unknown_pose = brand.cat_knight("UNKNOWN", on=True)
     assert brand.RED in unknown_pose
@@ -81,8 +90,15 @@ def test_live_card_visible_width_and_clamp_edge_cases() -> None:
     assert live_card.visible_width("e\u0301") == 1
     assert live_card.visible_width("🛠️") == 2
     assert live_card.visible_width("漢") == 2
+    assert live_card.visible_width(chr(0x1F321)) == 2
+    assert live_card.visible_width(chr(0x1F300)) == 2
 
     assert live_card.clamp_line("short", 10) == "short"
+    assert live_card.clamp_line("abcd", 4) == "abcd"
+    assert (
+        live_card.clamp_line(f"{brand.BOLD_CYAN}abc{brand.RESET}", 3)
+        == f"{brand.BOLD_CYAN}abc{brand.RESET}"
+    )
     assert live_card.clamp_line("abcdef", 0) == "a"
     assert live_card.clamp_line("a👉b", 2) == "a"
     assert (
@@ -108,6 +124,9 @@ def test_live_card_box_mode_pause_freeze_double_finish_and_defaults(
         "Gate", "feat/x", message="init", stream=box_err, env=box_env, interval=0.02
     ) as card:
         assert card.is_active is True
+        worker = next((t for t in threading.enumerate() if t.name == "gauntlet-live-card"), None)
+        assert worker is not None
+        assert worker.daemon is True
         with card.paused():
             snapshot = box_err.text()
             card.update("updated while paused", body=("✓ 1 passed",))
@@ -125,12 +144,35 @@ def test_live_card_box_mode_pause_freeze_double_finish_and_defaults(
             pass
         assert box_err.text() == finished_snapshot
 
-    plain_box = ANSI_SGR.sub("", box_err.text())
+    raw_box = box_err.text()
+    assert "\x1b[0A" not in raw_box
+    assert brand.VERMILION_ANSI in raw_box
+    assert brand.BOLD_CYAN in raw_box
+    assert brand.BOLD_WHITE in raw_box
+    plain_box = ANSI_SGR.sub("", raw_box)
+    elapsed_match = re.search(r"WORKING: init \((\d+\.\d+)s\)", plain_box)
+    assert elapsed_match is not None
+    assert 0.0 <= float(elapsed_match.group(1)) < 5.0
     assert "╰───" in plain_box
     assert "/\\_/\\" not in plain_box
     assert "GAUNTLET · SETUP PASS" in plain_box
     assert "first done" in plain_box
     assert "second ignored" not in plain_box
+
+    aborted_err = _FakeTTY(tty=True, enc="utf-8")
+    with live_card.LiveCard(
+        "Gate", "feat/x", message="early", stream=aborted_err, env=box_env, interval=0.05
+    ) as aborted:
+        pass
+    after_abort = aborted_err.text()
+    aborted.update("late update ignored")
+    aborted.finish("PASS", message="late finish ignored")
+    assert aborted_err.text() == after_abort
+
+    unentered_err = _FakeTTY(tty=True, enc="utf-8")
+    unentered = live_card.LiveCard("Gate", "feat/x", stream=unentered_err, env=box_env)
+    unentered.__exit__(None, None, None)
+    assert unentered_err.text() == ""
 
     inactive = live_card.LiveCard("Gate", stream=_FakeTTY(tty=False), env={"TERM": "xterm"})
     with inactive:
