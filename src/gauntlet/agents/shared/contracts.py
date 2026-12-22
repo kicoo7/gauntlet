@@ -336,9 +336,19 @@ def _role_check_for_review(ev: Evidence) -> str | None:
     return err if ids is None else _unapproved_commit(ev)
 
 
+def default_base(root: Path) -> str | None:
+    branch = caps.committed(root).settings.default_branch
+    out = git_ops.try_git("merge-base", "HEAD", f"refs/remotes/origin/{branch}", cwd=root)
+    return out.strip() if out else None
+
+
+def _is_pushable(run: GateRun, head: str, base: str) -> bool:
+    return bool(base) and (run.head, run.fast, run.base) == (head, False, base)
+
+
 def _valid_gate_pass(ev: Evidence) -> float | None:
     gp = ev.gate_pass
-    return gp.at if gp is not None and gp.head == ev.head and not gp.fast else None
+    return gp.at if gp is not None and _is_pushable(gp, ev.head, ev.base) else None
 
 
 def review_receipt(ev: Evidence) -> Result:
@@ -360,10 +370,16 @@ def _story_branch(root: Path) -> str | None:
         return None
 
 
+def _pushable_runs(root: Path, branch: str, head: str) -> list[GateRun]:
+    if not (base := default_base(root)):
+        return []
+    return [r for r in gate_runs.passes(root, branch) if _is_pushable(r, head, base)]
+
+
 def pushed_part(root: Path, head: str) -> int | None:
     if not (branch := _story_branch(root)):
         return None
-    full = [r for r in gate_runs.passes(root, branch) if r.head == head and not r.fast]
+    full = _pushable_runs(root, branch, head)
     return max(full, key=lambda r: r.at).part if full else None
 
 

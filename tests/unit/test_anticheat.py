@@ -155,7 +155,7 @@ def test_a_failed_anti_cheat_check_does_not_stop_the_later_checks_but_skips_the_
         "PASS assertions-kept",
         "SKIP test-isolation",
         "PASS plan",
-        "SKIP plan-unchanged",
+        "FAIL plan-unchanged",
         "PASS plan-drift",
         "PASS part-size",
         "SKIP scenario-tests-locked",

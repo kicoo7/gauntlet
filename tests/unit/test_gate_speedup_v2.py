@@ -17,13 +17,14 @@ from gauntlet.gate import ast_engine, gate, gate_checks, harden, related
 from gauntlet.gate.baseline import BaseImports, Baseline, BaseTests, BaseTypes
 from gauntlet.gate.gate_checks import Context, Groups, Timed
 from gauntlet.gate.protocol import locks, plan_checks
+from gauntlet.gate.protocol.plan import parse
 from gauntlet.gate.static import dep_audit, dep_checks, linters, type_checks
 from gauntlet.gate.testing import mutation_check, quality, scenarios, suite_runs, unit_repeat
 from gauntlet.gate.testing.anticheat import Scope
 from gauntlet.gate.testing.mutation_check import Ran, Target, Trees
 from gauntlet.gate.testing.suite_reports import Case, Report
 from tests.conftest import Repo, RunCli
-from tests.stories import BRANCH, only, plan_text, publish, story, write_plan
+from tests.stories import BRANCH, approve, only, plan_text, publish, story, write_plan
 from tests.tools import RUNNER, settings
 
 ROOT = Path("/nowhere")
@@ -967,7 +968,9 @@ def _s9_branch(repo: Repo) -> None:
         "}\n",
     )
     repo.commit("Apply the discount")
-    write_plan(repo, plan_text(_S9_SCENARIOS, list(_S9_TESTS), list(_S9_PRODUCT)))
+    plan_body = plan_text(_S9_SCENARIOS, list(_S9_TESTS), list(_S9_PRODUCT))
+    write_plan(repo, plan_body)
+    approve(repo, planHash=parse(plan_body).content_hash)
 
 
 class _S9Run(NamedTuple):

@@ -492,7 +492,7 @@ def test_a_part_is_not_looked_up_while_the_plan_is_absent(js_repo: Repo, run_cli
     assert (result.code, result.out) == (0, "SKIP plan: no .gauntlet/plan.md\n")
 
 
-def test_plan_unchanged_is_skipped_until_a_plan_approval_records_a_hash(
+def test_plan_unchanged_fails_until_a_plan_approval_records_a_hash(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     discount_story(js_repo)
@@ -501,7 +501,7 @@ def test_plan_unchanged_is_skipped_until_a_plan_approval_records_a_hash(
     without_hash = line(run_cli, js_repo, "plan-unchanged")
     approve(js_repo, branch="feat/other", planHash="a" * 64)
 
-    assert without_record == without_hash == "SKIP plan-unchanged: plan not approved yet"
+    assert without_record == without_hash == "FAIL plan-unchanged: plan not approved yet"
     assert line(run_cli, js_repo, "plan-unchanged") == without_record
 
 
@@ -921,6 +921,19 @@ def test_a_failed_plan_check_does_not_stop_the_later_checks_but_skips_the_scenar
 ) -> None:
     publish(js_repo, {".gauntlet.json": json.dumps({"commands": {"lint": "true"}})})
     discount_story(js_repo, **{"src/tax.ts": "export {};\n"})
+    plan_hash = parse(SKILL_PLAN).content_hash
+    head = js_repo.head()
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(1.0, BRANCH, 1, "planner", "done", "p1", "plan", head, plan_hash, None),
+        Memory(),
+    )
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(2.0, BRANCH, 1, "plan-reviewer", "approved", "r1", "ok", head, plan_hash, None),
+        Memory(),
+    )
+    approve(js_repo, planHash=plan_hash)
 
     result = run_cli("gate", cwd=js_repo.root)
 

@@ -339,20 +339,20 @@ What the gate reads of it:
 | Check | Fails when | Approval id |
 |---|---|---|
 | `plan` | Git tracks `.gauntlet/plan.md`. A section is missing. A scenario has no id, or two share one. A task stands above the first part header, names no scenario id, names a scenario id the plan does not have, or names no file to change. Two tasks share an id or two parts a number. A part has no task or more tasks than `maxTasksPerPart`. The first task of a part changes a file that is no test file. A scenario is served by no task | none |
-| `plan-unchanged` | The scenarios or tasks differ from the plan the user approved | none |
+| `plan-unchanged` | The plan is not approved yet, or the scenarios or tasks differ from the plan the user approved | none |
 | `plan-drift` | The branch changes a file that is no test file and that no task of the part lists, or a test file of the base commit that no task of the part lists | `plan-drift:<path>` |
 | `part-size` | The lines added and removed in the changed files that are no test, test-support or lock files are more than `maxDiffLines` | `part-size` |
 
 What the checks read:
 
 - `plan` checks every part, whatever part the run names. The first task of a part writes the scenario tests, so every file it lists must match `testGlobs`. A plan whose tasks change nothing but files that match `lowRiskGlobs` has no test to write and is let off that rule.
-- `plan-unchanged` compares a hash with `planHash` in the approvals file. The hash covers the Scenarios section, the Tasks section and every gherkin block, with each run of whitespace as one space, so the Problem text and the layout may change and nothing else. The check is skipped with `plan not approved yet` until the record of the branch holds a `planHash`, which `gauntlet-next approve plan` writes.
+- `plan-unchanged` compares a hash with `planHash` in the approvals file. The hash covers the Scenarios section, the Tasks section and every gherkin block, with each run of whitespace as one space, so the Problem text and the layout may change and nothing else. The check fails with `plan not approved yet` until the record of the branch holds a `planHash`, which `gauntlet-next approve plan` writes.
 - `plan-drift` looks at the tasks of one part, and at every task of a plan with one part. A test file that is new on the branch is always allowed, so tests can be added freely. A deleted file and the old name of a renamed file count as changed. It is skipped on a branch that changes no file.
 - `part-size` counts the whole change of the branch against its base commit, uncommitted and untracked work included. A renamed file counts with the lines that differ, a deleted file with every line it had, a binary file with none.
 
 ```
 PASS plan: 2 scenarios, 5 tasks in 2 parts (part 1 of 2, pass --part <n> for another)
-SKIP plan-unchanged: plan not approved yet
+FAIL plan-unchanged: plan not approved yet
 FAIL plan-drift: files changed that no task of part 1 lists (part 1 of 2, pass --part <n> for another): src/tax.ts [plan-drift:src/tax.ts]
 FAIL part-size: the part is too large: 512 changed lines in 9 non-test files, 400 allowed (maxDiffLines): split the part [part-size]
 ```
@@ -521,7 +521,7 @@ A command line may hold these placeholders:
 |---|---|
 | `{files}` | The changed files that still exist and whose extension is in `sourceExts` |
 | `{tests}` | The changed files that still exist and match one of `testGlobs` |
-| `{out}` | The path of a temporary file for the command's JSON report |
+| `{out}` | The path of a temporary file for the command's JSON or JUnit XML report |
 
 Changed means different from the base commit, uncommitted and untracked work included. File names come shell-quoted and separated by spaces, so write `{files}` without quotes of your own. A command that names `{files}` or `{tests}` is skipped when that list is empty. In `testGlobs`, `*` and `?` match inside one folder, `**` matches across folders, and a pattern is matched against the whole path from the root of the repository.
 
@@ -784,7 +784,7 @@ Scenario: S2 — a cart without a code keeps its total
 ```
 ````
 
-A test belongs to scenario `S1` when its full name holds `S1` as a whole word: `S1 applies the code` and `cart [S1]` do, `S10` and `XS1` do not.
+A test belongs to scenario `S1` when its full name holds `S1` as a whole word: `S1 applies the code` and `cart [S1]` do, `S10` and `XS1` do not. In Python (`.py`) files, matching is case-insensitive with underscores treated as separators after stripping the module prefix, so `test_s1_applies_discount` matches `S1` while `test_s10_other` does not.
 
 The gate runs `commands.scenarioTest` twice: in the checkout, and in a throwaway tree of the base commit that got the present version of every changed test file. Both runs write a report to `{out}` as Jest/Vitest JSON (`--json` / `--reporter=json`) or pytest JUnit XML (`--junitxml={out}`). Only the reports count, the command's exit code does not.
 

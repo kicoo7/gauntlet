@@ -17,7 +17,7 @@ You implement `.gauntlet/plan.md`. The plan is fixed: you do not change it.
 
 ## TASK-01: scenario tests first
 
-1. Write one test for each scenario. Put the scenario id in the test title as a whole word, for example `S1 — applies the discount`.
+1. Write one test for each scenario. Put the scenario id in the test title as a whole word, for example `S1 — applies the discount` (or `test_s1_applies_discount` in Python).
 2. Run the new tests. A test for new behaviour must fail on an assertion, not on a syntax or import error.
 3. A scenario tagged `@passes-on-base` must pass already.
 4. Commit the test files alone, before you edit any product file.

@@ -111,7 +111,9 @@ def _review_receipt(name: str, run: _Run) -> Result:
     ctx, part = run.story.scope.context, run.story.part
     if part is None and (head := git_ops.try_git("rev-parse", "HEAD", cwd=ctx.root)):
         part = contracts.pushed_part(ctx.root, head.strip())
-    return contracts.review_receipt(contracts.evidence(ctx.root, part, ctx.base))
+    return contracts.review_receipt(
+        contracts.evidence(ctx.root, part, contracts.default_base(ctx.root) or "")
+    )
 
 
 _RUNNERS: tuple[tuple[tuple[str, ...], Callable[[str, _Run], Result]], ...] = (
@@ -303,6 +305,11 @@ _PLAN_BLOCKER_FIX = (
     "to a fresh Planner, have the Plan Reviewer review it and the user approve it"
 )
 _DETAIL_FIXES: tuple[tuple[str, Callable[[str], bool], str], ...] = (
+    (
+        plan_checks.PLAN_UNCHANGED,
+        lambda detail: detail == plan_checks.PLAN_NOT_APPROVED,
+        "stop and ask the user to run gauntlet-next approve plan",
+    ),
     (
         LINT,
         lambda detail: detail.startswith(_MUTATED),
@@ -662,6 +669,6 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
         _show_end(shown)
     v = _verdict(done, options.only, shown.stop, part, _has_configured_command(settings))
     gate_runs.maybe_record(
-        root, options.only, options.part, options.fast, v.ok, duration_s, timings
+        root, options.only, options.part, options.fast, v.ok, duration_s, timings, base
     )
     return v

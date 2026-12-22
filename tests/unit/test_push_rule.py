@@ -91,7 +91,7 @@ def _setup_ready_hooks_story(repo: Repo, part: int = 1) -> tuple[str, str]:
             commits=((sha, _patch_id(repo, sha)),),
         ),
     )
-    gate_runs.record_pass(repo.root, GateRun(BRANCH, part, sha, 100.0, fast=False))
+    gate_runs.record_pass(repo.root, GateRun(BRANCH, part, sha, 100.0, fast=False, base=base))
     return sha, plan_hash
 
 
@@ -249,7 +249,8 @@ def test_gate_cli_role_receipts_and_review_receipt_next_steps_and_part_detection
     assert f"Approvals used:\n  {aid}" in r_pass.out
 
     # S9 via gate CLI: --only review-receipt auto-detects part 2 from pushed_part and passes.
-    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 2, manual, 200.0, fast=False))
+    base = js_repo.git("merge-base", "HEAD", "origin/main").strip()
+    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 2, manual, 200.0, fast=False, base=base))
     r_need_rev = run_cli("gate", "--only", "review-receipt", cwd=js_repo.root)
     assert r_need_rev.code == 1
     assert "--only review-receipt" in r_need_rev.err

@@ -32,6 +32,7 @@ from gauntlet.gate.testing.anticheat import Item, Scope, many
 
 PLAN = "plan"
 PLAN_UNCHANGED = "plan-unchanged"
+PLAN_NOT_APPROVED = "plan not approved yet"
 PLAN_DRIFT = "plan-drift"
 PART_SIZE = "part-size"
 
@@ -331,7 +332,7 @@ def _plan_unchanged(story: Story) -> Result:
                 f"the plan was approved under branch '{other}', not '{story.branch}': "
                 f"restore the branch name or ask the user to approve {PLAN_FILE} again",
             )
-        return Result(PLAN_UNCHANGED, "skip", "plan not approved yet")
+        return Result(PLAN_UNCHANGED, "fail", PLAN_NOT_APPROVED)
     if plan.content_hash == story.plan_hash:
         return Result(PLAN_UNCHANGED, "pass", "the scenarios and tasks are as the user approved")
     return Result(

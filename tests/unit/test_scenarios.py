@@ -10,12 +10,16 @@ from pathlib import Path
 import pytest
 
 from gauntlet.core import config, git_ops, workers
+from gauntlet.core.config import Memory
 from gauntlet.gate import ast_engine, gate_checks
 from gauntlet.gate.gate_checks import Context
+from gauntlet.gate.protocol.plan import parse
 from gauntlet.gate.testing import scenarios
 from gauntlet.gate.testing.suite_reports import Report
+from gauntlet.memory import episodes
+from gauntlet.memory.episodes import Handoff
 from tests.conftest import Repo, Result, RunCli, check_lines, trees
-from tests.stories import plan_text
+from tests.stories import BRANCH, approve, plan_text
 
 RUNNER = Path(__file__).parents[1] / "fake_runner.py"
 SCENARIO_TEST = f"{shlex.quote(sys.executable)} {shlex.quote(str(RUNNER))} {{out}} {{tests}}"
@@ -88,11 +92,28 @@ def gate(run_cli: RunCli, repo: Repo) -> Result:
     return run_cli("gate", "--only", "scenarios", cwd=repo.root)
 
 
+def _approve_plan(repo: Repo, plan_body: str) -> None:
+    plan_hash = parse(plan_body).content_hash
+    head = repo.head()
+    episodes.add_handoff(
+        repo.root,
+        Handoff(1.0, BRANCH, 1, "planner", "done", "p1", "plan", head, plan_hash, None),
+        Memory(),
+    )
+    episodes.add_handoff(
+        repo.root,
+        Handoff(2.0, BRANCH, 1, "plan-reviewer", "approved", "r1", "ok", head, plan_hash, None),
+        Memory(),
+    )
+    approve(repo, planHash=plan_hash)
+
+
 def test_scenarios_that_fail_on_the_base_or_are_tagged_as_passing_there_are_proven(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     configured_on_the_base(js_repo, scenarioTest=SCENARIO_TEST)
     story(js_repo, as_comments(S1 + S2), plan=WHOLE_PLAN)
+    _approve_plan(js_repo, WHOLE_PLAN)
 
     result = run_cli("gate", "--fast", cwd=js_repo.root)
 
@@ -450,6 +471,7 @@ def test_the_check_is_skipped_after_a_failed_command_check(js_repo: Repo, run_cl
     js_repo.write(TEST_FILE, as_comments(S1 + S2))
     js_repo.commit("Add the tests")
     js_repo.write(".gauntlet/plan.md", WHOLE_PLAN)
+    _approve_plan(js_repo, WHOLE_PLAN)
 
     result = run_cli("gate", cwd=js_repo.root)
 
@@ -1472,3 +1494,25 @@ def test_locked_helpers_cleans_up_throwaway_tree_when_inspection_raises(
     assert result.code == 2
     assert "boom" in result.err
     assert trees(js_repo) == []
+
+
+def test_base_env_preserves_tree_env_when_continue_flag_is_already_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree_env = {"UV_NO_SYNC": "1", "PYTHONPATH": str(tmp_path / "shim")}
+
+    def fake_tree_env(_root: Path, _tree: Path, _deps: Sequence[str] = ()) -> dict[str, str]:
+        return dict(tree_env)
+
+    monkeypatch.setattr(git_ops, "tree_env", fake_tree_env)
+    ctx = Context(tmp_path, config.Config(), "a" * 40, (), (), (), tmp_path)
+    base_env: Callable[[Context, Path], dict[str, str]] = vars(scenarios)["_base_env"]
+
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-s --continue-on-collection-errors")
+    assert base_env(ctx, tmp_path) == tree_env
+
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    assert base_env(ctx, tmp_path) == {
+        **tree_env,
+        "PYTEST_ADDOPTS": "--continue-on-collection-errors",
+    }

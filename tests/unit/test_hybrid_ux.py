@@ -9,10 +9,14 @@ import pytest
 
 from gauntlet import cli
 from gauntlet.core import brand
+from gauntlet.core.config import Memory
 from gauntlet.gate import gate
+from gauntlet.gate.protocol.plan import parse
+from gauntlet.memory import episodes
+from gauntlet.memory.episodes import Handoff
 from tests.conftest import Repo, Result, RunCli
 from tests.hook_calls import own_home
-from tests.stories import plan_text, write_plan
+from tests.stories import approve, plan_text, write_plan
 
 BRANCH = "feat/x"
 ESC = "\x1b["
@@ -92,10 +96,23 @@ def _story(
     if config_data is not None:
         _configure_base(repo, config_data)
     repo.story_branch(branch)
-    if with_plan:
-        write_plan(repo, _one_part().replace(f"`{BRANCH}`", f"`{branch}`"))
     repo.write(repo.source, "export const total = 1;\n")
-    repo.commit("Change the cart")
+    head = repo.commit("Change the cart")
+    if with_plan:
+        plan_body = _one_part().replace(f"`{BRANCH}`", f"`{branch}`")
+        write_plan(repo, plan_body)
+        plan_hash = parse(plan_body).content_hash
+        episodes.add_handoff(
+            repo.root,
+            Handoff(1.0, branch, 1, "planner", "done", "p1", "plan", head, plan_hash, None),
+            Memory(),
+        )
+        episodes.add_handoff(
+            repo.root,
+            Handoff(2.0, branch, 1, "plan-reviewer", "approved", "r1", "ok", head, plan_hash, None),
+            Memory(),
+        )
+        approve(repo, branch, planHash=plan_hash)
 
 
 def _assert_plain_output(result: Result) -> None:
