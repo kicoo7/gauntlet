@@ -44,6 +44,8 @@ def test_spike_episode_serialization_validation_and_parse_errors(python_repo: Re
     aborted = _spike_ep(slug="probe-drop", outcome="aborted", summary="aborted", part=2, at=101.0)
     episodes.add_spike(root, aborted, mem)
 
+    raw_lines = episodes.store_file(root).read_text(encoding="utf-8").splitlines()
+    assert raw_lines[0] == json.dumps(exact.to_dict(), sort_keys=True)
     stored = episodes.read_all(root)
     assert stored == [exact, aborted]
     assert exact.to_dict() == {
@@ -207,14 +209,19 @@ def test_spike_cli_over_budget_missing_tree_detached_plan_part_and_arg_edges(
     assert cli.build_parser().allow_abbrev is False
     assert callable(commands.run_spike)
 
-    # Missing subcommand or missing/conflicting finish flags exit 2.
+    # Missing subcommand fails in argparse (not KeyError) and conflicting finish flags exit 2.
+    missing_action = run_cli("spike", cwd=root)
+    assert missing_action.code == 2
+    assert "internal error" not in missing_action.err
+    assert "required" in missing_action.err
     for argv in (
-        ("spike",),
         ("spike", "finish", "probe-x"),
         ("spike", "finish", "probe-x", "--summary", "ok", "--abort"),
         ("spike", "finish", "probe-x", "--summary", "ok", "--summary-file", "f.txt"),
     ):
-        assert run_cli(*argv, cwd=root).code == 2, argv
+        res = run_cli(*argv, cwd=root)
+        assert res.code == 2, argv
+        assert "internal error" not in res.err, (argv, res.err)
 
     start_res = run_cli("spike", "start", "probe-budget", cwd=root)
     assert start_res.code == 0, start_res.err
