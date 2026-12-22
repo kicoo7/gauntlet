@@ -143,6 +143,9 @@ class Config:
     setup_max_age_days: int = 3
     protocol: Protocol = Protocol()
     retro: Retro = Retro()
+    spike_max_minutes: int = 10
+    spike_max_turns: int = 15
+    spike_max_probes: int = 3
     extra: Mapping[str, Json] = field(default_factory=dict[str, Json])
 
 
@@ -449,6 +452,9 @@ _FIELDS: dict[str, tuple[str, Callable[[str, Json], Any]]] = {
     "setupMaxAgeDays": ("setup_max_age_days", _whole_number),
     "protocol": ("protocol", _protocol),
     "retro": ("retro", _retro),
+    "spikeMaxMinutes": ("spike_max_minutes", _whole_number),
+    "spikeMaxTurns": ("spike_max_turns", _whole_number),
+    "spikeMaxProbes": ("spike_max_probes", _whole_number),
 }
 
 
