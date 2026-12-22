@@ -67,6 +67,7 @@ CLI_PHASES: dict[str, str] = {
     "clock": "Caps",
     "sabotage": "Sabotage",
     "retro": "Retro",
+    "spike": "Spike",
 }
 
 VERDICT_COMMANDS = ("gate", "lock", "sabotage", "retro")

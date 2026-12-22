@@ -294,6 +294,7 @@ _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "episode": lambda args: Outcome(*memory_commands.run_episode(args)),
     "receipt": lambda args: Outcome(*memory_commands.run_receipt(args)),
     "memory": lambda args: Outcome(*memory_commands.run_memory(args)),
+    "spike": lambda args: Outcome(*memory_commands.run_spike(args)),
     "retro": lambda args: Outcome(*retro.run(args)),
     "sabotage": _sabotage,
     "exclude-local": _exclude_local,
@@ -480,6 +481,13 @@ def build_parser() -> argparse.ArgumentParser:
             allow_abbrev=False,
         ),
         _part,
+    )
+    memory_commands.add_spike_arguments(
+        commands.add_parser(
+            "spike",
+            help="start, inspect, or finish a throwaway tech discovery spike",
+            allow_abbrev=False,
+        )
     )
     retro.add_arguments(
         commands.add_parser("retro", help="audit a part and draft an issue for new anomalies"),

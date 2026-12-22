@@ -32,7 +32,7 @@ from gauntlet.memory import (
     retro_ledger,
     story,
 )
-from gauntlet.memory.episodes import Episode, Handoff
+from gauntlet.memory.episodes import Entry, Episode, Handoff
 from gauntlet.memory.gate_runs import GateRun
 
 type Fact = float | int | str | None
@@ -92,7 +92,7 @@ class _Story:
     attempts: state.Attempts
     gate: GateRun | None
     diff_lines: int
-    items: tuple[Episode | Handoff, ...]
+    items: tuple[Entry, ...]
     events: tuple[records.Event, ...]
     approved: approvals.Approvals
     plan_text: str
@@ -139,7 +139,7 @@ def _pairs(events: Iterable[records.Event]) -> tuple[list[_Pair], list[records.E
     return closed, list(chain.from_iterable(open_starts.values()))
 
 
-def _receipts(items: Iterable[Episode | Handoff]) -> list[Handoff]:
+def _receipts(items: Iterable[Entry]) -> list[Handoff]:
     """The receipts of every role, by `at`: the sort is stable, so file order breaks a tie."""
     return sorted((x for x in items if isinstance(x, Handoff)), key=lambda ho: ho.at)
 
@@ -154,7 +154,7 @@ def _parts(events: Sequence[records.Event], receipts: Sequence[Handoff]) -> list
 
 
 def _scoped(
-    events: Sequence[records.Event], items: Iterable[Episode | Handoff], part: int
+    events: Sequence[records.Event], items: Iterable[Entry], part: int
 ) -> tuple[records.Event, ...]:
     """The events of the part. With no receipt nothing can be scoped, so every event stays."""
     if not (receipts := _receipts(items)):
@@ -173,7 +173,7 @@ def _approved(root: Path, names: Sequence[str]) -> approvals.Approvals:
     return approvals.Approvals(items=frozenset(g.id for g in given), given=given)
 
 
-def _of_story(items: Iterable[Episode | Handoff], names: Sequence[str]) -> list[Episode | Handoff]:
+def _of_story(items: Iterable[Entry], names: Sequence[str]) -> list[Entry]:
     return [x for x in items if x.branch in names]
 
 
@@ -500,7 +500,7 @@ def signature(anomaly: Anomaly) -> str:
     return f"retro {anomaly.metric}:{anomaly.key}{subject}"[: episodes.MAX_FIELD]
 
 
-def _is_logged(x: Episode | Handoff) -> TypeGuard[Episode]:
+def _is_logged(x: Entry) -> TypeGuard[Episode]:
     return isinstance(x, Episode) and (x.role, x.task, x.outcome) == (
         "orchestrator",
         "retro",
