@@ -30,6 +30,7 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next models --check [--host <host>]` | Looks every role's model up in the model list a host prints, and exits with 1 when one is missing. |
 | `gauntlet-next init-scan [--json] [--probe-timeout <seconds>]` | Lists the facts of the repository that setup starts from. It changes no file of the checkout. See [The repository scan](#the-repository-scan). |
 | `gauntlet-next check-freshness [--json]` | Says whether the setup of the repository still describes its code, and lists the files that changed since setup. It writes no file. See [The freshness check](#the-freshness-check). |
+| `gauntlet-next record-scan [--json]` | Atomically records `HEAD` and the current UTC timestamp in `<git-common-dir>/gauntlet/last_scan` after a clean setup refresh. See [The freshness check](#the-freshness-check). |
 | `gauntlet-next install-agents (--model <id> \| --family <name>) [--dry-run] [--force]` | Installs the four role subagents and the guard's hooks for Claude Code in this checkout. See [Role subagents and the guard](#role-subagents-and-the-guard). |
 | `gauntlet-next hook-api` | Prints the hook API version. |
 | `gauntlet-next version` | Prints the version. |
@@ -1339,7 +1340,7 @@ Setup then commits that file together with whatever else it wrote. The commit th
 
 Setup should therefore commit `.gauntlet/setup.md` last, or in one commit with everything else it writes. A lint configuration that setup commits after the setup commit reads as a change a developer made.
 
-A setup run that changed no tracked file records itself in `<git-common-dir>/gauntlet/last_scan` instead: the SHA of the commit it scanned as the first word and, after it, the time it ran as an ISO 8601 time such as `2026-12-15T09:30:00Z` (UTC when it names no zone). Without a time, the time the file was written counts. That commit is used in place of the setup commit when it is the setup commit or comes after it in history and leads to `HEAD`, and the age is then the time since that scan. A record that names anything else is left unused, and `lastScan.reason` says why. So is a record whose time lies in the future, because it would make setup look younger than it can be.
+A setup run that changed no tracked file runs `gauntlet-next record-scan` (or `gauntlet-next record-scan --json`) to atomically record itself in `<git-common-dir>/gauntlet/last_scan` instead: the SHA of the commit it scanned as the first word and, after it, the time it ran as an ISO 8601 time such as `2026-12-15T09:30:00Z` (UTC when it names no zone). Without a time, the time the file was written counts. That commit is used in place of the setup commit when it is the setup commit or comes after it in history and leads to `HEAD`, and the age is then the time since that scan. A record that names anything else is left unused, and `lastScan.reason` says why. So is a record whose time lies in the future, because it would make setup look younger than it can be.
 
 When the time setup itself ran lies in the future, as after a commit made with a wrong clock, its age cannot be known: `ageDays` is `null`, and changed source files make setup stale as they do for an old setup (rule `setup-age-unknown`).
 
@@ -1412,6 +1413,13 @@ With `--json` the command prints one object:
 When setup is `missing`, every key but `state` and `setupMaxAgeDays` is `null` or empty. Without `--json` the command prints the state on the first line, then one line for each rule and for each changed file.
 
 The exit code is `0` for all three states: a story goes on with stale setup after the user was told, and the `next:` line says what to do for each state. The exit code is `2` when line 1 of `.gauntlet/setup.md` names no full commit SHA or the file cannot be read, when `.gauntlet.json` is wrong, in a repository without a commit, or outside a git checkout.
+
+## Onboarding with gauntlet-setup
+
+Use the `gauntlet-setup` skill (`skills/gauntlet-setup/SKILL.md`) to onboard a repository for the first time or to refresh a stale setup without guesswork:
+
+- **First-time setup (`missing`):** Run `gauntlet-next check-freshness --json`, then `gauntlet-next init-scan --json` to gather tracked languages, manifests, scripts, hooks, linters, and lint probes. Prove each candidate command live (`pytest` with `--junitxml={out}` and `--continue-on-collection-errors`, or Vitest/Jest JSON output to `{out}`), review zero-hit lint probes with user confirmation before risky edits, write `.gauntlet.json` and `.gauntlet/setup.md` (with `<!-- scanned: <HEAD> -->` on line 1), run `gauntlet-next exclude-local` and `gauntlet-next install-agents`, commit `.gauntlet/setup.md` last, and verify with `gauntlet-next check-freshness --json` and `gauntlet-next gate --fast` on a story branch.
+- **Stale refresh (`stale`):** When `gauntlet-next check-freshness --json` reports `stale`, inspect `stale` and `changed`. If `.gauntlet.json`, linters, and `.gauntlet/setup.md` still match the repository, run `gauntlet-next record-scan` (or `--json`) to atomically update `<git-common-dir>/gauntlet/last_scan` across main checkouts and linked worktrees while keeping `git status` clean; otherwise update the affected setup files and commit `.gauntlet/setup.md` last.
 
 ## Development
 
