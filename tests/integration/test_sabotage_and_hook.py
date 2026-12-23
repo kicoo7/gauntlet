@@ -1289,3 +1289,135 @@ def test_sabotage_sandbox_restores_double_writes_and_prunes_nested_dirs_on_error
     assert not (tmp_path / "kept" / "new_sibling.txt").exists()
     assert (tmp_path / "kept").is_dir()
     assert not (tmp_path / "nested").exists()
+
+
+def _py_shell(code: str) -> str:
+    return f"{shlex.quote(sys.executable)} -c {shlex.quote(code)}"
+
+
+def _hook_dead_code(out: str) -> tuple[dict[str, object], dict[str, object] | None]:
+    from typing import cast
+
+    payload = cast(dict[str, object], json.loads(out))
+    checks = cast(list[dict[str, object]], payload["checks"])
+    found = next((check for check in checks if check["name"] == "dead-code"), None)
+    return payload, found
+
+
+def test_s32_hook_runs_dead_code_on_staged_code_and_manifest_changes_and_blocks_failures(
+    python_repo: Repo, run_cli: RunCli, tmp_path: Path
+) -> None:
+    fail_cmd = _py_shell("import sys; print('unused function dead_fn'); sys.exit(3)")
+    pass_cmd = _py_shell("import sys; sys.exit(0)")
+    marker = tmp_path / "dead_code_marker"
+    marker_cmd = _py_shell(
+        f"from pathlib import Path; Path({str(marker)!r}).write_text('ran', encoding='utf-8')"
+    )
+
+    python_repo.write(".gauntlet.json", json.dumps({"commands": {"deadCode": fail_cmd}}))
+    python_repo.write("src/shop/caller.py", "CALLER = 1\n")
+    python_repo.write("src/shop/cached_only.py", "CACHED = 1\n")
+    python_repo.commit("Configure deadCode and add caller modules")
+
+    # 1. Staged source file fails dead-code with output tail, then passes once fixed.
+    python_repo.write("src/shop/cart.py", "def total(x: int) -> int:\n    return x\n")
+    python_repo.git("add", "src/shop/cart.py")
+    blocked = run_cli("gate", "--hook", "--json", cwd=python_repo.root)
+    assert blocked.code == 1, blocked.out + blocked.err
+    payload, dead = _hook_dead_code(blocked.out)
+    assert payload["ok"] is False
+    assert dead is not None
+    assert dead["status"] == "fail"
+    assert "3" in str(dead["detail"])
+    assert "unused function dead_fn" in str(dead.get("output", ""))
+
+    python_repo.write(".gauntlet.json", json.dumps({"commands": {"deadCode": pass_cmd}}))
+    python_repo.git("add", ".gauntlet.json", "src/shop/cart.py")
+    fixed = run_cli("gate", "--hook", "--json", cwd=python_repo.root)
+    assert fixed.code == 0, fixed.out + fixed.err
+    payload_ok, dead_ok = _hook_dead_code(fixed.out)
+    assert payload_ok["ok"] is True
+    assert dead_ok is not None
+    assert dead_ok["status"] == "pass"
+    python_repo.commit("Commit passing source change")
+
+    # 2. Staged test file, manifest file, and deleted caller all trigger dead-code.
+    python_repo.write(".gauntlet.json", json.dumps({"commands": {"deadCode": fail_cmd}}))
+    python_repo.commit("Restore failing deadCode")
+
+    python_repo.write("tests/test_extra.py", "def test_placeholder() -> None:\n    assert True\n")
+    python_repo.git("add", "tests/test_extra.py")
+    test_res = run_cli("gate", "--hook", "--json", cwd=python_repo.root)
+    assert test_res.code == 1
+    assert (_hook_dead_code(test_res.out)[1] or {}).get("status") == "fail"
+    python_repo.git("reset", "HEAD", "tests/test_extra.py")
+    (python_repo.root / "tests/test_extra.py").unlink()
+
+    pyproject = python_repo.root / "pyproject.toml"
+    pyproject.write_text(pyproject.read_text(encoding="utf-8") + "\n# trigger\n", encoding="utf-8")
+    python_repo.git("add", "pyproject.toml")
+    manifest_res = run_cli("gate", "--hook", "--json", cwd=python_repo.root)
+    assert manifest_res.code == 1
+    assert (_hook_dead_code(manifest_res.out)[1] or {}).get("status") == "fail"
+    python_repo.git("reset", "HEAD", "pyproject.toml")
+    python_repo.git("checkout", "--", "pyproject.toml")
+
+    python_repo.git("rm", "src/shop/caller.py")
+    deleted_res = run_cli("gate", "--hook", "--json", cwd=python_repo.root)
+    assert deleted_res.code == 1
+    assert (_hook_dead_code(deleted_res.out)[1] or {}).get("status") == "fail"
+    python_repo.git("reset", "HEAD", "src/shop/caller.py")
+    python_repo.git("checkout", "--", "src/shop/caller.py")
+
+    # 3. git rm --cached with file still on disk fails dead-code before running commands.deadCode.
+    python_repo.write(".gauntlet.json", json.dumps({"commands": {"deadCode": marker_cmd}}))
+    python_repo.commit("Configure marker deadCode")
+    python_repo.git("rm", "--cached", "src/shop/cached_only.py")
+    assert (python_repo.root / "src/shop/cached_only.py").exists()
+
+    cached_res = run_cli("gate", "--hook", "--json", cwd=python_repo.root)
+    assert cached_res.code == 1, cached_res.out + cached_res.err
+    cached_payload, cached_dead = _hook_dead_code(cached_res.out)
+    assert cached_payload["ok"] is False
+    assert cached_dead is not None
+    assert cached_dead["status"] == "fail"
+    assert "src/shop/cached_only.py" in str(cached_dead["detail"])
+    assert "on disk" in str(cached_dead["detail"]).lower()
+    assert not marker.exists()
+
+    (python_repo.root / "src/shop/cached_only.py").unlink()
+    after_unlink = run_cli("gate", "--hook", "--json", cwd=python_repo.root)
+    assert after_unlink.code == 0, after_unlink.out + after_unlink.err
+    assert (_hook_dead_code(after_unlink.out)[1] or {}).get("status") == "pass"
+    assert marker.exists()
+
+
+def test_s33_hook_is_backwards_compatible_and_skips_dead_code_for_docs_only(
+    python_repo: Repo, run_cli: RunCli, tmp_path: Path
+) -> None:
+    python_repo.write("src/shop/cart.py", "def total(x: int) -> int:\n    return x + 1\n")
+    python_repo.git("add", "src/shop/cart.py")
+    without_cfg = run_cli("gate", "--hook", "--json", cwd=python_repo.root)
+    assert without_cfg.code == 0, without_cfg.out + without_cfg.err
+    payload_no_cfg, dead_no_cfg = _hook_dead_code(without_cfg.out)
+    assert payload_no_cfg["ok"] is True
+    assert dead_no_cfg is None
+    python_repo.commit("Commit source change without deadCode configured")
+
+    marker = tmp_path / "should_not_run"
+    fail_marker_cmd = _py_shell(
+        f"import sys; from pathlib import Path; "
+        f"Path({str(marker)!r}).write_text('ran', encoding='utf-8'); sys.exit(1)"
+    )
+    python_repo.write(".gauntlet.json", json.dumps({"commands": {"deadCode": fail_marker_cmd}}))
+    python_repo.commit("Configure failing marker deadCode")
+
+    python_repo.write("README.md", "# Docs only\n")
+    python_repo.git("add", "README.md")
+    docs_only = run_cli("gate", "--hook", "--json", cwd=python_repo.root)
+    assert docs_only.code == 0, docs_only.out + docs_only.err
+    payload_docs, dead_docs = _hook_dead_code(docs_only.out)
+    assert payload_docs["ok"] is True
+    assert dead_docs is not None
+    assert dead_docs["status"] == "pass"
+    assert not marker.exists()
