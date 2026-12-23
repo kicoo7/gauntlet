@@ -3,6 +3,8 @@ name = "gauntlet"
 dynamic = ["version"]
 description = "Skills for coding agents and one model-free gate that checks what the agent produced."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "pyyaml>=6.0.4",
