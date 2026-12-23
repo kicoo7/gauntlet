@@ -4,8 +4,8 @@ from textwrap import dedent
 import pytest
 from tree_sitter import Node
 
-from gauntlet import ast_engine
-from gauntlet.ast_engine import assertions, syntax
+from gauntlet.gate import ast_engine
+from gauntlet.gate.ast_engine import assertions, syntax
 
 CART_SPEC = """\
 import { total } from "./cart";

@@ -1,0 +1,19 @@
+id: gauntlet-no-argparse-abbrev
+language: Python
+severity: error
+message: An argparse parser without allow_abbrev=False accepts abbreviated long flags
+note: Pass allow_abbrev=False to ArgumentParser(...) and to every add_parser(...).
+metadata:
+  why: argparse expands an unambiguous prefix such as --forc to --force, so a guard that reads the command line as text misses the flag the program then acts on.
+rule:
+  kind: call
+  any:
+    - pattern: ArgumentParser($$$ARGS)
+    - pattern: $MODULE.ArgumentParser($$$ARGS)
+    - pattern: $PARSERS.add_parser($$$ARGS)
+  not:
+    has:
+      kind: argument_list
+      has:
+        kind: keyword_argument
+        regex: ^allow_abbrev\s*=\s*False$

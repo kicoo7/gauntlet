@@ -8,7 +8,7 @@ import pytest
 
 from gauntlet.agents.shared import contracts, records
 from gauntlet.agents.shared.records import Event, Install
-from gauntlet.config import Memory
+from gauntlet.core.config import Memory
 from gauntlet.memory import episodes, gate_runs
 from gauntlet.memory.episodes import Handoff
 from gauntlet.memory.gate_runs import GateRun
@@ -91,7 +91,7 @@ def _setup_ready_hooks_story(repo: Repo, part: int = 1) -> tuple[str, str]:
             commits=((sha, _patch_id(repo, sha)),),
         ),
     )
-    gate_runs.record_pass(repo.root, GateRun(BRANCH, part, sha, 100.0, fast=False))
+    gate_runs.record_pass(repo.root, GateRun(BRANCH, part, sha, 100.0, fast=False, base=base))
     return sha, plan_hash
 
 
@@ -112,7 +112,7 @@ def test_s11_push_rule_blocks_push_and_pr_until_review_receipt_passes(
         assert res.code == 2, cmd
         assert "may not push or open a pull request" in res.err
 
-    # Once fresh code reviewer completes on HEAD after the passing gate, push/PR pass.
+    # Fresh code reviewer alone still blocks push/PR until retro runs on HEAD.
     records.append(
         js_repo.root, Event(120.0, "start", "s", "cr1", "gauntlet-code-reviewer", BRANCH, sha)
     )
@@ -133,7 +133,16 @@ def test_s11_push_rule_blocks_push_and_pr_until_review_receipt_passes(
     records.append(
         js_repo.root, Event(122.0, "stop", "s", "cr1", "gauntlet-code-reviewer", BRANCH, sha)
     )
+    res_no_retro = guard(
+        run_cli,
+        monkeypatch,
+        pre_tool(js_repo.root, "Bash", command="git push -u origin feat/cart"),
+        js_repo.root,
+    )
+    assert res_no_retro.code == 2 and "gauntlet-next retro --part 1" in res_no_retro.err
 
+    # Once retro runs after code review, push/PR pass.
+    assert run_cli("retro", "--part", "1", cwd=js_repo.root).code == 0
     for cmd in ("git push -u origin feat/cart", "gh pr create --fill", "git status"):
         res = guard(run_cli, monkeypatch, pre_tool(js_repo.root, "Bash", command=cmd), js_repo.root)
         assert res.code == 0, cmd
@@ -249,7 +258,8 @@ def test_gate_cli_role_receipts_and_review_receipt_next_steps_and_part_detection
     assert f"Approvals used:\n  {aid}" in r_pass.out
 
     # S9 via gate CLI: --only review-receipt auto-detects part 2 from pushed_part and passes.
-    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 2, manual, 200.0, fast=False))
+    base = js_repo.git("merge-base", "HEAD", "origin/main").strip()
+    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 2, manual, 200.0, fast=False, base=base))
     r_need_rev = run_cli("gate", "--only", "review-receipt", cwd=js_repo.root)
     assert r_need_rev.code == 1
     assert "--only review-receipt" in r_need_rev.err
@@ -277,6 +287,7 @@ def test_gate_cli_role_receipts_and_review_receipt_next_steps_and_part_detection
     r_rev_ok = run_cli("gate", "--only", "review-receipt", cwd=js_repo.root)
     assert r_rev_ok.code == 0
     assert "part 2:" in r_rev_ok.out
+    assert "gauntlet-next retro --part <n>" in r_rev_ok.err
     assert "push the branch and open the draft pull request" in r_rev_ok.err
 
     # S10 plan-blocker next step tells agent to stop and ask the user.

@@ -5,9 +5,9 @@ from typing import cast
 
 import pytest
 
-from gauntlet import config, state
 from gauntlet.agents.shared import installer, records
-from gauntlet.errors import UsageError
+from gauntlet.core import config, state
+from gauntlet.core.errors import UsageError
 from gauntlet.memory import gate_runs
 from gauntlet.memory.gate_runs import GateRun
 from tests.conftest import Repo, RunCli
@@ -35,7 +35,7 @@ def test_s1_config_loads_and_validates_retro_thresholds(repo: Repo) -> None:
         retro.max_tool_failures,
         retro.max_subagent_sec,
         retro.max_role_respawns,
-    ) == (300.0, 1, 2, 5000, 2, 2, 1.5, 5, 1800.0, 3)
+    ) == (300.0, 1, 10, 5000, 2, 2, 1.5, 5, 1800.0, 3)
 
     repo.write(
         ".gauntlet.json",

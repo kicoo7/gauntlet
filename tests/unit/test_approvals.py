@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import approvals
-from gauntlet.approvals import APPROVALS_FILE, Approvals, Given
-from gauntlet.errors import UsageError
+from gauntlet.core import approvals
+from gauntlet.core.approvals import APPROVALS_FILE, Approvals, Given
+from gauntlet.core.errors import UsageError
 from tests.conftest import Repo
 
 HASH = "a" * 64
@@ -211,6 +211,8 @@ def test_the_malformed_record_of_another_branch_does_not_stop_this_one(tmp_path:
         "secret:config/app.yml:password",
         "unlock-test:S1",
         "unlock-test:S12",
+        "test-reads-source:tests/test_cart.py",
+        "test-runs-git:src/__tests__/helpers.ts",
     ],
 )
 def test_every_id_a_check_prints_can_be_approved(item: str) -> None:
@@ -233,6 +235,10 @@ def test_every_id_a_check_prints_can_be_approved(item: str) -> None:
         "unlock-test S1",
         "made-up:thing",
         "new-dep:a\nnew-dep:b",
+        "test-reads-source:",
+        "test-runs-git:",
+        "test-runs-git: tests/test_cart.py",
+        "test-reads-source",
     ],
 )
 def test_an_id_no_check_prints_cannot_be_approved(item: str) -> None:

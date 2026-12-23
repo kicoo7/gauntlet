@@ -3,15 +3,17 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from gauntlet import anticheat, approvals, caps, git_ops
 from gauntlet.agents.shared import records
 from gauntlet.agents.shared.records import Event, Install
-from gauntlet.anticheat import Item, Scope, many
-from gauntlet.errors import UsageError
-from gauntlet.gate_checks import Result
-from gauntlet.memory import episodes, gate_runs, story
+from gauntlet.core import approvals, caps, git_ops, state
+from gauntlet.core.errors import UsageError
+from gauntlet.gate.gate_checks import Result
+from gauntlet.gate.testing import anticheat
+from gauntlet.gate.testing.anticheat import Item, Scope, many
+from gauntlet.memory import episodes, gate_runs, retro_ledger, story
 from gauntlet.memory.episodes import Handoff
 from gauntlet.memory.gate_runs import GateRun
+from gauntlet.memory.retro_ledger import RetroEntry
 
 ROLE_RECEIPTS, REVIEW_RECEIPT = "role-receipts", "review-receipt"
 AGENT_NOTE = "on Claude Code run gauntlet-next install-agents"
@@ -36,6 +38,8 @@ class Evidence:
     settings: tuple[Path, ...]
     commits: tuple[tuple[str, str, str], ...] = ()
     approved: frozenset[str] = frozenset()
+    retro: RetroEntry | None = None
+    retro_error: str | None = None
 
 
 def effective_mode(root: Path) -> str:
@@ -86,6 +90,32 @@ def _story_records(
     return evs, hos, gate_runs.last_pass(root, branch, part) if branch else None
 
 
+def _retro_rows(root: Path) -> tuple[list[RetroEntry], str | None]:
+    try:
+        return retro_ledger.entries(root), None
+    except UsageError as err:
+        return [], str(err)
+
+
+def _matching_retro(
+    rows: Sequence[RetroEntry], branch: str, part: int, head: str
+) -> RetroEntry | None:
+    key = (branch, part, head)
+    found = [r for r in rows if (r.branch, r.part, r.head) == key]
+    return max(found, key=lambda r: r.at) if found else None
+
+
+def _load_retro(
+    root: Path, branch: str, part: int, head: str
+) -> tuple[RetroEntry | None, str | None]:
+    if not branch or not head:
+        return None, None
+    rows, err = _retro_rows(root)
+    if err is not None:
+        return None, err
+    return _matching_retro(rows, branch, part, head), None
+
+
 def evidence(root: Path, part: int | None, base: str) -> Evidence:
     head = (git_ops.try_git("rev-parse", "HEAD", cwd=root) or "").strip()
     b, cur, p = _story_ref(root, part, head)
@@ -95,7 +125,10 @@ def evidence(root: Path, part: int | None, base: str) -> Evidence:
     evs, hos, gp = _story_records(root, b, cur, p)
     sets, cmts = tuple(records.settings_files(root)), _branch_commits(root, base, head)
     ah, items = a_cur.plan_hash or a_b.plan_hash, a_cur.items | a_b.items
-    return Evidence(mode, b, cur, p, head, base, ah, evs, hos, gp, inst, sets, cmts, items)
+    re, re_err = _load_retro(root, b, p, head)
+    return Evidence(
+        mode, b, cur, p, head, base, ah, evs, hos, gp, inst, sets, cmts, items, re, re_err
+    )
 
 
 def _plan_blocker(ev: Evidence) -> str | None:
@@ -140,10 +173,23 @@ def _types_by_id(events: Sequence[Event]) -> dict[str, set[str]]:
     return found
 
 
-def _approved_receipt(events: Sequence[Event], aid: str, role: str, after: float) -> bool:
+def _role_receipt_events(events: Sequence[Event], aid: str, role: str, after: float) -> list[Event]:
     key = ("receipt", aid, role)
-    recs = [e for e in events if (e.kind, e.agent_id, e.role) == key and e.at >= after]
-    return bool(recs) and max(recs, key=lambda e: e.at).verdict == "approved"
+    return [e for e in events if (e.kind, e.agent_id, e.role) == key and e.at >= after]
+
+
+def _approved_receipt_at(
+    events: Sequence[Event], aid: str, role: str, after: float
+) -> float | None:
+    recs = _role_receipt_events(events, aid, role, after)
+    if not recs:
+        return None
+    latest = max(recs, key=lambda e: e.at)
+    return latest.at if latest.verdict == "approved" else None
+
+
+def _approved_receipt(events: Sequence[Event], aid: str, role: str, after: float) -> bool:
+    return _approved_receipt_at(events, aid, role, after) is not None
 
 
 def _stops(evs: Sequence[Event], who: str, h: str | None) -> list[Event]:
@@ -265,12 +311,16 @@ def _review_handoffs(ev: Evidence, pass_at: float) -> list[Handoff]:
     return [h for h in ev.handoffs if (h.role, h.verdict, h.head) == key and h.at > pass_at]
 
 
+def _valid_agent_reviews(ev: Evidence, pass_at: float) -> list[Handoff]:
+    coders = _sessions(ev, "coder")
+    return [h for h in _review_handoffs(ev, pass_at) if h.session not in coders]
+
+
 def _agent_review(ev: Evidence, pass_at: float) -> Result:
-    matching = _review_handoffs(ev, pass_at)
-    if not matching:
+    if not _review_handoffs(ev, pass_at):
         err = f"no code-reviewer approved receipt on {ev.head[:12]} after gate pass ({AGENT_NOTE})"
         return _fail(REVIEW_RECEIPT, err)
-    if not any(h.session not in _sessions(ev, "coder") for h in matching):
+    if not _valid_agent_reviews(ev, pass_at):
         err = f"code-reviewer receipt uses the same session as a coder ({AGENT_NOTE})"
         return _fail(REVIEW_RECEIPT, err)
     msg = f"part {ev.part}: agent-written review receipt on {ev.head[:12]} (agent; {AGENT_NOTE})"
@@ -309,10 +359,37 @@ def _check_reviewer_id(ev: Evidence, aid: str, pass_at: float) -> str | None:
     return _check_reviewer_timing(ev, aid, mine, bounds, pass_at)
 
 
+def _code_reviewer_ids(ev: Evidence) -> list[str]:
+    return [aid for aid, ts in _types_by_id(ev.events).items() if ts == {_CODE_REV}]
+
+
+def _hooks_reviewer_at(ev: Evidence, aid: str, pass_at: float) -> float | None:
+    mine = [e for e in ev.events if e.agent_id == aid]
+    bounds = _reviewer_bounds(mine)
+    if bounds is None or _check_reviewer_timing(ev, aid, mine, bounds, pass_at) is not None:
+        return None
+    return _approved_receipt_at(mine, aid, "code-reviewer", bounds[0].at)
+
+
+def _latest_hooks_review_at(ev: Evidence, pass_at: float) -> float | None:
+    times = [
+        at
+        for aid in _code_reviewer_ids(ev)
+        if (at := _hooks_reviewer_at(ev, aid, pass_at)) is not None
+    ]
+    return max(times) if times else None
+
+
+def _latest_review_at(ev: Evidence, pass_at: float) -> float | None:
+    if ev.mode == "agent":
+        revs = _valid_agent_reviews(ev, pass_at)
+        return max(h.at for h in revs) if revs else None
+    return _latest_hooks_review_at(ev, pass_at)
+
+
 def _hooks_review(ev: Evidence, pass_at: float) -> Result:
-    candidates = [aid for aid, ts in _types_by_id(ev.events).items() if ts == {_CODE_REV}]
     last_err = f"no fresh {_CODE_REV} ran on {ev.head[:12]} after the passing gate"
-    for aid in candidates:
+    for aid in _code_reviewer_ids(ev):
         if (err := _check_reviewer_id(ev, aid, pass_at)) is None:
             msg = f"part {ev.part}: reviewed by {_CODE_REV} {aid} on {ev.head[:12]} (hooks)"
             return Result(REVIEW_RECEIPT, "pass", msg)
@@ -335,9 +412,19 @@ def _role_check_for_review(ev: Evidence) -> str | None:
     return err if ids is None else _unapproved_commit(ev)
 
 
+def default_base(root: Path) -> str | None:
+    branch = caps.committed(root).settings.default_branch
+    out = git_ops.try_git("merge-base", "HEAD", f"refs/remotes/origin/{branch}", cwd=root)
+    return out.strip() if out else None
+
+
+def _is_pushable(run: GateRun, head: str, base: str) -> bool:
+    return bool(base) and (run.head, run.fast, run.base) == (head, False, base)
+
+
 def _valid_gate_pass(ev: Evidence) -> float | None:
     gp = ev.gate_pass
-    return gp.at if gp is not None and gp.head == ev.head and not gp.fast else None
+    return gp.at if gp is not None and _is_pushable(gp, ev.head, ev.base) else None
 
 
 def review_receipt(ev: Evidence) -> Result:
@@ -359,11 +446,51 @@ def _story_branch(root: Path) -> str | None:
         return None
 
 
+def _pushable_runs(root: Path, branch: str, head: str) -> list[GateRun]:
+    if not (base := default_base(root)):
+        return []
+    return [r for r in gate_runs.passes(root, branch) if _is_pushable(r, head, base)]
+
+
 def pushed_part(root: Path, head: str) -> int | None:
     if not (branch := _story_branch(root)):
         return None
-    full = [r for r in gate_runs.passes(root, branch) if r.head == head and not r.fast]
+    full = _pushable_runs(root, branch, head)
     return max(full, key=lambda r: r.at).part if full else None
+
+
+def _retro_after(ev: Evidence) -> float | None:
+    if (pass_at := _valid_gate_pass(ev)) is None:
+        return None
+    if (review_at := _latest_review_at(ev, pass_at)) is None:
+        return None
+    return max(pass_at, review_at)
+
+
+def _retro_timing_error(ev: Evidence, entry: RetroEntry) -> str | None:
+    if entry.at > state.now():
+        return (
+            f"retro entry for part {ev.part} on {ev.head[:12]} is dated in the future; "
+            f"run gauntlet-next retro --part {ev.part}"
+        )
+    after = _retro_after(ev)
+    if after is None or entry.at < after:
+        return (
+            f"retro for part {ev.part} on {ev.head[:12]} predates the latest gate pass or "
+            f"code review; run gauntlet-next retro --part {ev.part}"
+        )
+    return None
+
+
+def check_retro(ev: Evidence) -> str | None:
+    if ev.retro_error is not None:
+        return (
+            f"retro.jsonl is invalid ({ev.retro_error}); "
+            f"fix it and run gauntlet-next retro --part {ev.part}"
+        )
+    if ev.retro is None:
+        return f"run gauntlet-next retro --part {ev.part} on HEAD ({ev.head[:12]}) first"
+    return _retro_timing_error(ev, ev.retro)
 
 
 def before_push(root: Path) -> str | None:
@@ -373,5 +500,6 @@ def before_push(root: Path) -> str | None:
     if (part := pushed_part(root, head)) is None:
         return f"run gauntlet-next gate on HEAD ({head[:12]}) first"
     base = git_ops.base_commit(root, caps.committed(root).settings.default_branch, None)
-    res = review_receipt(evidence(root, part, base))
-    return res.detail if res.status == "fail" else None
+    ev = evidence(root, part, base)
+    res = review_receipt(ev)
+    return res.detail if res.status == "fail" else check_retro(ev)

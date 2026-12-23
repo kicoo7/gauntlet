@@ -5,10 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import gate, git_ops, harden
-from gauntlet.tiers import Tier
+from gauntlet.core import git_ops
+from gauntlet.gate import gate, harden
+from gauntlet.gate.protocol.plan import parse
+from gauntlet.gate.tiers import Tier
 from tests.conftest import Repo, RunCli, check_lines, trees
-from tests.stories import checks, only, plan_text, publish, story, write_plan
+from tests.stories import approve, checks, only, plan_text, publish, story, write_plan
 from tests.tools import COVERAGE, ENV, RUNNER, lines, settings
 
 DISCOUNT = "src/discount.ts"
@@ -228,7 +230,9 @@ def test_a_failed_mutation_check_does_not_skip_the_other_slow_checks(
 def test_a_failed_scenarios_check_skips_the_slow_checks(js_repo: Repo, run_cli: RunCli) -> None:
     publish(js_repo, settings(commands={"scenarioTest": ALONE}))
     story(js_repo, {DISCOUNT: BOUNDARY, SPEC: STRONG})
-    write_plan(js_repo, plan_text("Scenario: S1 — a big order\n", [SPEC], [DISCOUNT]))
+    plan = plan_text("Scenario: S1 — a big order\n", [SPEC], [DISCOUNT])
+    write_plan(js_repo, plan)
+    approve(js_repo, planHash=parse(plan).content_hash)
 
     result = run_cli("gate", cwd=js_repo.root)
 

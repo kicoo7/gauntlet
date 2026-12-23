@@ -1,19 +1,22 @@
 import hashlib
 import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from gauntlet import approvals, config, gate_checks, git_ops
 from gauntlet.agents.shared import contracts, records
 from gauntlet.agents.shared.records import Event, Install
-from gauntlet.anticheat import Scope
-from gauntlet.config import Memory
-from gauntlet.errors import UsageError
-from gauntlet.memory import episodes, gate_runs, story
+from gauntlet.core import approvals, config, git_ops
+from gauntlet.core.config import Memory
+from gauntlet.core.errors import UsageError
+from gauntlet.gate import gate_checks
+from gauntlet.gate.testing.anticheat import Scope
+from gauntlet.memory import episodes, gate_runs, retro_ledger, story
 from gauntlet.memory.episodes import Handoff
 from gauntlet.memory.gate_runs import GateRun
+from gauntlet.memory.retro_ledger import RetroEntry
 from tests.conftest import Repo
 from tests.stories import BRANCH, approve, plan_text, publish, write_plan
 
@@ -334,12 +337,12 @@ def test_s9_s10_review_receipt_hooks_resume_fast_and_plan_blocker(js_repo: Repo)
     # Without a full pass -> fails; with only --fast pass -> fails.
     assert contracts.pushed_part(js_repo.root, head) is None
     assert contracts.before_push(js_repo.root) is not None
-    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 2, head, 100.0, fast=True))
+    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 2, head, 100.0, fast=True, base=base))
     assert contracts.pushed_part(js_repo.root, head) is None
     assert contracts.review_receipt(contracts.evidence(js_repo.root, 2, base)).status == "fail"
 
     # Full pass at t=100 for part 2.
-    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 2, head, 100.0, fast=False))
+    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 2, head, 100.0, fast=False, base=base))
     assert contracts.pushed_part(js_repo.root, head) == 2
 
     # Reviewer with start only (no stop) -> fails.
@@ -414,6 +417,8 @@ def test_s9_s10_review_receipt_hooks_resume_fast_and_plan_blocker(js_repo: Repo)
     )
     r_ok = contracts.review_receipt(contracts.evidence(js_repo.root, None, base))
     assert r_ok.status == "pass" and "part 2" in r_ok.detail
+    assert contracts.before_push(js_repo.root) is not None
+    retro_ledger.record(js_repo.root, RetroEntry(132.0, BRANCH, 2, head, 10.0, 0, 0, 0, 0, 0, 1))
     assert contracts.before_push(js_repo.root) is None
 
     # A later 'changes' receipt from the same reviewer supersedes an earlier 'approved' receipt.
@@ -499,7 +504,7 @@ def test_s9_s10_review_receipt_hooks_resume_fast_and_plan_blocker(js_repo: Repo)
     # Unattributed commit fails review_receipt too.
     js_repo.write("src/extra.ts", "export const e = 1;\n")
     extra = js_repo.commit("Extra commit")
-    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 2, extra, 200.0, fast=False))
+    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 2, extra, 200.0, fast=False, base=base))
     r_extra = contracts.review_receipt(contracts.evidence(js_repo.root, 2, base))
     assert r_extra.status == "fail" and f"unattributed-commit:{extra[:12]}" in r_extra.detail
 
@@ -567,7 +572,7 @@ def test_s14_agent_mode_distinct_sessions_and_detached_head(
     assert r_agent.status == "pass" and "not verified by the host" in r_agent.detail
 
     # Agent-mode review-receipt: requires full gate pass and distinct session from coder.
-    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 1, head, 30.0, fast=False))
+    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 1, head, 30.0, fast=False, base=base))
     assert contracts.review_receipt(contracts.evidence(js_repo.root, 1, base)).status == "fail"
     episodes.add_handoff(
         js_repo.root,
@@ -615,3 +620,36 @@ def test_s14_agent_mode_distinct_sessions_and_detached_head(
 
     monkeypatch.setattr(git_ops, "try_git", _no_git)
     assert contracts.before_push(js_repo.root) == "no HEAD commit"
+
+
+def test_default_base_missing_fails_closed_for_push_and_review_receipt(js_repo: Repo) -> None:
+    js_repo.story_branch(BRANCH)
+    head = js_repo.head()
+    plan_hash = "e" * 64
+    approve(js_repo, BRANCH, planHash=plan_hash)
+    mem = Memory()
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(10.0, BRANCH, 1, "planner", "done", "p1", "plan", head, plan_hash, None),
+        mem,
+    )
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(20.0, BRANCH, 1, "plan-reviewer", "approved", "p2", "ok", head, plan_hash, None),
+        mem,
+    )
+    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 1, head, 30.0, fast=False, base=""))
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(
+            40.0, BRANCH, 1, "code-reviewer", "approved", "cr1", "ok", head, plan_hash, plan_hash
+        ),
+        mem,
+    )
+    js_repo.git("update-ref", "-d", "refs/remotes/origin/main")
+
+    assert contracts.default_base(js_repo.root) is None
+    pushable: Callable[[Path, str, str], list[GateRun]] = vars(contracts)["_pushable_runs"]
+    assert pushable(js_repo.root, BRANCH, head) == []
+    assert contracts.pushed_part(js_repo.root, head) is None
+    assert contracts.review_receipt(contracts.evidence(js_repo.root, 1, "")).status == "fail"

@@ -1,14 +1,15 @@
 import json
 import sys
-from argparse import ArgumentParser, Namespace
-from collections.abc import Callable
+from argparse import ArgumentParser, ArgumentTypeError, Namespace
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from gauntlet import approvals, brand, caps, config, git_ops, state
-from gauntlet import plan as plan_file
-from gauntlet.errors import EXIT_ASK_USER, EXIT_OK, UsageError
-from gauntlet.memory import episodes, story
-from gauntlet.memory.episodes import Episode, Handoff, StopAsk
+from gauntlet.core import approvals, brand, caps, config, git_ops, spike, state
+from gauntlet.core.errors import EXIT_ASK_USER, EXIT_CHECK_FAILED, EXIT_OK, UsageError
+from gauntlet.gate.protocol import plan as plan_file
+from gauntlet.memory import episodes, repo_memory, story
+from gauntlet.memory import recall as recall_mod
+from gauntlet.memory.episodes import Entry, Episode, Handoff, SpikeEpisode, StopAsk
 
 _NEXT = {
     ("planner", "done"): "start a fresh gauntlet-plan-reviewer subagent",
@@ -42,7 +43,42 @@ def add_arguments(ep_p: ArgumentParser, rec_p: ArgumentParser, pt: Callable[[str
             p.add_argument("--task")
 
 
-def _matches(x: Episode | Handoff, b: str, p: int, a: Namespace) -> bool:
+def _pos_int(value: str) -> int:
+    if not (value.isascii() and value.isdecimal()) or int(value) < 1:
+        raise ArgumentTypeError(f"'{value}' must be a positive integer")
+    return int(value)
+
+
+def _add_compact(p: ArgumentParser, pt: Callable[[str], int]) -> None:
+    p.add_argument("--branch")
+    p.add_argument("--part", type=pt)
+    p.add_argument("--task-type", default="feature")
+    p.add_argument("--outcome")
+    p.add_argument("--file", dest="files", action="append")
+    p.add_argument("--lesson", dest="lessons", action="append", default=[])
+    p.add_argument("--pr", dest="prs", action="append", type=_pos_int, default=[])
+    p.add_argument("--json", action="store_true")
+
+
+def _add_recall(p: ArgumentParser) -> None:
+    p.add_argument("--role", choices=recall_mod.ROLES, default=recall_mod.DEFAULT_ROLE)
+    p.add_argument("--json", action="store_true")
+    p.add_argument("paths", nargs="*")
+
+
+def _add_check(p: ArgumentParser) -> None:
+    p.add_argument("--max-chars", type=_pos_int, default=repo_memory.DEFAULT_MAX_CHARS)
+    p.add_argument("--json", action="store_true")
+
+
+def add_memory_arguments(mem_p: ArgumentParser, pt: Callable[[str], int]) -> None:
+    sub = mem_p.add_subparsers(dest="action", required=True)
+    _add_compact(sub.add_parser("compact", allow_abbrev=False), pt)
+    _add_recall(sub.add_parser("recall", allow_abbrev=False))
+    _add_check(sub.add_parser("check", allow_abbrev=False))
+
+
+def _matches(x: Entry, b: str, p: int, a: Namespace) -> bool:
     if x.branch != b or (a.part and x.part != p):
         return False
     return a.task is None or (isinstance(x, Episode) and x.task == a.task)
@@ -106,3 +142,212 @@ def run_receipt(a: Namespace) -> tuple[int, str]:
     fb = "stop and ask the user to approve an amended plan"
     other = fb if ho.verdict == "plan-blocker" else "stop and ask the user"
     return EXIT_OK, _NEXT.get((ho.role, ho.verdict), other)
+
+
+def _run_compact(root: Path, a: Namespace) -> tuple[int, str]:
+    ep = repo_memory.compact(
+        root,
+        branch=a.branch,
+        part=a.part,
+        task_type=a.task_type,
+        outcome=a.outcome,
+        files=a.files,
+        lessons=a.lessons,
+        prs=a.prs,
+    )
+    if a.json:
+        print(json.dumps(ep.to_dict()))
+    else:
+        print(
+            f"compacted {ep.branch} part {ep.part} ({ep.task_type}, {ep.outcome}, "
+            f"{len(ep.files)} files, {ep.episodes_raw} raw episodes)"
+        )
+    return EXIT_OK, "commit .gauntlet/memory/episodes.jsonl with the story or PR"
+
+
+def _run_recall(root: Path, a: Namespace) -> tuple[int, str]:
+    res = recall_mod.recall(root, role=a.role, paths=a.paths)
+    if res.over_cap:
+        print(
+            f"warning: {repo_memory.lessons_file(root)} has {res.lessons_chars} chars "
+            f"(max {res.max_chars}); trim .gauntlet/memory/lessons.md",
+            file=sys.stderr,
+        )
+    if a.json:
+        print(json.dumps(res.to_dict()))
+    elif text := recall_mod.format_recall(res):
+        print(text)
+    return EXIT_OK, "apply these recalled lessons and churn alerts before making changes"
+
+
+def _run_check(root: Path, a: Namespace) -> tuple[int, str]:
+    res = repo_memory.check_memory(root, max_chars=a.max_chars)
+    if a.json:
+        print(json.dumps(res.to_dict()))
+    else:
+        status = "PASS" if res.ok else "FAIL"
+        print(
+            f"{status} memory: {res.episodes_count} episodes, "
+            f"{res.chars}/{res.max_chars} lessons chars"
+        )
+        for problem in res.problems:
+            print(f"  - {problem}")
+    if res.ok:
+        return EXIT_OK, "repo memory is valid"
+    return EXIT_CHECK_FAILED, "fix the repo memory problems above and rerun memory check"
+
+
+_MEMORY_ACTIONS: dict[str, Callable[[Path, Namespace], tuple[int, str]]] = {
+    "compact": _run_compact,
+    "recall": _run_recall,
+    "check": _run_check,
+}
+
+
+def run_memory(a: Namespace) -> tuple[int, str]:
+    return _MEMORY_ACTIONS[a.action](config.repo_root(), a)
+
+
+def add_spike_arguments(spike_p: ArgumentParser) -> None:
+    sub = spike_p.add_subparsers(dest="action", required=True)
+    start = sub.add_parser("start", allow_abbrev=False)
+    start.add_argument("slug", help="short lowercase name for the spike")
+    start.add_argument("--json", action="store_true")
+    status = sub.add_parser("status", allow_abbrev=False)
+    status.add_argument("--json", action="store_true")
+    finish = sub.add_parser("finish", allow_abbrev=False)
+    finish.add_argument("slug", help="slug of the active spike to finish")
+    grp = finish.add_mutually_exclusive_group()
+    grp.add_argument("--summary", help="verified findings summary")
+    grp.add_argument("--summary-file", help="UTF-8 file with verified findings summary")
+    grp.add_argument("--abort", action="store_true", help="abort the spike and discard worktree")
+    finish.add_argument("--json", action="store_true")
+
+
+def _spike_record_dict(r: spike.SpikeRecord) -> dict[str, object]:
+    return {
+        "slug": r.slug,
+        "storyBranch": r.story_branch,
+        "spikeBranch": r.spike_branch,
+        "worktree": str(r.worktree),
+        "baseCommit": r.base_commit,
+        "startedAt": r.started_at,
+        "maxMinutes": r.max_minutes,
+        "maxTurns": r.max_turns,
+        "maxProbes": r.max_probes,
+    }
+
+
+def _spike_status_dict(st: spike.SpikeStatus) -> dict[str, object]:
+    return {
+        **_spike_record_dict(st.record),
+        "elapsedSeconds": round(st.elapsed_seconds, 1),
+        "remainingSeconds": round(st.remaining_seconds, 1),
+        "overBudget": st.over_budget,
+        "worktreeExists": st.worktree_exists,
+    }
+
+
+def _format_spike_status(st: spike.SpikeStatus) -> str:
+    budget = "OVER BUDGET" if st.over_budget else f"{st.remaining_seconds:.0f}s left"
+    where = str(st.record.worktree) if st.worktree_exists else f"{st.record.worktree} (missing)"
+    return (
+        f"spike '{st.record.slug}' ({st.record.spike_branch}): "
+        f"{st.elapsed_seconds:.0f}s elapsed, {budget} at {where}"
+    )
+
+
+def _print_spike_status(
+    branch: str | None, items: Sequence[spike.SpikeStatus], as_json: bool
+) -> None:
+    if as_json:
+        print(json.dumps({"branch": branch, "spikes": [_spike_status_dict(s) for s in items]}))
+    elif items:
+        print("\n".join(_format_spike_status(s) for s in items))
+    else:
+        print("no active discovery spikes")
+
+
+def _run_spike_start(root: Path, a: Namespace) -> tuple[int, str]:
+    record = spike.start(root, config.load(root), a.slug)
+    if a.json:
+        print(json.dumps(_spike_record_dict(record)))
+    else:
+        print(
+            f"started spike '{record.slug}' at {record.worktree} "
+            f"(branch {record.spike_branch}, cap {record.max_minutes}m / "
+            f"{record.max_turns} turns / {record.max_probes} probes)"
+        )
+    return (
+        EXIT_OK,
+        f"run discovery in {record.worktree}, then run gauntlet-next spike finish {record.slug}",
+    )
+
+
+def _run_spike_status(root: Path, a: Namespace) -> tuple[int, str]:
+    branch = git_ops.current_branch(root)
+    items = spike.status(root, branch)
+    _print_spike_status(branch, items, a.json)
+    if items:
+        return (
+            EXIT_OK,
+            f"finish active spike with gauntlet-next spike finish {items[0].record.slug}",
+        )
+    return EXIT_OK, "start a spike with gauntlet-next spike start <slug> if needed"
+
+
+def _spike_summary(a: Namespace) -> tuple[str, str]:
+    if a.abort:
+        return "aborted", "aborted"
+    if a.summary is not None:
+        return "verified", str(a.summary).strip()
+    if a.summary_file is None:
+        raise UsageError("one of --summary, --summary-file, or --abort is required")
+    try:
+        return "verified", Path(a.summary_file).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as err:
+        raise UsageError(f"cannot read '{a.summary_file}': {err}") from err
+
+
+def _spike_part(root: Path, branch: str) -> int:
+    plan = plan_file.read(root, branch)
+    if isinstance(plan, plan_file.Plan):
+        return plan_file.part_numbers(plan)[0]
+    return 1
+
+
+def _run_spike_finish(root: Path, a: Namespace) -> tuple[int, str]:
+    mem = caps.committed(root).settings.memory
+    outcome, summary = _spike_summary(a)
+    episodes.validate_spike_summary(summary, mem)
+    result = spike.finish(root, config.load(root), a.slug)
+    branch = result.record.story_branch
+    head = git_ops.git("rev-parse", "HEAD", cwd=root).strip()
+    ep = SpikeEpisode(
+        state.now(), branch, _spike_part(root, branch), result.record.slug, outcome, summary, head
+    )
+    episodes.add_spike(root, ep, mem)
+    if a.json:
+        payload = {
+            "slug": result.record.slug,
+            "storyBranch": branch,
+            "spikeBranch": result.record.spike_branch,
+            "worktreeRemoved": result.worktree_removed,
+            "branchDeleted": result.branch_deleted,
+            "episode": ep.to_dict(),
+        }
+        print(json.dumps(payload))
+    else:
+        print(f"finished spike '{ep.slug}' ({ep.outcome}): {ep.summary}")
+    return EXIT_OK, "continue planning; findings are recorded in gauntlet-next episode list"
+
+
+_SPIKE_ACTIONS: dict[str, Callable[[Path, Namespace], tuple[int, str]]] = {
+    "start": _run_spike_start,
+    "status": _run_spike_status,
+    "finish": _run_spike_finish,
+}
+
+
+def run_spike(a: Namespace) -> tuple[int, str]:
+    return _SPIKE_ACTIONS[a.action](config.repo_root(), a)

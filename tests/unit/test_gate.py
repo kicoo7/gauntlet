@@ -5,18 +5,21 @@ import signal
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
 import pytest
 
-from gauntlet import baseline, gate, gate_checks, git_ops, harden, scenarios, workers
-from gauntlet.config import Config
-from gauntlet.errors import UsageError
-from gauntlet.plan import Absent
-from gauntlet.plan_checks import Story
-from gauntlet.quality import Session
+from gauntlet.core import git_ops, workers
+from gauntlet.core.config import Config
+from gauntlet.core.errors import UsageError
+from gauntlet.gate import baseline, gate, gate_checks, harden
+from gauntlet.gate.protocol.plan import Absent
+from gauntlet.gate.protocol.plan_checks import Story
+from gauntlet.gate.testing import scenarios
+from gauntlet.gate.testing.quality import Session
 from tests.conftest import Repo, Result, RunCli, check_lines
 from tests.stories import caps_line
 
@@ -31,6 +34,7 @@ ANTI_CHEAT = [
     "SKIP protected-files: no plan approval recorded",
     "PASS test-count: 1 test, 1 on the base commit",
     "PASS assertions-kept: no test file has fewer assertions than on the base commit",
+    "SKIP test-isolation: no changed test file",
 ]
 PLAN_CHECKS = [
     *(
@@ -116,7 +120,10 @@ def test_a_story_branch_with_nothing_configured_passes_with_skips(
         NO_PLAN,
         *SLOW_UNCONFIGURED,
     ]
-    assert result.next_lines == ["next: the gate passed, continue to review"]
+    assert result.next_lines == [
+        "next: no command is configured in .gauntlet.json; "
+        "configure commands before continuing to review"
+    ]
 
 
 def test_every_command_that_exits_with_0_passes(repo: Repo, run_cli: RunCli) -> None:
@@ -383,10 +390,10 @@ def test_only_refuses_an_unknown_check(js_repo: Repo, run_cli: RunCli) -> None:
     assert result.code == 2
     assert (
         "clean-tree, secrets, no-skip-only, no-suppressions, checks-unchanged, protected-files, "
-        "test-count, assertions-kept, plan, plan-unchanged, plan-drift, part-size, "
-        "scenario-tests-locked, role-receipts, branch-name, commit-format, pr-template, lint, "
-        "rules, types, deps, deps-audit, test, coverage, crap, scenarios, mutation, unit-repeat, "
-        "bench, review-quotes, review-receipt"
+        "test-count, assertions-kept, test-isolation, plan, plan-unchanged, plan-drift, "
+        "part-size, scenario-tests-locked, role-receipts, branch-name, commit-format, "
+        "pr-template, lint, rules, types, deps, deps-audit, test, coverage, crap, scenarios, "
+        "mutation, unit-repeat, bench, review-quotes, review-receipt"
     ) in result.err.replace("'", "")
     assert result.out == ""
 
@@ -634,7 +641,7 @@ def test_clean_tree_allows_committed_setup_and_rules_under_gauntlet(
 def test_gate_sweeps_stale_gate_trees_at_start(js_repo: Repo, run_cli: RunCli) -> None:
     import os
 
-    from gauntlet import git_ops
+    from gauntlet.core import git_ops
 
     base = js_repo.head()
     story(js_repo)
@@ -882,7 +889,7 @@ def _assert_lane_one_in_order(spans: Mapping[str, tuple[float, float]]) -> None:
 def _assert_one_by_one(stamps: _Stamps) -> None:
     spans = stamps.spans()
     assert [name for name in stamps.started() if name in _READ_ONLY] == list(_READ_ONLY)
-    for one, other in zip(_READ_ONLY, _READ_ONLY[1:], strict=False):
+    for one, other in pairwise(_READ_ONLY):
         assert spans[one][1] <= spans[other][0]
 
 
@@ -1109,3 +1116,10 @@ def test_an_interruption_neither_waits_past_the_grace_nor_starts_a_queued_lane(
 
     assert took < 2
     assert sorted(held.began) == sorted(_LANES[:2])
+
+
+def test_verdict_defaults_to_configured_when_called_without_flag() -> None:
+    verdict_fn: Callable[
+        [Sequence[gate_checks.Result], str | None, Sequence[str], int], gate.Verdict
+    ] = _GATE["_verdict"]
+    assert verdict_fn((), None, (), 1) == gate.Verdict(True, "the gate passed, continue to review")

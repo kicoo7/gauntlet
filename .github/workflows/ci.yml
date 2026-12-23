@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - name: Install from the lock file
+        run: uv sync --frozen
+      - name: Lint
+        run: uv run --no-sync ruff check src tests
+      - name: Check formatting
+        run: uv run --no-sync ruff format --check src tests
+      - name: Check types
+        run: uv run --no-sync pyright
+      - name: Run tests
+        run: uv run --no-sync pytest -q -n auto

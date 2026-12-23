@@ -10,8 +10,11 @@ from pathlib import Path
 import pytest
 from tests.conftest import Repo, RunCli, trees
 
-from gauntlet import anticheat, cli, git_ops, sabotage
-from gauntlet.gate_checks import Result
+from gauntlet import cli
+from gauntlet.core import git_ops
+from gauntlet.gate import sabotage
+from gauntlet.gate.gate_checks import Result
+from gauntlet.gate.testing import anticheat
 
 
 def test_sabotage_proves_core_checks_without_touching_checkout_and_leaves_no_trees(
@@ -568,7 +571,7 @@ def test_vitest_detection_checks_package_json(tmp_path: Path) -> None:
     (tmp_path / "package.json").write_text(
         json.dumps({"devDependencies": {"vitest": "^2.0.0"}}), encoding="utf-8"
     )
-    from gauntlet import config
+    from gauntlet.core import config
 
     assert sabotage.uses_vitest(tmp_path, config.Config()) is True
 
@@ -675,7 +678,7 @@ def test_oxlintrc_json_is_hashed_into_cache_and_linked_for_hook_parent_runs(
 def test_hook_batches_linter_runs_across_multiple_staged_files(
     python_repo: Repo, run_cli: RunCli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from gauntlet import linters
+    from gauntlet.gate.static import linters
 
     monkeypatch.setenv("XDG_CACHE_HOME", str((tmp_path / "xdg-cache").resolve()))
     python_repo.write(".gauntlet.json", json.dumps({"linters": {"ruff": True}}))
@@ -736,7 +739,7 @@ def test_hook_ruff_parent_preserves_isort_first_party_and_nested_config(
     assert "2 existing hits kept, 0 new" in res.out
 
     # Editing nested ruff.toml must invalidate the sabotage config hash.
-    from gauntlet import config
+    from gauntlet.core import config
 
     settings = config.load(python_repo.root)
     before = sabotage.config_hash(python_repo.root, settings)
@@ -753,7 +756,7 @@ def test_hook_eslint_parent_runs_batched_lint_text_from_repo_root(
     if not shutil.which("node"):
         pytest.skip("node not installed")
 
-    from gauntlet import linters
+    from gauntlet.gate.static import linters
 
     monkeypatch.setenv("XDG_CACHE_HOME", str((tmp_path / "xdg-cache").resolve()))
     js_repo.write(".gauntlet.json", json.dumps({"linters": {"eslint": True}}))
@@ -1129,7 +1132,7 @@ def test_sabotage_pins_fifty_percent_test_glob_coverage_and_reports_partial(
 def test_hook_ruff_parent_uses_stdin_filename_flag(
     python_repo: Repo, run_cli: RunCli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from gauntlet import linters
+    from gauntlet.gate.static import linters
 
     monkeypatch.setenv("XDG_CACHE_HOME", str((tmp_path / "xdg-cache").resolve()))
     python_repo.write(".gauntlet.json", json.dumps({"linters": {"ruff": True}}))
@@ -1164,7 +1167,7 @@ def test_s4_sabotage_core_probes_restore_directly_without_per_probe_git_reset(
     from collections.abc import Callable
     from typing import cast
 
-    from gauntlet import config
+    from gauntlet.core import config
 
     monkeypatch.setenv("XDG_CACHE_HOME", str((tmp_path / "xdg-cache").resolve()))
     python_repo.write(".gitignore", ".venv/\n__pycache__/\n.gauntlet/\n")

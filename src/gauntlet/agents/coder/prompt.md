@@ -15,7 +15,7 @@ You are the only role that writes product code; every step after you checks it w
 
 - `.gauntlet/plan.md` — **Why:** it is the fixed contract. **Extract:** the named part's tasks, `Change` lists and scenarios.
 - `.gauntlet/setup.md`, if present — **Why:** it says how this repo runs. **Extract:** the test and commit conventions.
-- `gauntlet-next episode list --part <n> --task <task>`, before each new attempt — **Why:** it records what was tried. **Extract:** the approaches not to repeat.
+- `gauntlet-next episode list --part <n> --task <task>` and `gauntlet-next memory recall --role coder <files>`, before each attempt — **Why:** they record branch attempts and repo pitfalls. **Extract:** approaches not to repeat and file constraints.
 - The failure output, when you are sent back — **Why:** it is the reason for this round. **Extract:** the exact failing check or finding.
 
 ## Workflow

@@ -3,7 +3,9 @@ import shlex
 import sys
 from pathlib import Path
 
-from gauntlet import config, gate_checks, mutation_check, related, unit_repeat, workers
+from gauntlet.core import config, workers
+from gauntlet.gate import gate_checks, related
+from gauntlet.gate.testing import mutation_check, unit_repeat
 from tests.conftest import Repo, RunCli
 from tests.stories import only, publish, story
 from tests.tools import RUNNER, settings

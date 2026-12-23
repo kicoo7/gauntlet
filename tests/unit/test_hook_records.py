@@ -5,11 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import plan
 from gauntlet.agents.shared import guard as guard_module
 from gauntlet.agents.shared import records
 from gauntlet.agents.shared.records import Event
-from gauntlet.errors import UsageError
+from gauntlet.core.errors import UsageError
+from gauntlet.gate.protocol import plan
 from gauntlet.memory import story
 from tests.conftest import Repo, RunCli
 from tests.hook_calls import as_main_agent, guard, own_home, payload

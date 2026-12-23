@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import mutation_trees
-from gauntlet.config import Config
-from gauntlet.errors import UsageError
+from gauntlet.core.config import Config
+from gauntlet.core.errors import UsageError
+from gauntlet.gate.testing import mutation_trees
 
 DEPS = ("node_modules", ".venv")
 CORE = "packages/core/src/discount.ts"
@@ -240,3 +240,13 @@ def test_a_file_is_never_written_through_a_link_out_of_the_tree(tmp_path: Path) 
         mutation_trees.write(tree, "src/a.ts", "a\n")
 
     assert list(outside.iterdir()) == []
+
+
+def test_s16_a_file_a_test_run_leaves_in_the_tree_is_still_removed(tmp_path: Path) -> None:
+    tree = committed(tmp_path, {"src/a.ts": "a\n"})
+    (tree / "left.txt").write_text("x\n", encoding="utf-8")
+
+    mutation_trees.clean(tree, Config())
+
+    assert not (tree / "left.txt").exists()
+    assert (tree / "src/a.ts").read_text(encoding="utf-8") == "a\n"

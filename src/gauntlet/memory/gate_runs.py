@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Self, cast
 
-from gauntlet import atomic, git_ops, state
+from gauntlet.core import atomic, git_ops, state
 from gauntlet.memory import story
 from gauntlet.memory.episodes import bad, req_num, req_obj, req_part, req_str
 
@@ -28,6 +28,14 @@ def _parse_checks(raw: object, w: str) -> dict[str, float]:
     return {k: _non_neg_float(v, f"checks.{k}", w) for k, v in obj.items()}
 
 
+def _opt_str(obj: Mapping[str, object], name: str, w: str) -> str:
+    if name not in obj:
+        return ""
+    if not isinstance(value := obj[name], str):
+        raise bad(w, f"field '{name}' must be a string")
+    return value
+
+
 @dataclass(frozen=True)
 class GateRun:
     branch: str
@@ -37,6 +45,7 @@ class GateRun:
     fast: bool
     duration_s: float = 0.0
     checks: Mapping[str, float] = field(default_factory=dict[str, float])
+    base: str = ""
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -47,6 +56,7 @@ class GateRun:
             "fast": self.fast,
             "durationS": self.duration_s,
             "checks": dict(self.checks),
+            "base": self.base,
         }
 
     @classmethod
@@ -57,7 +67,16 @@ class GateRun:
         b, h = req_str(o, "branch", w), req_str(o, "head", w)
         duration = _non_neg_float(o.get("durationS", 0.0), "durationS", w)
         checks = _parse_checks(o["checks"], w) if "checks" in o else {}
-        return cls(b, req_part(o, "part", w), h, req_num(o, "at", w), fast, duration, checks)
+        return cls(
+            b,
+            req_part(o, "part", w),
+            h,
+            req_num(o, "at", w),
+            fast,
+            duration,
+            checks,
+            _opt_str(o, "base", w),
+        )
 
 
 def _read(path: Path) -> dict[str, dict[str, GateRun]]:
@@ -97,12 +116,19 @@ def maybe_record(
     ok: bool,
     duration_s: float = 0.0,
     checks: Mapping[str, float] | None = None,
+    base: str = "",
 ) -> None:
     if only or not ok or not git_ops.current_branch(root):
         return
     if h := git_ops.try_git("rev-parse", "HEAD", cwd=root):
         run = GateRun(
-            *story.key(root, part), h.strip(), state.now(), fast, duration_s, dict(checks or {})
+            *story.key(root, part),
+            h.strip(),
+            state.now(),
+            fast,
+            duration_s,
+            dict(checks or {}),
+            base,
         )
         record_pass(root, run)
 

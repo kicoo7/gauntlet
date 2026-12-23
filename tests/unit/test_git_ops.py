@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import git_ops
-from gauntlet.errors import UsageError
+from gauntlet.core import git_ops
+from gauntlet.core.errors import UsageError
 from tests.conftest import README, Repo, RunCli, run_git, trees
 
 DEP_DIRS = ("node_modules", ".venv")
@@ -1058,7 +1058,7 @@ def test_concurrent_create_and_sweep_never_guts_live_tree(
     release = tmp_path / "release"
     helper = (
         "import pathlib, time\n"
-        "from gauntlet import git_ops\n"
+        "from gauntlet.core import git_ops\n"
         f"root = pathlib.Path({str(repo.root)!r})\n"
         f"path = git_ops.create_tree(root, {base!r}, 'gate-concurrent-000001', ('.venv',), ())\n"
         f"pathlib.Path({str(ready)!r}).write_text(str(path), encoding='utf-8')\n"

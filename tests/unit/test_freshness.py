@@ -9,7 +9,8 @@ from typing import Any
 
 import pytest
 
-from gauntlet import config, freshness, git_ops
+from gauntlet.core import config, git_ops
+from gauntlet.setup import freshness
 from tests.conftest import GIT_OPTIONS, Repo, RunCli, run_git
 
 DAY = 86400
@@ -1318,6 +1319,8 @@ def test_in_a_sha_256_repository_setup_is_read_like_in_any_other(
     root = tmp_path.resolve() / "long"
     root.mkdir()
     run_git(root, "init", "--object-format=sha256", "--initial-branch=main")
+    run_git(root, "config", "user.name", "Test Author")
+    run_git(root, "config", "user.email", "author@example.com")
     (root / "cart.ts").write_text("export const cart = [];\n", encoding="utf-8")
     run_git(root, "add", "--all")
     run_git(root, "commit", "--message", "Start")

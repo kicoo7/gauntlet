@@ -2,16 +2,19 @@ import importlib.resources
 import importlib.util
 import io
 import json
+import re
 import sys
 
 import pytest
 
+from gauntlet.core import brand
 from tests.conftest import Repo, Result, RunCli
 from tests.stories import plan_text, write_plan
 
 BRANCH = "feat/x"
 SCENARIO = "  Scenario: S1 — adds discount\n    Given a cart\n    When total runs\n    Then 2\n"
 ESC = "\x1b["
+ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
 PASS_IN_GREEN = "\x1b[32mPASS\x1b[0m"
 GATE_STRIP = "[GAUNTLET | CLI | feat/x · Part 1/1 · Gate: plan]"
 MEMORY_STRIP = "[GAUNTLET | CLI | feat/x · Part 1/1 · Memory]"
@@ -40,6 +43,7 @@ def _tty(monkeypatch: pytest.MonkeyPatch, term: str = "xterm", no_color: str | N
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
     monkeypatch.setenv("TERM", term)
+    monkeypatch.delenv("GAUNTLET_STYLE", raising=False)
     if no_color is None:
         monkeypatch.delenv("NO_COLOR", raising=False)
     else:
@@ -79,6 +83,10 @@ def _episode(run_cli: RunCli, repo: Repo) -> Result:
     )
 
 
+def _strip_sgr(text: str) -> str:
+    return ANSI_SGR.sub("", text)
+
+
 def _before_next(result: Result) -> str:
     lines = result.err.splitlines()
     assert len(lines) >= 2, result.err
@@ -87,9 +95,9 @@ def _before_next(result: Result) -> str:
 
 
 def test_s1_the_banner_names_role_branch_part_of_total_and_phase() -> None:
-    assert importlib.util.find_spec("gauntlet.brand") is not None, "gauntlet.brand is missing"
-    from gauntlet import brand
-
+    assert importlib.util.find_spec("gauntlet.core.brand") is not None, (
+        "gauntlet.core.brand is missing"
+    )
     assert brand.banner("Coder", "feat/x", 2, 3, "Build") == (
         "[GAUNTLET | Coder | feat/x · Part 2/3 · Build]"
     )
@@ -198,27 +206,28 @@ def test_s5_on_a_tty_the_cli_prints_a_phase_strip_and_a_coloured_result_strip(
 
     passed = run_cli("gate", "--only", "plan", cwd=js_repo.root)
     assert passed.code == 0
-    assert passed.err.startswith(GATE_STRIP + "\n")
-    assert _before_next(passed) == f"{GATE_STRIP} {PASS_IN_GREEN}"
+    assert "GAUNTLET · GATE: PLAN PASS ── feat/x · Part 1/1" in _strip_sgr(passed.err)
+    assert "/[^_^]\\  ,^" in _strip_sgr(passed.err)
     assert passed.out == plain.out.replace("PASS", PASS_IN_GREEN, 1)
 
     write_plan(js_repo, "# Plan: broken\n\n- **Branch:** `feat/x` · **Base:** `origin/main`\n")
     failed = run_cli("gate", "--only", "plan", cwd=js_repo.root)
     assert failed.code == 1
-    assert failed.err.startswith("[GAUNTLET | CLI | feat/x")
-    assert _before_next(failed).endswith(" \x1b[31mFAIL\x1b[0m")
+    assert failed.err.startswith(f"{brand.DIM}╭─ ")
+    assert "GAUNTLET · GATE: PLAN FAIL ── feat/x" in _strip_sgr(failed.err)
+    assert "/[>_<]\\  ,^" in _strip_sgr(failed.err)
 
     write_plan(js_repo, _one_part())
     added = _episode(run_cli, js_repo)
     assert added.code == 0
-    assert _before_next(added) == f"{MEMORY_STRIP} \x1b[32mOK\x1b[0m"
+    assert "GAUNTLET · MEMORY ── feat/x · Part 1/1" in _strip_sgr(added.err)
     assert "PASS" not in added.err
 
     again = _episode(run_cli, js_repo)
     while again.code == 0:
         again = _episode(run_cli, js_repo)
     assert again.code == 3
-    assert _before_next(again) == f"{MEMORY_STRIP} \x1b[33mASK\x1b[0m"
+    assert "GAUNTLET · MEMORY ASK ── feat/x · Part 1/1" in _strip_sgr(again.err)
 
 
 @pytest.mark.parametrize(("term", "no_color"), [("xterm", "1"), ("dumb", None)])
@@ -249,7 +258,8 @@ def test_s6_an_empty_no_color_keeps_the_colour_on(
     result = run_cli("gate", "--only", "plan", cwd=js_repo.root)
 
     assert result.code == 0
-    assert _before_next(result) == f"{GATE_STRIP} {PASS_IN_GREEN}"
+    assert "GAUNTLET · GATE: PLAN PASS ── feat/x · Part 1/1" in _strip_sgr(result.err)
+    assert brand.BOLD_WHITE in result.err
     assert result.out.startswith(PASS_IN_GREEN)
 
 
@@ -260,7 +270,7 @@ def test_s7_json_and_hook_switch_the_strip_off_on_a_tty(
     _tty(monkeypatch)
 
     shown = run_cli("gate", "--only", "plan", cwd=js_repo.root)
-    assert "[GAUNTLET | CLI |" in shown.err
+    assert "GAUNTLET · GATE: PLAN PASS" in _strip_sgr(shown.err)
 
     as_json = run_cli("gate", "--only", "plan", "--json", cwd=js_repo.root)
     assert as_json.code == 0
@@ -273,3 +283,20 @@ def test_s7_json_and_hook_switch_the_strip_off_on_a_tty(
     assert hook.code == 0
     assert "[GAUNTLET" not in hook.out + hook.err
     assert ESC not in hook.out + hook.err
+
+
+def test_header_box_and_mascot_defaults_and_exact_bar_widths() -> None:
+    box = brand.header_box("hello")
+    assert box.splitlines() == [
+        f"{brand.BLUE}╭───────╮{brand.RESET}",
+        f"{brand.BLUE}│ hello │{brand.RESET}",
+        f"{brand.BLUE}╰───────╯{brand.RESET}",
+    ]
+
+    art = brand.mascot("Gate PASS", "PASS", brand.GREEN)
+    assert art.splitlines() == [
+        f"{brand.GREEN}  ╭───────────╮{brand.RESET}",
+        f"{brand.GREEN}  │ Gate PASS │{brand.RESET}",
+        f"{brand.GREEN}  ╰─┬─────────╯{brand.RESET}",
+        f"    ╲ {brand.GREEN}(^.^)/#{brand.RESET}",
+    ]

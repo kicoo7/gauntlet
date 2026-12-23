@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import config, state
 from gauntlet.agents.shared import records
-from gauntlet.config import Config
+from gauntlet.core import config, state
+from gauntlet.core.config import Config
 from gauntlet.memory import episodes, gate_runs, retro, retro_ledger
 from gauntlet.memory.episodes import Episode, Handoff
 from gauntlet.memory.gate_runs import GateRun
@@ -19,7 +19,7 @@ from tests.hook_calls import own_home
 from tests.stories import BRANCH, approve, write_plan
 
 OTHER = "feat/other"
-MEMORY = config.Memory(max_repeats=10, max_plan_rounds=10)
+MEMORY = config.Memory(max_repeats=10, max_plan_rounds=20)
 FACTS_OF_A_CLEAN_PART: Mapping[str, object] = {
     "working_s": 1800.0,
     "gate_duration_s": 42.0,
@@ -177,7 +177,7 @@ def test_s5_retro_detects_latency_attempts_tokens_and_repetition(
     for step in ("gate", "gate", "qa"):
         state.record_attempt(root, BRANCH, 1, step)
     _gate(root, head, fake_time.at, 432.5, {"lint": 12.0, "mutation": 420.5})
-    for verdict in ("changes", "changes", "approved"):
+    for verdict in (*(["changes"] * 10), "approved"):
         _handoff(root, "plan-reviewer", verdict, "plan round")
     _try(root, "run   the tax tests", "fail")
     _try(root, "Run the tax tests", "fail")
@@ -204,7 +204,7 @@ def test_s5_retro_detects_latency_attempts_tokens_and_repetition(
     assert not any("lint" in line for line in latency.evidence)
     _has(_one(report, "attempts"), 2, ["3", "1"])
     assert "gate: 2" in _one(report, "attempts").evidence
-    _has(_one(report, "plan-rounds"), 2, ["3", "2"])
+    _has(_one(report, "plan-rounds"), 2, ["11", "10"])
     _has(_one(report, "token-cap"), 3, ["1200000", "1000000"])
     _has(_one(report, "tokens-per-line"), 3, ["120000", "1200000", "10", "5000"])
     repetition = _one(report, "repetition")

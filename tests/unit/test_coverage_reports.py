@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import coverage_reports
-from gauntlet.coverage_reports import Coverage
+from gauntlet.gate.testing import coverage_reports
+from gauntlet.gate.testing.coverage_reports import Coverage
 from tests.tools import SAMPLES
 
 ROOT = Path("/work/shop")

@@ -2,8 +2,9 @@ import json
 
 import pytest
 
-from gauntlet import anticheat, gate
-from gauntlet.secret_scan import REDACTED
+from gauntlet.gate import gate
+from gauntlet.gate.static.secret_scan import REDACTED
+from gauntlet.gate.testing import anticheat
 from tests.conftest import JS_FILES, PYTHON_FILES, Repo, RunCli, check_lines
 from tests.stories import (
     KEY_BODY,
@@ -102,6 +103,7 @@ def test_the_anti_cheat_checks_are_named_in_the_order_the_gate_runs_them() -> No
         "protected-files",
         "test-count",
         "assertions-kept",
+        "test-isolation",
     )
     assert list(gate.CHECKS) == [
         "clean-tree",
@@ -151,8 +153,9 @@ def test_a_failed_anti_cheat_check_does_not_stop_the_later_checks_but_skips_the_
         "SKIP protected-files",
         "PASS test-count",
         "PASS assertions-kept",
+        "SKIP test-isolation",
         "PASS plan",
-        "SKIP plan-unchanged",
+        "FAIL plan-unchanged",
         "PASS plan-drift",
         "PASS part-size",
         "SKIP scenario-tests-locked",

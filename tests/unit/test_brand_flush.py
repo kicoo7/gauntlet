@@ -4,7 +4,9 @@ from argparse import Namespace
 
 import pytest
 
-from gauntlet import cli, config, gate
+from gauntlet import cli
+from gauntlet.core import brand, config
+from gauntlet.gate import gate
 from gauntlet.memory import commands as memory_commands
 from tests.conftest import Repo
 from tests.stories import plan_text, write_plan
@@ -76,12 +78,17 @@ def test_the_phase_strip_reaches_the_terminal_before_the_command_runs(
 ) -> None:
     monkeypatch.chdir(tmp_path_factory.mktemp("no-checkout"))
     monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.delenv("GAUNTLET_STYLE", raising=False)
     err = Flushes(tty=True)
     monkeypatch.setattr(sys, "stderr", err)
 
     code = cli.main(["gate", "--only", "plan"])
 
     assert code == 2
-    strip = "[GAUNTLET | CLI | no branch - Gate: plan]\n"
-    assert err.getvalue().startswith(strip)
-    assert err.flushed[0] == strip
+    first = err.flushed[0]
+    assert "GAUNTLET - GATE: PLAN" in first
+    assert "-- no branch" in first
+    assert brand.BOLD_CYAN in first
+    assert "WORKING:" in first
+    assert err.getvalue().startswith(first)

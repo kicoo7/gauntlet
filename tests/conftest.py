@@ -10,7 +10,9 @@ from typing import NamedTuple, Protocol
 
 import pytest
 
-from gauntlet import cli, gate_checks, git_ops, state
+from gauntlet import cli
+from gauntlet.core import git_ops, state
+from gauntlet.gate import gate_checks
 
 GIT_OPTIONS = ("-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false")
 

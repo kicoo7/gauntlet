@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import models
+from gauntlet.core import models
 
 FABLE = {"model": "claude-fable-5-2", "effort": "medium"}
 OPUS = {"model": "claude-opus-5-5", "effort": "high"}

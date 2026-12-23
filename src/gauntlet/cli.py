@@ -6,35 +6,23 @@ import sys
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
-from gauntlet import (
-    __version__,
-    anticheat,
-    approvals,
-    brand,
-    caps,
-    config,
-    freshness,
-    gate,
-    git_ops,
-    locks,
-    models,
-    plan_checks,
-    rules,
-    sabotage,
-    scan_probe,
-    setup_scan,
-    state,
-)
-from gauntlet import plan as plan_file
+from gauntlet import __version__
 from gauntlet.agents.shared import guard, installer
-from gauntlet.anticheat import many
-from gauntlet.config import Config
-from gauntlet.errors import EXIT_ASK_USER, EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE, UsageError
+from gauntlet.core import approvals, brand, caps, config, git_ops, live_card, models, state
+from gauntlet.core.config import Config
+from gauntlet.core.errors import EXIT_ASK_USER, EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE, UsageError
+from gauntlet.gate import gate, sabotage
+from gauntlet.gate.protocol import locks, plan_checks
+from gauntlet.gate.protocol import plan as plan_file
+from gauntlet.gate.protocol.plan import Absent
+from gauntlet.gate.static import rules
+from gauntlet.gate.testing import anticheat
+from gauntlet.gate.testing.anticheat import many
 from gauntlet.memory import commands as memory_commands
 from gauntlet.memory import retro
-from gauntlet.plan import Absent
+from gauntlet.setup import freshness, scan_probe, setup_scan
 
 PROG = "gauntlet-next"
 HOOK_API = 2
@@ -157,19 +145,25 @@ def _item(args: argparse.Namespace) -> str:
     return item
 
 
+def _refuse_stray_part(args: argparse.Namespace) -> None:
+    if args.part is not None and args.item != "extend-caps":
+        raise UsageError("--part goes with approve extend-caps only")
+
+
 def _approve(args: argparse.Namespace) -> Outcome:
     root = config.repo_root()
     settings = config.load(root)
     branch = _approval_branch(root, settings)
     head = git_ops.git("rev-parse", "HEAD", cwd=root).strip()
-    if args.part is not None and args.item != "extend-caps":
-        raise UsageError("--part goes with approve extend-caps only")
+    _refuse_stray_part(args)
     if args.item == "plan" and args.scenario is None:
         return _approve_plan(root, settings, branch, head)
     if args.item == "extend-caps" and args.scenario is None:
         return _extend_caps(root, branch, head, args.part)
     item = _item(args)
     approvals.approve_item(root, branch, item, head)
+    if item.startswith(approvals.UNLOCK_TEST):
+        locks.forget_corrections(root, branch, item)
     print(f"approved {item} on '{branch}' at {head[:12]}", flush=True)
     return Outcome(EXIT_OK, f"run {PROG} gate again, it lists the approval under Approvals used")
 
@@ -273,6 +267,12 @@ def _check_freshness(args: argparse.Namespace) -> Outcome:
     return Outcome(EXIT_OK, freshness.run(root, config.load(root), args.json))
 
 
+def _record_scan(args: argparse.Namespace) -> Outcome:
+    root = config.repo_root()
+    config.load(root)
+    return Outcome(EXIT_OK, freshness.run_record_scan(root, args.json))
+
+
 def _hook_api(args: argparse.Namespace) -> Outcome:
     print(HOOK_API)
     return Outcome(EXIT_OK, f"install only hooks written for hook API {HOOK_API}")
@@ -293,6 +293,8 @@ _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "clock": _clock,
     "episode": lambda args: Outcome(*memory_commands.run_episode(args)),
     "receipt": lambda args: Outcome(*memory_commands.run_receipt(args)),
+    "memory": lambda args: Outcome(*memory_commands.run_memory(args)),
+    "spike": lambda args: Outcome(*memory_commands.run_spike(args)),
     "retro": lambda args: Outcome(*retro.run(args)),
     "sabotage": _sabotage,
     "exclude-local": _exclude_local,
@@ -300,6 +302,7 @@ _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "guard": lambda args: Outcome(*guard.run(args)),
     "init-scan": _init_scan,
     "check-freshness": _check_freshness,
+    "record-scan": _record_scan,
     "install-agents": lambda args: Outcome(*installer.run(args)),
     "hook-api": _hook_api,
     "version": _version,
@@ -444,8 +447,17 @@ def _add_scan_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
+class _FullNameParser(argparse.ArgumentParser):
+    """A parser that takes every option by its full name only. argparse would expand a prefix
+    such as `--rol` to `--role`, which the role rules do not read. `add_subparsers` builds each
+    nested parser from the class of its parent, so every command gets this class too."""
+
+    def __init__(self, *args: Any, allow_abbrev: bool = False, **kwargs: Any) -> None:
+        super().__init__(*args, allow_abbrev=allow_abbrev, **kwargs)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _FullNameParser(
         prog=PROG, description="Model-free checks for the work of a coding agent."
     )
     commands = parser.add_subparsers(dest="command", required=True, metavar="<command>")
@@ -462,6 +474,21 @@ def build_parser() -> argparse.ArgumentParser:
     _add_clock_actions(commands.add_parser("clock", help="count the Coder's working time"))
     ep_p, rec_p = commands.add_parser("episode"), commands.add_parser("receipt")
     memory_commands.add_arguments(ep_p, rec_p, _part)
+    memory_commands.add_memory_arguments(
+        commands.add_parser(
+            "memory",
+            help="compact, recall, or check git-tracked repo memory",
+            allow_abbrev=False,
+        ),
+        _part,
+    )
+    memory_commands.add_spike_arguments(
+        commands.add_parser(
+            "spike",
+            help="start, inspect, or finish a throwaway tech discovery spike",
+            allow_abbrev=False,
+        )
+    )
     retro.add_arguments(
         commands.add_parser("retro", help="audit a part and draft an issue for new anomalies"),
         _part,
@@ -486,6 +513,13 @@ def build_parser() -> argparse.ArgumentParser:
     _add_json_option(
         commands.add_parser(
             "check-freshness", help="say whether setup still describes the code, writing nothing"
+        )
+    )
+    _add_json_option(
+        commands.add_parser(
+            "record-scan",
+            help="record HEAD and the current UTC time in last_scan after a clean setup refresh",
+            allow_abbrev=False,
         )
     )
     installer.add_arguments(
@@ -542,8 +576,30 @@ def _strip_place(part: int | None) -> tuple[str | None, int, int | None]:
     return branch, part if part in numbers else numbers[0], len(numbers)
 
 
-def _strip(args: argparse.Namespace) -> str | None:
-    """The banner the command opens and closes with on a terminal, or None. Never raises."""
+_LIVE_COMMANDS = frozenset({"gate", "init-scan", "sabotage"})
+
+
+class _Banner(NamedTuple):
+    phase: str
+    place: str
+    strip: str
+
+
+class _RunResult(NamedTuple):
+    outcome: Outcome
+    footer: str | None
+    show_next: bool
+
+
+def _place(branch: str | None, part: int, total: int | None) -> str:
+    segments = [branch or "no branch"]
+    if total is not None:
+        segments.append(f"Part {part}/{total}")
+    return brand.SEPARATOR.join(segments)
+
+
+def _banner(args: argparse.Namespace) -> _Banner | None:
+    """The phase, place, and plain banner of a branded TTY command, or None. Never raises."""
     phase = _strip_phase(args)
     if phase is None:
         return None
@@ -551,35 +607,80 @@ def _strip(args: argparse.Namespace) -> str | None:
         branch, part, total = _strip_place(getattr(args, "part", None))
     except OSError:
         branch, part, total = None, 1, None
-    return brand.banner("CLI", branch, part, total, phase)
+    return _Banner(
+        phase,
+        _place(branch, part, total),
+        brand.banner("CLI", branch, part, total, phase),
+    )
 
 
-def _run(parser: argparse.ArgumentParser, argv: Sequence[str] | None) -> tuple[Outcome, str | None]:
-    """The outcome of the command and the result strip to print before its next step, or None
-    when the command opened no strip."""
+def _bubble_footer(banner: _Banner, command: str, outcome: Outcome, with_mascot: bool) -> str:
+    verdict, _ = brand.verdict_word(command, outcome.code)
+    block = brand.speech_bubble(
+        banner.phase,
+        banner.place,
+        verdict=verdict,
+        message=outcome.next_step,
+        with_mascot=with_mascot,
+        on=True,
+    )
+    return brand.fit(block, sys.stderr)
+
+
+def _run_plain(parsed: argparse.Namespace, banner: _Banner) -> _RunResult:
+    print(brand.fit(banner.strip, sys.stderr), file=sys.stderr, flush=True)
+    outcome = _dispatch(parsed)
+    verdict, _ = brand.verdict_word(parsed.command, outcome.code)
+    return _RunResult(outcome, brand.fit(f"{banner.strip} {verdict}", sys.stderr), True)
+
+
+def _run_live(parsed: argparse.Namespace, banner: _Banner) -> _RunResult:
+    card = live_card.LiveCard(
+        banner.phase, banner.place, message=f"Running {banner.phase.lower()}", stream=sys.stderr
+    )
+    with card:
+        outcome = _dispatch(parsed)
+        verdict, _ = brand.verdict_word(parsed.command, outcome.code)
+        card.finish(verdict, message=outcome.next_step)
+    return _RunResult(outcome, None, False)
+
+
+def _run_branded(parsed: argparse.Namespace, banner: _Banner) -> _RunResult:
+    if not brand.coloured(sys.stderr, False):
+        return _run_plain(parsed, banner)
+    style_name = brand.style()
+    if style_name == "mascot":
+        print(brand.fit(banner.strip, sys.stderr), file=sys.stderr, flush=True)
+        outcome = _dispatch(parsed)
+        return _RunResult(outcome, _bubble_footer(banner, parsed.command, outcome, True), False)
+    if parsed.command in _LIVE_COMMANDS:
+        return _run_live(parsed, banner)
+    outcome = _dispatch(parsed)
+    footer = _bubble_footer(banner, parsed.command, outcome, style_name != "box")
+    return _RunResult(outcome, footer, False)
+
+
+def _run(parser: argparse.ArgumentParser, argv: Sequence[str] | None) -> _RunResult:
+    """Run the parsed command with its TTY card or plain strip lifecycle."""
     parsed = _parse(parser, argv)
     if isinstance(parsed, Outcome):
-        return parsed, None
-    strip = _strip(parsed)
-    if strip is not None:
-        print(brand.fit(strip, sys.stderr), file=sys.stderr, flush=True)
-    outcome = _dispatch(parsed)
-    if strip is None:
-        return outcome, None
-    word = brand.paint(
-        *brand.verdict_word(parsed.command, outcome.code), brand.coloured(sys.stderr, False)
-    )
-    return outcome, brand.fit(f"{strip} {word}", sys.stderr)
+        return _RunResult(parsed, None, True)
+    banner = _banner(parsed)
+    if banner is None:
+        return _RunResult(_dispatch(parsed), None, True)
+    return _run_branded(parsed, banner)
 
 
 def _dispatch(parsed: argparse.Namespace) -> Outcome:
     try:
         return _BUILT[parsed.command](parsed)
     except UsageError as error:
-        print(f"{PROG}: {error}", file=sys.stderr)
+        live_card.emit(f"{PROG}: {error}", stream=sys.stderr)
         return Outcome(EXIT_USAGE, error.next_step)
     except Exception as error:
-        print(f"{PROG}: internal error ({type(error).__name__}): {error}", file=sys.stderr)
+        live_card.emit(
+            f"{PROG}: internal error ({type(error).__name__}): {error}", stream=sys.stderr
+        )
         return Outcome(EXIT_USAGE, "report this internal error to the user and stop")
 
 
@@ -629,14 +730,15 @@ def _handle_signals() -> Generator[None]:
 def main(argv: Sequence[str] | None = None) -> int:
     with _handle_signals():
         try:
-            outcome, result = _run(build_parser(), argv)
+            ran = _run(build_parser(), argv)
         except _Terminated as stop:
             print(
                 f"next: interrupted by signal {stop.sig}; run {PROG} again if needed",
                 file=sys.stderr,
             )
             return 128 + stop.sig
-    if result is not None:
-        print(result, file=sys.stderr)
-    print(f"next: {outcome.next_step}", file=sys.stderr)
-    return outcome.code
+    if ran.footer is not None:
+        print(ran.footer, file=sys.stderr)
+    if ran.show_next:
+        print(f"next: {ran.outcome.next_step}", file=sys.stderr)
+    return ran.outcome.code

@@ -7,8 +7,8 @@ from typing import Any
 
 import pytest
 
-from gauntlet import scan_files, scan_probe
-from gauntlet.scan_probe import OXLINT_RULES, RUFF_RULES
+from gauntlet.setup import scan_files, scan_probe
+from gauntlet.setup.scan_probe import OXLINT_RULES, RUFF_RULES
 from tests import tools
 from tests.conftest import Repo, RunCli, add_program, add_script
 

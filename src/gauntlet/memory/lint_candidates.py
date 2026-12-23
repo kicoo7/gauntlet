@@ -1,19 +1,21 @@
 """Metric 11 of the retro, advisory: the lint rules that would have caught what kept failing.
 It reads the failed or blocked episodes and the code reviewer's rejections of every branch,
 finds the `ruff` codes, `oxlint` rule ids and known patterns they name, and ranks the rules no
-linter config of the repository lists yet. It reads those configs and writes nothing, starts no
-program and asks no model: only the user decides which rule, if any, to add."""
+linter config of the repository lists yet. A Review the Verifier answered counts through the
+Verifier's receipt only (`episodes.verified`). It reads those configs and writes nothing, starts
+no program and asks no model: only the user decides which rule, if any, to add."""
 
 import re
+import tomllib
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
-from gauntlet import rules
-from gauntlet.config import Config
-from gauntlet.errors import UsageError
-from gauntlet.memory.episodes import Episode, Handoff
+from gauntlet.core.config import Config
+from gauntlet.core.errors import UsageError
+from gauntlet.gate.static import rules
+from gauntlet.memory.episodes import Entry, Episode, Handoff, verified
 
 TOOL_ORDER = ("ruff", "oxlint", "ast-grep")
 MIN_EVIDENCE, MAX_CANDIDATES = 2, 10
@@ -77,8 +79,9 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str, str, str], ...] = tuple(
     )
 )
 _SUMMARIES = {(tool, rule_id): summary for _, tool, rule_id, summary in _PATTERNS}
-_RUFF_FILES = ("ruff.toml", ".ruff.toml", "pyproject.toml")
-_SELECTOR = re.compile(r"[\"']([A-Z]+[0-9]*)[\"']")
+# Each ruff config file, with the path of the table that holds its settings and `lint` table.
+_RUFF_FILES = {"ruff.toml": (), ".ruff.toml": (), "pyproject.toml": ("tool", "ruff")}
+_RUFF_KEYS = ("select", "extend-select", "ignore", "extend-ignore")
 _RULE_ID = re.compile(r"^[ \t]*id:[ \t]*[\"']?([^\s\"']+)[\"']?[ \t]*$", re.MULTILINE)
 
 
@@ -123,17 +126,25 @@ class _Item(NamedTuple):
     checks: frozenset[str]
 
 
-def _item(x: Episode | Handoff) -> _Item | None:
-    """A code-reviewer rejection or a failed or blocked episode, as evidence; else None."""
-    if isinstance(x, Handoff):
-        if (x.role, x.verdict) != ("code-reviewer", "changes"):
-            return None
-        text, weight = x.summary, REVIEW_WEIGHT
-    elif x.outcome in ("fail", "blocked"):
+def _weight(text: str) -> int:
+    return CHECK_WEIGHT if _CHECK.search(text) else FAIL_WEIGHT
+
+
+def _evidence(x: Entry) -> tuple[str, int] | None:
+    if isinstance(x, Handoff) and (x.role, x.verdict) == ("code-reviewer", "changes"):
+        return x.summary, REVIEW_WEIGHT
+    if isinstance(x, Episode) and x.outcome in ("fail", "blocked"):
         text = f"{x.tried}\n{x.reason}"
-        weight = CHECK_WEIGHT if _CHECK.search(text) else FAIL_WEIGHT
-    else:
+        return text, _weight(text)
+    return None
+
+
+def _item(x: Entry) -> _Item | None:
+    """A code-reviewer rejection or a failed or blocked episode, as evidence; else None."""
+    found = _evidence(x)
+    if found is None:
         return None
+    text, weight = found
     checks = frozenset(word.lower() for word in _CHECK.findall(text))
     return _Item(text, weight, f"{x.branch}#p{x.part}", checks)
 
@@ -170,7 +181,11 @@ def _hits(text: str) -> set[tuple[str, str, str]]:
 
 
 class _Unreadable(Exception):
-    """A config or rule file that could not be read; its name is the message."""
+    """A config or rule file that could not be read or parsed; the message names it and says
+    which."""
+
+    def __init__(self, name: str, problem: str = "could not be read") -> None:
+        super().__init__(f"{name} {problem}")
 
 
 def _text(root: Path, names: Iterable[str]) -> str:
@@ -184,10 +199,41 @@ def _text(root: Path, names: Iterable[str]) -> str:
     return "\n".join(texts)
 
 
-def _ruff_has(text: str) -> Callable[[str], bool]:
-    """A code is configured when a quoted selector is it, a prefix of it or `ALL`."""
-    selectors = set(_SELECTOR.findall(text))
-    return lambda code: any(code.startswith(s) or s == "ALL" for s in selectors)
+def _selects(selector: str, code: str) -> bool:
+    """As ruff matches: `ALL`, the code itself, a prefix of it that only digits follow, or `PL`
+    for its groups `PLC`, `PLE`, `PLR` and `PLW`."""
+    if selector in ("ALL", code):
+        return True
+    if selector == "PL":
+        return code.startswith("PL")
+    return code.startswith(selector) and code[len(selector) :].isdigit()
+
+
+def _table(data: Mapping[str, object], *keys: str) -> Mapping[str, object]:
+    """The table at `keys`: an empty one where a step is not a table."""
+    for key in keys:
+        value = data.get(key)
+        data = cast(dict[str, object], value) if isinstance(value, dict) else {}
+    return data
+
+
+def _selectors(table: Mapping[str, object]) -> set[str]:
+    """The `str` entries of the lists the four selector keys of a table hold."""
+    entries: list[object] = []
+    for value in map(table.get, _RUFF_KEYS):
+        if isinstance(value, list):
+            entries.extend(cast(list[object], value))
+    return {s for s in entries if isinstance(s, str)}
+
+
+def _ruff_selectors(root: Path, name: str) -> set[str]:
+    """The selectors of a ruff config file, in its settings table and their `lint` table."""
+    try:
+        data = tomllib.loads(_text(root, [name]).removeprefix("\ufeff"))
+    except tomllib.TOMLDecodeError as error:
+        raise _Unreadable(name, "is not valid TOML") from error
+    settings = _table(data, *_RUFF_FILES[name])
+    return _selectors(settings) | _selectors(_table(settings, "lint"))
 
 
 def _oxlint_has(text: str, rule_id: str) -> bool:
@@ -197,7 +243,9 @@ def _oxlint_has(text: str, rule_id: str) -> bool:
 
 
 def _ruff(root: Path) -> Callable[[str], bool]:
-    return _ruff_has(_text(root, _RUFF_FILES))
+    """A code is configured when a selector of a ruff config file selects it."""
+    selectors = set[str]().union(*(_ruff_selectors(root, name) for name in _RUFF_FILES))
+    return lambda code: any(_selects(s, code) for s in selectors)
 
 
 def _oxlint(root: Path) -> Callable[[str], bool]:
@@ -258,7 +306,7 @@ def _configured(root: Path) -> _Configured:
         try:
             has[tool] = read(root)
         except _Unreadable as stop:
-            notes.append(f"{stop} could not be read; {tool} candidates left out")
+            notes.append(f"{stop}; {tool} candidates left out")
     return _Configured(has, tuple(notes))
 
 
@@ -296,11 +344,11 @@ def _order(c: Candidate) -> tuple[int, int, int, int, str]:
     )
 
 
-def _groups(history: Iterable[Episode | Handoff]) -> list[_Group]:
+def _groups(history: Iterable[Entry]) -> list[_Group]:
     """The evidence items and hit summaries of each (tool, rule id) that `MIN_EVIDENCE` items or
     more name."""
     groups: dict[tuple[str, str], _Group] = {}
-    for item in filter(None, map(_item, history)):
+    for item in filter(None, map(_item, verified(history))):
         for tool, rule_id, summary in _hits(item.text):
             group = groups.setdefault((tool, rule_id), _Group(tool, rule_id, [], set()))
             group.items.append(item)
@@ -309,7 +357,7 @@ def _groups(history: Iterable[Episode | Handoff]) -> list[_Group]:
 
 
 def rank(
-    root: Path, settings: Config, history: Iterable[Episode | Handoff]
+    root: Path, settings: Config, history: Iterable[Entry]
 ) -> tuple[tuple[Candidate, ...], tuple[str, ...]]:
     """(the ranked candidates, the notes on configs that could not be read). A rule needs
     `MIN_EVIDENCE` items and must be listed in no config of its tool."""

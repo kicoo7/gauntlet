@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from gauntlet import caps, git_ops
-from gauntlet.errors import UsageError
+from gauntlet.core import caps, git_ops
+from gauntlet.core.errors import UsageError
 
 
 def key(root: Path, part: int | None = None) -> tuple[str, int]:

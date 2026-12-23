@@ -12,33 +12,19 @@ from typing import NamedTuple, cast
 
 import pytest
 
-from gauntlet import (
-    ast_engine,
-    config,
-    dep_audit,
-    dep_checks,
-    gate,
-    gate_checks,
-    harden,
-    linters,
-    locks,
-    mutation_check,
-    plan_checks,
-    quality,
-    related,
-    scenarios,
-    test_runs,
-    type_checks,
-    unit_repeat,
-    workers,
-)
-from gauntlet.anticheat import Scope
-from gauntlet.baseline import BaseImports, Baseline, BaseTests, BaseTypes
-from gauntlet.gate_checks import Context, Groups, Timed
-from gauntlet.mutation_check import Ran, Target, Trees
-from gauntlet.test_reports import Case, Report
+from gauntlet.core import config, workers
+from gauntlet.gate import ast_engine, gate, gate_checks, harden, related
+from gauntlet.gate.baseline import BaseImports, Baseline, BaseTests, BaseTypes
+from gauntlet.gate.gate_checks import Context, Groups, Timed
+from gauntlet.gate.protocol import locks, plan_checks
+from gauntlet.gate.protocol.plan import parse
+from gauntlet.gate.static import dep_audit, dep_checks, linters, type_checks
+from gauntlet.gate.testing import mutation_check, quality, scenarios, suite_runs, unit_repeat
+from gauntlet.gate.testing.anticheat import Scope
+from gauntlet.gate.testing.mutation_check import Ran, Target, Trees
+from gauntlet.gate.testing.suite_reports import Case, Report
 from tests.conftest import Repo, RunCli
-from tests.stories import BRANCH, only, plan_text, publish, story, write_plan
+from tests.stories import BRANCH, approve, only, plan_text, publish, story, write_plan
 from tests.tools import RUNNER, settings
 
 ROOT = Path("/nowhere")
@@ -337,7 +323,7 @@ def test_s3_session_caches_import_scan_under_rlock_and_preserves_parse_errors_an
         release.wait(timeout=5.0)
         return "done"
 
-    monkeypatch.setattr(test_runs, "run", _slow_run)
+    monkeypatch.setattr(suite_runs, "run", _slow_run)
     session_conc = quality.Session(Scope(ctx_clean, frozenset(), None), base_excused)
 
     def _run_it() -> None:
@@ -552,7 +538,7 @@ def _staged_target(
 def _staged_trees(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int = 1, deadline: float = 600.0
 ) -> Trees:
-    from gauntlet import mutation_trees
+    from gauntlet.gate.testing import mutation_trees
 
     def _no_clean(*_args: object) -> None:
         return None
@@ -982,7 +968,9 @@ def _s9_branch(repo: Repo) -> None:
         "}\n",
     )
     repo.commit("Apply the discount")
-    write_plan(repo, plan_text(_S9_SCENARIOS, list(_S9_TESTS), list(_S9_PRODUCT)))
+    plan_body = plan_text(_S9_SCENARIOS, list(_S9_TESTS), list(_S9_PRODUCT))
+    write_plan(repo, plan_body)
+    approve(repo, planHash=parse(plan_body).content_hash)
 
 
 class _S9Run(NamedTuple):

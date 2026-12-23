@@ -7,8 +7,8 @@ from typing import cast
 
 import pytest
 
-from gauntlet import config, state
-from gauntlet.config import Config
+from gauntlet.core import config, state
+from gauntlet.core.config import Config
 from gauntlet.memory import episodes, lint_candidates, retro, retro_ledger
 from gauntlet.memory.episodes import Episode, Handoff
 from tests.conftest import FakeTime, Repo, RunCli, add_script
@@ -643,11 +643,29 @@ def test_a_ruff_code_already_selected_or_ignored_is_skipped(
     assert _found(tmp_path, "ruff E722") == ([] if configured else [("ruff", "E722")])
 
 
-@pytest.mark.parametrize("name", ["ruff.toml", ".ruff.toml", "pyproject.toml"])
-def test_every_ruff_config_file_counts(tmp_path: Path, name: str) -> None:
-    (tmp_path / name).write_text('[tool.ruff.lint]\nselect = ["B"]\n', encoding="utf-8")
+@pytest.mark.parametrize(
+    ("name", "table"),
+    [("ruff.toml", "lint"), (".ruff.toml", "lint"), ("pyproject.toml", "tool.ruff.lint")],
+)
+def test_every_ruff_config_file_counts(tmp_path: Path, name: str, table: str) -> None:
+    (tmp_path / name).write_text(f'[{table}]\nselect = ["B"]\n', encoding="utf-8")
 
     assert _found(tmp_path, "ruff B006", "ruff E722") == [("ruff", "E722")]
+
+
+@pytest.mark.parametrize(
+    ("name", "table"),
+    [("ruff.toml", "lint"), (".ruff.toml", "lint"), ("pyproject.toml", "tool.ruff.lint")],
+)
+def test_a_ruff_config_file_that_starts_with_a_utf8_bom_is_read(
+    tmp_path: Path, name: str, table: str
+) -> None:
+    (tmp_path / name).write_bytes(b"\xef\xbb\xbf" + f'[{table}]\nselect = ["B"]\n'.encode())
+
+    found, notes = lint_candidates.rank(tmp_path, SETTINGS, _twice("ruff B006", "ruff E722"))
+
+    assert [(c.tool, c.rule_id) for c in found] == [("ruff", "E722")]
+    assert notes == ()
 
 
 @pytest.mark.parametrize(
@@ -767,7 +785,7 @@ def test_weights_are_three_for_a_rejection_two_for_a_named_check_and_one_otherwi
         _fail("ruff E102 under Types and rules", "b#p1", "blocked"),
         _fail("ruff E103", "a#p1"),
         _fail("ruff E103 linting", "b#p1"),
-        _rejected("ruff E104", "a#p1"),
+        _rejected("ruff E104", "c#p1"),
         _fail("ruff E104", "b#p1"),
     ]
 

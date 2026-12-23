@@ -1,9 +1,9 @@
 import json
 
-from gauntlet import config
+from gauntlet.core import config
+from gauntlet.gate.protocol.plan import parse
 from gauntlet.memory import commands as memory_commands
 from gauntlet.memory import episodes
-from gauntlet.plan import parse
 from tests.conftest import Repo, RunCli
 from tests.stories import BRANCH, approve, plan_text, publish, write_plan
 
@@ -65,6 +65,7 @@ def test_s1_s2_cli_episode_add_stops_at_max_repeats_and_allows_other_tried(
 
 
 def test_s3_s4_s5_cli_receipt_record_and_summary_file(js_repo: Repo, run_cli: RunCli) -> None:
+    publish(js_repo, {".gauntlet.json": json.dumps({"memory": {"maxPlanRounds": 2}}) + "\n"})
     js_repo.story_branch(BRANCH)
     text = plan_text(SCENARIO, ["src/cart.test.ts"], ["src/cart.ts"], branch=BRANCH)
     write_plan(js_repo, text)

@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import locks
-from gauntlet import plan as plan_file
+from gauntlet.gate.protocol import locks
+from gauntlet.gate.protocol import plan as plan_file
 from tests.conftest import Repo, Result, RunCli
 from tests.stories import BRANCH, approve, publish, write_plan
 

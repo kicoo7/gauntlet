@@ -4,8 +4,8 @@ from typing import Any
 
 import pytest
 
-from gauntlet import scan_git
-from gauntlet.scan_git import headings, style_of
+from gauntlet.setup import scan_git
+from gauntlet.setup.scan_git import headings, style_of
 from tests.conftest import Repo, RunCli, run_git
 
 

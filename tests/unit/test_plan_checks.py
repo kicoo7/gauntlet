@@ -2,11 +2,12 @@ import json
 
 import pytest
 
-from gauntlet import gate, plan_checks
-from gauntlet.config import Memory
+from gauntlet.core.config import Memory
+from gauntlet.gate import gate
+from gauntlet.gate.protocol import plan_checks
+from gauntlet.gate.protocol.plan import parse
 from gauntlet.memory import episodes
 from gauntlet.memory.episodes import Handoff
-from gauntlet.plan import parse
 from tests.conftest import JS_FILES, Repo, Result, RunCli, check_lines
 from tests.stories import (
     BRANCH,
@@ -153,7 +154,7 @@ def test_a_story_that_keeps_to_its_plan_passes_every_plan_check_in_gate_order(
 
     shown = check_lines(result)
     assert result.code == 0
-    assert shown[8:13] == [
+    assert shown[9:14] == [
         "PASS plan: 2 scenarios, 2 tasks in 1 part",
         "PASS plan-unchanged: the scenarios and tasks are as the user approved",
         "PASS plan-drift: 3 changed files, each one listed by a task of part 1 or a new test file",
@@ -165,7 +166,7 @@ def test_a_story_that_keeps_to_its_plan_passes_every_plan_check_in_gate_order(
 
 def test_the_plan_checks_are_named_in_the_order_the_gate_runs_them() -> None:
     assert plan_checks.NAMES == ("plan", "plan-unchanged", "plan-drift", "part-size")
-    assert gate.CHECKS[8:13] == tuple(NAMES)
+    assert gate.CHECKS[9:14] == tuple(NAMES)
     assert gate.ONLY[:-2] == gate.CHECKS
     assert gate.ONLY[-2:] == ("review-quotes", "review-receipt")
 
@@ -491,7 +492,7 @@ def test_a_part_is_not_looked_up_while_the_plan_is_absent(js_repo: Repo, run_cli
     assert (result.code, result.out) == (0, "SKIP plan: no .gauntlet/plan.md\n")
 
 
-def test_plan_unchanged_is_skipped_until_a_plan_approval_records_a_hash(
+def test_plan_unchanged_fails_until_a_plan_approval_records_a_hash(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     discount_story(js_repo)
@@ -500,7 +501,7 @@ def test_plan_unchanged_is_skipped_until_a_plan_approval_records_a_hash(
     without_hash = line(run_cli, js_repo, "plan-unchanged")
     approve(js_repo, branch="feat/other", planHash="a" * 64)
 
-    assert without_record == without_hash == "SKIP plan-unchanged: plan not approved yet"
+    assert without_record == without_hash == "FAIL plan-unchanged: plan not approved yet"
     assert line(run_cli, js_repo, "plan-unchanged") == without_record
 
 
@@ -920,6 +921,19 @@ def test_a_failed_plan_check_does_not_stop_the_later_checks_but_skips_the_scenar
 ) -> None:
     publish(js_repo, {".gauntlet.json": json.dumps({"commands": {"lint": "true"}})})
     discount_story(js_repo, **{"src/tax.ts": "export {};\n"})
+    plan_hash = parse(SKILL_PLAN).content_hash
+    head = js_repo.head()
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(1.0, BRANCH, 1, "planner", "done", "p1", "plan", head, plan_hash, None),
+        Memory(),
+    )
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(2.0, BRANCH, 1, "plan-reviewer", "approved", "r1", "ok", head, plan_hash, None),
+        Memory(),
+    )
+    approve(js_repo, planHash=plan_hash)
 
     result = run_cli("gate", cwd=js_repo.root)
 

@@ -13,8 +13,8 @@ from gauntlet.agents.shared.role_spec import (
 
 __all__ = [
     "PLAN_FILE",
-    "PR_FILE",
     "PROTECTED",
+    "PR_FILE",
     "RECORDS",
     "REVIEW_FILE",
     "ROLES",

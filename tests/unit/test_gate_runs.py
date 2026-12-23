@@ -1,7 +1,8 @@
 import pytest
 
-from gauntlet import gate, state
-from gauntlet.errors import UsageError
+from gauntlet.core import state
+from gauntlet.core.errors import UsageError
+from gauntlet.gate import gate
 from gauntlet.memory import gate_runs
 from gauntlet.memory.gate_runs import GateRun
 from tests.conftest import Repo, RunCli

@@ -13,12 +13,14 @@ from typing import cast
 
 import pytest
 
-from gauntlet import ast_engine, git_ops, mutation_check, workers
-from gauntlet.ast_engine import Mutant
-from gauntlet.config import Config
-from gauntlet.errors import UsageError
-from gauntlet.gate_checks import Context, Groups, Timed
-from gauntlet.mutation_check import Ran
+from gauntlet.core import git_ops, workers
+from gauntlet.core.config import Config
+from gauntlet.core.errors import UsageError
+from gauntlet.gate import ast_engine
+from gauntlet.gate.ast_engine import Mutant
+from gauntlet.gate.gate_checks import Context, Groups, Timed
+from gauntlet.gate.testing import mutation_check
+from gauntlet.gate.testing.mutation_check import Ran
 from tests.conftest import Repo, Result, RunCli, trees
 from tests.stories import approve, checks, only, publish, story, used, used_json
 from tests.tools import RUNNER, lines, settings
@@ -1125,7 +1127,7 @@ def test_a_secret_in_the_mutated_code_never_shows_and_the_ids_stay_apart(
     assert entries(found)[-1]["original"] == '"[redacted]"'
 
 
-def test_s5_repo_isolates_heavy_subprocess_tests_under_integration(tmp_path: Path) -> None:
+def test_repo_isolates_heavy_subprocess_tests_under_integration(tmp_path: Path) -> None:
     repo_root = Path(__file__).parents[2]
     sabotage_int = repo_root / "tests/integration/test_sabotage_and_hook.py"
     mutation_int = repo_root / "tests/integration/test_mutation_integration.py"
@@ -1137,8 +1139,16 @@ def test_s5_repo_isolates_heavy_subprocess_tests_under_integration(tmp_path: Pat
         repo_root,
         Config(),
         "HEAD",
-        ("src/gauntlet/linters.py", "src/gauntlet/mutation_check.py", "src/gauntlet/sabotage.py"),
-        ("src/gauntlet/linters.py", "src/gauntlet/mutation_check.py", "src/gauntlet/sabotage.py"),
+        (
+            "src/gauntlet/gate/static/linters.py",
+            "src/gauntlet/gate/testing/mutation_check.py",
+            "src/gauntlet/gate/sabotage.py",
+        ),
+        (
+            "src/gauntlet/gate/static/linters.py",
+            "src/gauntlet/gate/testing/mutation_check.py",
+            "src/gauntlet/gate/sabotage.py",
+        ),
         (),
         tmp_path,
     )
@@ -1147,25 +1157,34 @@ def test_s5_repo_isolates_heavy_subprocess_tests_under_integration(tmp_path: Pat
         for target in mutation_check.targets(
             ctx,
             {
-                "src/gauntlet/linters.py": [(1, 120)],
-                "src/gauntlet/mutation_check.py": [(1, 260)],
-                "src/gauntlet/sabotage.py": [(1, 120)],
+                "src/gauntlet/gate/static/linters.py": [(1, 120)],
+                "src/gauntlet/gate/testing/mutation_check.py": [(1, 260)],
+                "src/gauntlet/gate/sabotage.py": [(1, 120)],
             },
         )
     }
 
-    assert "tests/integration/test_sabotage_and_hook.py" not in found["src/gauntlet/linters.py"]
-    assert "tests/integration/test_mutation_integration.py" not in found["src/gauntlet/linters.py"]
     assert (
-        "tests/integration/test_sabotage_and_hook.py" not in found["src/gauntlet/mutation_check.py"]
+        "tests/integration/test_sabotage_and_hook.py"
+        not in found["src/gauntlet/gate/static/linters.py"]
     )
     assert (
         "tests/integration/test_mutation_integration.py"
-        not in found["src/gauntlet/mutation_check.py"]
+        not in found["src/gauntlet/gate/static/linters.py"]
     )
-    assert "tests/unit/test_linters.py" in found["src/gauntlet/linters.py"]
-    assert "tests/unit/test_mutation.py" in found["src/gauntlet/mutation_check.py"]
-    assert found["src/gauntlet/sabotage.py"][0] == "tests/integration/test_sabotage_and_hook.py"
+    assert (
+        "tests/integration/test_sabotage_and_hook.py"
+        not in found["src/gauntlet/gate/testing/mutation_check.py"]
+    )
+    assert (
+        "tests/integration/test_mutation_integration.py"
+        not in found["src/gauntlet/gate/testing/mutation_check.py"]
+    )
+    assert "tests/unit/test_linters.py" in found["src/gauntlet/gate/static/linters.py"]
+    assert "tests/unit/test_mutation.py" in found["src/gauntlet/gate/testing/mutation_check.py"]
+    assert (
+        found["src/gauntlet/gate/sabotage.py"][0] == "tests/integration/test_sabotage_and_hook.py"
+    )
     fail_fast = getattr(workers, "fail_fast", None)
     assert fail_fast is not None
     assert fail_fast("pytest {tests}", repo_root) == "pytest {tests} -x"
@@ -1178,8 +1197,8 @@ def test_recheck_boundary_conditions_and_dynamic_worker_cap(
     import time as time_mod
     from collections.abc import Callable
 
-    from gauntlet.gate_checks import Timed
-    from gauntlet.test_reports import Case, Report
+    from gauntlet.gate.gate_checks import Timed
+    from gauntlet.gate.testing.suite_reports import Case, Report
 
     trees, tree = one_tree(tmp_path)
     t1 = mutation_check.Target("src/a.ts", "a", ("tests/a.spec.ts",), (), ())
@@ -1250,8 +1269,8 @@ def test_recheck_boundary_conditions_and_dynamic_worker_cap(
 def test_recheck_dynamic_worker_cap_and_kill_files_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from gauntlet.gate_checks import Timed
-    from gauntlet.test_reports import Case, Report
+    from gauntlet.gate.gate_checks import Timed
+    from gauntlet.gate.testing.suite_reports import Case, Report
 
     # mutate() uses raw_line for dynamic recheck worker cap and falls back to target.tests
     # when Outcome.kill_files is empty.
@@ -1342,9 +1361,9 @@ def test_survived_outcome_with_tree_skips_recheck(
 def test_recheck_executed_files_and_false_fail_safeguard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from gauntlet import mutation_trees
-    from gauntlet.gate_checks import Timed
-    from gauntlet.test_reports import Case, Report
+    from gauntlet.gate.gate_checks import Timed
+    from gauntlet.gate.testing import mutation_trees
+    from gauntlet.gate.testing.suite_reports import Case, Report
 
     def _no_clean(*_args: object) -> None:
         return None
@@ -1544,7 +1563,7 @@ _ST_TEXT = "m0 m1\n"
 def _st_trees(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deadline: float = 600.0, solo: bool = True
 ) -> mutation_check.Trees:
-    from gauntlet import mutation_trees
+    from gauntlet.gate.testing import mutation_trees
 
     def _no_clean(*_args: object) -> None:
         return None
@@ -1581,7 +1600,7 @@ def _st_target(stages: tuple[tuple[str, ...], ...], count: int = 2) -> mutation_
 
 
 def _st_report(tests: Sequence[str], failing: Sequence[str] = ()) -> Ran:
-    from gauntlet.test_reports import Case, Report
+    from gauntlet.gate.testing.suite_reports import Case, Report
 
     cases = tuple(
         Case(t, "t", "t", "failed" if t in failing else "passed", "boom" if t in failing else "")
@@ -1682,7 +1701,7 @@ def test_baselines_are_not_shared_across_command_lines_and_waits_end_with_the_ti
 def test_a_stage_that_cannot_judge_a_mutant_mid_target_fails_it_unapprovably(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from gauntlet.anticheat import Scope
+    from gauntlet.gate.testing.anticheat import Scope
 
     trees = _st_trees(tmp_path, monkeypatch)
     target = _st_target((("t/a.spec",), ("t/b.spec",)))
@@ -1799,7 +1818,7 @@ def test_a_hang_with_exactly_its_limit_left_kills_the_mutant(
 def test_only_the_unjudged_mutants_of_a_target_count_as_not_tested(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from gauntlet.anticheat import Scope
+    from gauntlet.gate.testing.anticheat import Scope
 
     trees = _st_trees(tmp_path, monkeypatch)
     target = _st_target((("t/a.spec",),), count=3)
@@ -1814,3 +1833,203 @@ def test_only_the_unjudged_mutants_of_a_target_count_as_not_tested(
     result = mutation_check.verdict(Scope(trees.context, frozenset()), [target], findings)
 
     assert f"1 mutant of {_ST_FILE} not tested: {blind.problem}" in result.detail
+
+
+_RC_A = "src/a.ts"
+_RC_B = "src/b.ts"
+_RC_TEXT = "export const f = (n: number) => n >= 1;\n"
+_RC_SKIP = "tests/a_skip.spec.ts"
+_RC_PASS = "tests/a_pass.spec.ts"
+_RC_OTHER = "tests/b.spec.ts"
+
+
+def _rc_report(cases: Sequence[tuple[str, str]], files: Sequence[str] | None = None) -> Ran:
+    """A recheck run whose report holds a test of each (spec, status) of `cases`."""
+    from gauntlet.gate.testing.suite_reports import Case, Report
+
+    tests = tuple(
+        Case(spec, "t", "t", found, "boom" if found == "failed" else "") for spec, found in cases
+    )
+    count = {found: sum(case.status == found for case in tests) for found in ("passed", "failed")}
+    named = tuple(dict.fromkeys(spec for spec, _ in cases)) if files is None else tuple(files)
+    report = Report(len(tests), count["passed"], count["failed"], 0, named, tests, ())
+    return Ran(Timed(1 if count["failed"] else 0, "", 0.1), report)
+
+
+def _rc_mutate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcomes: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]],
+    stages: dict[str, tuple[str, ...]],
+    rechecked: Ran,
+) -> tuple[mutation_check.Findings, list[tuple[str, ...]]]:
+    """`mutate` on a target per file of `stages`, its one stage, where each target's mutant
+    has the (status, kill_files, failed_files) of `outcomes` and the recheck gives `rechecked`."""
+    trees, tree = one_tree(tmp_path)
+    mutant = ast_engine.mutants(_RC_A, _RC_TEXT, [1])[0]
+    found = [
+        mutation_check.Target(file, _RC_TEXT, stage, (mutant,), (f"m-{file}",), (stage,))
+        for file, stage in stages.items()
+    ]
+    asked: list[tuple[str, ...]] = []
+
+    def _base(*_args: object) -> mutation_check.Baseline:
+        return mutation_check.Baseline(1.0)
+
+    def _tried(_ts: mutation_check.Trees, job: mutation_check.Job) -> mutation_check.Outcome:
+        state, ex, fl = outcomes[job.target.file]
+        stage = stages[job.target.file]
+        return mutation_check.Outcome(
+            job.target.file, mutant, state, job.approval, tree, ex, fl, _base(), stage
+        )
+
+    def _recheck(
+        _ts: mutation_check.Trees,
+        _tree: Path,
+        specs: Sequence[str],
+        _timeout: float,
+        _line: str | None = None,
+    ) -> Ran:
+        asked.append(tuple(specs))
+        return rechecked
+
+    monkeypatch.setattr(mutation_check, "_baseline", _base)
+    monkeypatch.setattr(mutation_check, "_try", _tried)
+    monkeypatch.setattr(mutation_check, "_report", _recheck)
+    return mutation_check.mutate(trees, found, {}), asked
+
+
+def test_s9_a_timed_out_kill_survives_a_skipped_only_spec_in_its_stage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage = (_RC_SKIP, _RC_PASS)
+    rechecked = _rc_report([(_RC_SKIP, "skipped"), (_RC_PASS, "passed")])
+
+    found, asked = _rc_mutate(
+        tmp_path,
+        monkeypatch,
+        {_RC_A: (mutation_check.TIMED_OUT, stage, stage)},
+        {_RC_A: stage},
+        rechecked,
+    )
+
+    assert [o.status for o in found.outcomes] == [mutation_check.TIMED_OUT]
+    assert found.rechecks == {}
+    assert asked == [stage]
+
+
+def test_s10_a_timed_out_kill_survives_a_spec_that_holds_no_test(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage = (_RC_SKIP, _RC_PASS)
+    rechecked = _rc_report([(_RC_PASS, "passed")])
+
+    found, asked = _rc_mutate(
+        tmp_path,
+        monkeypatch,
+        {_RC_A: (mutation_check.TIMED_OUT, stage, stage)},
+        {_RC_A: stage},
+        rechecked,
+    )
+
+    assert [o.status for o in found.outcomes] == [mutation_check.TIMED_OUT]
+    assert found.rechecks == {}
+    assert asked == [stage]
+
+
+def test_s11_a_timed_out_kill_is_unconfirmed_when_a_spec_of_its_stage_fails_in_the_recheck(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage = (_RC_SKIP, _RC_PASS)
+    rechecked = _rc_report([(_RC_SKIP, "failed"), (_RC_PASS, "passed")])
+
+    found, _ = _rc_mutate(
+        tmp_path,
+        monkeypatch,
+        {_RC_A: (mutation_check.TIMED_OUT, stage, stage)},
+        {_RC_A: stage},
+        rechecked,
+    )
+
+    assert [o.status for o in found.outcomes] == [mutation_check.UNCONFIRMED]
+    assert set(found.rechecks) == {_RC_A}
+
+
+def test_s12_a_killed_mutant_still_needs_its_failing_spec_to_pass_in_the_recheck(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage = (_RC_SKIP, _RC_PASS)
+    rechecked = _rc_report([(_RC_SKIP, "passed"), (_RC_PASS, "skipped")])
+
+    found, _ = _rc_mutate(
+        tmp_path,
+        monkeypatch,
+        {_RC_A: (mutation_check.KILLED, stage, (_RC_PASS,))},
+        {_RC_A: stage},
+        rechecked,
+    )
+
+    assert [o.status for o in found.outcomes] == [mutation_check.UNCONFIRMED]
+    assert found.rechecks[_RC_A].problem == mutation_check.NO_PASS
+
+
+def test_s13_a_timed_out_stage_with_no_passed_test_in_the_recheck_is_unconfirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage = (_RC_SKIP, _RC_PASS)
+    rechecked = _rc_report([(_RC_SKIP, "skipped"), (_RC_PASS, "skipped"), (_RC_OTHER, "passed")])
+
+    found, _ = _rc_mutate(
+        tmp_path,
+        monkeypatch,
+        {
+            _RC_A: (mutation_check.TIMED_OUT, stage, stage),
+            _RC_B: (mutation_check.KILLED, (_RC_OTHER,), (_RC_OTHER,)),
+        },
+        {_RC_A: stage, _RC_B: (_RC_OTHER,)},
+        rechecked,
+    )
+
+    statuses = {o.file: o.status for o in found.outcomes}
+    assert statuses == {_RC_A: mutation_check.UNCONFIRMED, _RC_B: mutation_check.KILLED}
+    assert set(found.rechecks) == {_RC_A}
+
+
+FRESH = "src/fresh.ts"
+FRESH_SPEC = "src/fresh.spec.ts"
+OTHER = "src/other.ts"
+OTHER_SPEC = "src/other.spec.ts"
+LARGE = "export const large = (total: number): boolean => total >= 200;\n"
+
+
+def test_s14_the_mutant_of_a_new_file_that_is_not_committed_is_killed(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    configured(js_repo)
+    story(js_repo, {FRESH_SPEC: "// test keeps the boundary | src/fresh.ts | total >= 100\n"})
+    js_repo.write(FRESH, BIG)
+
+    result = only(run_cli, js_repo, "mutation")
+
+    assert result.out == "PASS mutation: 1 mutant in 1 file: 1 killed\n"
+    assert trees(js_repo) == []
+
+
+def test_s15_two_untracked_targets_sharing_one_tree_both_keep_their_files(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    configured(js_repo, mutation={"workers": 1})
+    story(
+        js_repo,
+        {
+            FRESH_SPEC: "// test keeps the boundary | src/fresh.ts | total >= 100\n",
+            OTHER_SPEC: "// test keeps the boundary | src/other.ts | total >= 200\n",
+        },
+    )
+    js_repo.write(FRESH, BIG)
+    js_repo.write(OTHER, LARGE)
+
+    result = only(run_cli, js_repo, "mutation")
+
+    assert result.out == "PASS mutation: 2 mutants in 2 files: 2 killed\n"
+    assert trees(js_repo) == []

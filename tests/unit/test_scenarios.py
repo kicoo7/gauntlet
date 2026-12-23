@@ -9,11 +9,17 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import ast_engine, config, gate_checks, git_ops, scenarios, workers
-from gauntlet.gate_checks import Context
-from gauntlet.test_reports import Report
+from gauntlet.core import config, git_ops, workers
+from gauntlet.core.config import Memory
+from gauntlet.gate import ast_engine, gate_checks
+from gauntlet.gate.gate_checks import Context
+from gauntlet.gate.protocol.plan import parse
+from gauntlet.gate.testing import scenarios
+from gauntlet.gate.testing.suite_reports import Report
+from gauntlet.memory import episodes
+from gauntlet.memory.episodes import Handoff
 from tests.conftest import Repo, Result, RunCli, check_lines, trees
-from tests.stories import plan_text
+from tests.stories import BRANCH, approve, plan_text
 
 RUNNER = Path(__file__).parents[1] / "fake_runner.py"
 SCENARIO_TEST = f"{shlex.quote(sys.executable)} {shlex.quote(str(RUNNER))} {{out}} {{tests}}"
@@ -86,11 +92,28 @@ def gate(run_cli: RunCli, repo: Repo) -> Result:
     return run_cli("gate", "--only", "scenarios", cwd=repo.root)
 
 
+def _approve_plan(repo: Repo, plan_body: str) -> None:
+    plan_hash = parse(plan_body).content_hash
+    head = repo.head()
+    episodes.add_handoff(
+        repo.root,
+        Handoff(1.0, BRANCH, 1, "planner", "done", "p1", "plan", head, plan_hash, None),
+        Memory(),
+    )
+    episodes.add_handoff(
+        repo.root,
+        Handoff(2.0, BRANCH, 1, "plan-reviewer", "approved", "r1", "ok", head, plan_hash, None),
+        Memory(),
+    )
+    approve(repo, planHash=plan_hash)
+
+
 def test_scenarios_that_fail_on_the_base_or_are_tagged_as_passing_there_are_proven(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     configured_on_the_base(js_repo, scenarioTest=SCENARIO_TEST)
     story(js_repo, as_comments(S1 + S2), plan=WHOLE_PLAN)
+    _approve_plan(js_repo, WHOLE_PLAN)
 
     result = run_cli("gate", "--fast", cwd=js_repo.root)
 
@@ -448,6 +471,7 @@ def test_the_check_is_skipped_after_a_failed_command_check(js_repo: Repo, run_cl
     js_repo.write(TEST_FILE, as_comments(S1 + S2))
     js_repo.commit("Add the tests")
     js_repo.write(".gauntlet/plan.md", WHOLE_PLAN)
+    _approve_plan(js_repo, WHOLE_PLAN)
 
     result = run_cli("gate", cwd=js_repo.root)
 
@@ -1027,6 +1051,88 @@ def test_locked_story_sets_uv_no_sync_in_both_head_and_base_trees(
     assert log.read_text(encoding="utf-8").splitlines() == ["1", "1"]
 
 
+def test_ast_grep_rule_tests_added_after_the_lock_stay_in_the_locked_head_tree(
+    js_repo: Repo, run_cli: RunCli, tmp_path: Path
+) -> None:
+    rule_test = "rules/__tests__/no-eval-test.yml"
+    helper = "rules/__tests__/helper.js"
+    log = tmp_path / "seen.txt"
+    record = " ".join(
+        f'{{ test -f {name} && echo "{name} present" || echo "{name} absent"; }} >> {log};'
+        for name in (rule_test, helper)
+    )
+    configured_on_the_base(js_repo, scenarioTest=f"{record} {SCENARIO_TEST}")
+    js_repo.write("sgconfig.yml", "ruleDirs: [rules]\ntestConfigs:\n  - testDir: rules/__tests__\n")
+    js_repo.commit("Configure ast-grep")
+    js_repo.git("push", "origin", "main")
+    js_repo.story_branch()
+    js_repo.write(
+        TEST_FILE,
+        as_comments(S1 + S2)
+        + 'it("S1 applies the discount", () => {});\nit("S2 adds the prices", () => {});\n',
+    )
+    js_repo.commit("Write scenario tests before implementation")
+    js_repo.write(".gauntlet/plan.md", PLAN)
+    assert run_cli("lock", "tests", cwd=js_repo.root).code == 0
+    js_repo.write("src/cart.ts", CART)
+    js_repo.write(MODULE, "export const discount = (total) => total * 0.9;\n")
+    js_repo.write("rules/no-eval.yml", "id: no-eval\nlanguage: JavaScript\n")
+    js_repo.write(rule_test, "id: no-eval\nvalid: []\ninvalid: []\n")
+    js_repo.write(helper, "export const helper = 1;\n")
+    js_repo.commit("Implement discount and add a rule after lock")
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 0
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        f"{rule_test} present",
+        f"{helper} absent",
+        f"{rule_test} absent",
+        f"{helper} absent",
+    ]
+
+
+def test_locked_ast_grep_rule_tests_are_rewound_and_later_ones_are_kept(
+    js_repo: Repo, run_cli: RunCli, tmp_path: Path
+) -> None:
+    locked = "rules/__tests__/no-x-test.yml"
+    later = "rules/__tests__/no-eval-test.yml"
+    log = tmp_path / "seen.txt"
+    record = " ".join(
+        f'{{ cat {name} 2>/dev/null || echo "{name} absent"; }} >> {log};'
+        for name in (locked, later)
+    )
+    configured_on_the_base(js_repo, scenarioTest=f"{record} {SCENARIO_TEST}")
+    js_repo.write("sgconfig.yml", "ruleDirs: [rules]\ntestConfigs:\n  - testDir: rules/__tests__\n")
+    js_repo.commit("Configure ast-grep")
+    js_repo.git("push", "origin", "main")
+    js_repo.story_branch()
+    js_repo.write(
+        TEST_FILE,
+        as_comments(S1 + S2)
+        + 'it("S1 applies the discount", () => {});\nit("S2 adds the prices", () => {});\n',
+    )
+    js_repo.write(locked, "locked no-x\n")
+    js_repo.commit("Write scenario tests before implementation")
+    js_repo.write(".gauntlet/plan.md", PLAN)
+    assert run_cli("lock", "tests", cwd=js_repo.root).code == 0
+    js_repo.write("src/cart.ts", CART)
+    js_repo.write(MODULE, "export const discount = (total) => total * 0.9;\n")
+    js_repo.write(locked, "weakened no-x\n")
+    js_repo.write(later, "later no-eval\n")
+    js_repo.commit("Implement discount, weaken the locked rule test, add a rule test")
+
+    result = gate(run_cli, js_repo)
+
+    assert result.code == 0
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        "locked no-x",
+        "later no-eval",
+        "locked no-x",
+        f"{later} absent",
+    ]
+
+
 def test_base_run_imports_base_tree_code_even_when_linked_venv_pth_points_at_checkout(
     python_repo: Repo, run_cli: RunCli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1255,10 +1361,12 @@ def test_test_support_imports_traverses_helpers_and_tests_with_cycles_not_produc
     seen: list[str] = []
     real_resolve = ast_engine.resolve_imports
 
-    def spy_resolve(root: str | Path, targets: Iterable[str]) -> list[ast_engine.Edge]:
+    def spy_resolve(
+        root: str | Path, targets: Iterable[str], *, nearest: bool = False
+    ) -> list[ast_engine.Edge]:
         items = list(targets)
         seen.extend(items)
-        return real_resolve(root, items)
+        return real_resolve(root, items, nearest=nearest)
 
     monkeypatch.setattr(ast_engine, "resolve_imports", spy_resolve)
     settings = config.load(tmp_path)
@@ -1281,6 +1389,50 @@ def test_test_support_imports_traverses_helpers_and_tests_with_cycles_not_produc
     assert "tests/support/data.json" not in seen
     assert "src/discount.js" not in seen
     assert "tests/support/shared.js" not in seen
+
+
+def test_only_locked_helpers_resolve_a_python_import_from_the_folder_beside_the_importer(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "src/shop/cart.py": "from __mocks__ import api\n",
+        "src/shop/__mocks__/api.py": "VALUE = 1\n",
+        "src/shop/tests/test_cart.py": "from __mocks__ import api\n",
+        "src/shop/tests/__mocks__/api.py": "VALUE = 2\n",
+    }
+    for rel, content in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    settings = config.load(tmp_path)
+
+    promoted = gate_checks.product_support_files(tmp_path, settings, ["src/shop/cart.py"])
+    locked = gate_checks.test_support_imports(tmp_path, settings, ["src/shop/tests/test_cart.py"])
+
+    assert promoted == frozenset()
+    assert "src/shop/tests/__mocks__/api.py" in locked
+
+
+def test_locked_helpers_hold_a_basedir_module_shadowed_by_a_decoy_in_the_test_package(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "tests/pkg/__init__.py": "",
+        "tests/pkg/test_x.py": "from helpers import E\n",
+        "tests/pkg/helpers.py": "E = 1\n",
+        "tests/helpers.py": "E = 2\n",
+    }
+    for rel, content in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    settings = config.load(tmp_path)
+
+    locked = gate_checks.test_support_imports(tmp_path, settings, ["tests/pkg/test_x.py"])
+    product_edges = ast_engine.resolve_imports(tmp_path, ["tests/pkg/test_x.py"])
+
+    assert {"tests/pkg/helpers.py", "tests/helpers.py"} <= locked
+    assert product_edges == []
 
 
 def test_locked_helpers_skips_extra_tree_when_promoted_is_empty(
@@ -1342,3 +1494,25 @@ def test_locked_helpers_cleans_up_throwaway_tree_when_inspection_raises(
     assert result.code == 2
     assert "boom" in result.err
     assert trees(js_repo) == []
+
+
+def test_base_env_preserves_tree_env_when_continue_flag_is_already_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree_env = {"UV_NO_SYNC": "1", "PYTHONPATH": str(tmp_path / "shim")}
+
+    def fake_tree_env(_root: Path, _tree: Path, _deps: Sequence[str] = ()) -> dict[str, str]:
+        return dict(tree_env)
+
+    monkeypatch.setattr(git_ops, "tree_env", fake_tree_env)
+    ctx = Context(tmp_path, config.Config(), "a" * 40, (), (), (), tmp_path)
+    base_env: Callable[[Context, Path], dict[str, str]] = vars(scenarios)["_base_env"]
+
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-s --continue-on-collection-errors")
+    assert base_env(ctx, tmp_path) == tree_env
+
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    assert base_env(ctx, tmp_path) == {
+        **tree_env,
+        "PYTEST_ADDOPTS": "--continue-on-collection-errors",
+    }

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import test_runs
+from gauntlet.gate.testing import suite_runs
 from tests.conftest import Repo, Result, RunCli, check_lines
 from tests.stories import checks, only, publish, story
 from tests.tools import RUNNER, lines, settings
@@ -401,7 +401,7 @@ def test_the_test_command_alone_leaves_a_coverage_report_where_it_is(
 
 
 def test_at_most_ten_files_are_run_again() -> None:
-    assert test_runs.MAX_RERUNS == 10
+    assert suite_runs.MAX_RERUNS == 10
 
 
 def test_the_report_and_each_run_alone_get_a_file_of_their_own(

@@ -2,11 +2,11 @@ import json
 
 import pytest
 
-from gauntlet import approvals, caps, state
-from gauntlet import plan as plan_file
-from gauntlet.approvals import APPROVALS_FILE, Given
-from gauntlet.caps import NOTICE
-from gauntlet.errors import UsageError
+from gauntlet.core import approvals, caps, state
+from gauntlet.core.approvals import APPROVALS_FILE, Given
+from gauntlet.core.caps import NOTICE
+from gauntlet.core.errors import UsageError
+from gauntlet.gate.protocol import plan as plan_file
 from tests.conftest import FakeTime, Repo, Result, RunCli, check_lines
 from tests.stories import BRANCH, approve, checks, plan_text, publish, sha256, write_plan
 
@@ -571,7 +571,10 @@ def test_a_passing_gate_beyond_a_cap_goes_on_and_notes_the_cap(
     assert result.code == as_json.code == 0
     assert result.out.splitlines()[-1] == f"note: {reached}, but every check passed"
     assert "STOP" not in result.out
-    assert result.next_lines == ["next: the gate passed, continue to review"]
+    assert result.next_lines == [
+        "next: no command is configured in .gauntlet.json; "
+        "configure commands before continuing to review"
+    ]
     assert json.loads(as_json.out)["notes"] == [f"{reached}, but every check passed"]
     assert "stop" not in json.loads(as_json.out)
 

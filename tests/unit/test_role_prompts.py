@@ -2,7 +2,7 @@ import importlib.resources
 import re
 from pathlib import Path
 
-from gauntlet import models
+from gauntlet.core import models
 
 SKILLS = Path(__file__).parents[2] / "skills"
 AGENTS = importlib.resources.files("gauntlet.agents")

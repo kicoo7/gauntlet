@@ -2,8 +2,8 @@ from collections.abc import Callable
 
 import pytest
 
-from gauntlet import secret_scan
-from gauntlet.secret_scan import (
+from gauntlet.gate.static import secret_scan
+from gauntlet.gate.static.secret_scan import (
     REDACTED,
     Hit,
     redact,

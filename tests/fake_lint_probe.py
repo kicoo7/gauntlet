@@ -34,6 +34,7 @@ import json
 import os
 import sys
 import time
+from itertools import pairwise
 from pathlib import Path
 
 RUFF = {
@@ -105,9 +106,7 @@ def _marked(name: str, mark: str) -> list[int]:
 
 
 def _after(arguments: list[str], option: str) -> list[str]:
-    return [
-        value for before, value in zip(arguments, arguments[1:], strict=False) if before == option
-    ]
+    return [value for before, value in pairwise(arguments) if before == option]
 
 
 def _ruff_syntax(name: str, row: int) -> dict[str, object]:

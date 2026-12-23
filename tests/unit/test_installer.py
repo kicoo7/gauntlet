@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from gauntlet import config
 from gauntlet.agents.shared import installer, records
 from gauntlet.agents.shared.roles import ROLES
+from gauntlet.core import config
 from tests.conftest import Repo, RunCli, add_program
 from tests.hook_calls import own_home
 

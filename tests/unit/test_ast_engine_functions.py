@@ -2,7 +2,7 @@ from textwrap import dedent, indent
 
 import pytest
 
-from gauntlet import ast_engine
+from gauntlet.gate import ast_engine
 
 
 def script(body: str) -> str:

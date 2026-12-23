@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from gauntlet.scan_scripts import KINDS, kinds_of
+from gauntlet.setup.scan_scripts import KINDS, kinds_of
 from tests.conftest import Repo, RunCli
 
 PACKAGE = "package.json scripts"

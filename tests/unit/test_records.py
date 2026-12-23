@@ -5,7 +5,7 @@ import pytest
 
 from gauntlet.agents.shared import records
 from gauntlet.agents.shared.records import Event, Install
-from gauntlet.errors import UsageError
+from gauntlet.core.errors import UsageError
 from tests.conftest import Repo
 
 
