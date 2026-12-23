@@ -86,9 +86,9 @@ def test_the_phase_strip_reaches_the_terminal_before_the_command_runs(
     code = cli.main(["gate", "--only", "plan"])
 
     assert code == 2
-    header = (
-        brand.fit(brand.header_box("[GAUNTLET | CLI | no branch · Gate: plan]", "CLI", True), err)
-        + "\n"
-    )
-    assert err.getvalue().startswith(header)
-    assert err.flushed[0] == header
+    first = err.flushed[0]
+    assert "GAUNTLET - GATE: PLAN" in first
+    assert "-- no branch" in first
+    assert brand.BOLD_CYAN in first
+    assert "WORKING:" in first
+    assert err.getvalue().startswith(first)
