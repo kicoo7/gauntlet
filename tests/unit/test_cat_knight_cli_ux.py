@@ -11,7 +11,7 @@ import pytest
 from gauntlet import cli
 from gauntlet.core import brand, config, live_card
 from gauntlet.core.config import Memory
-from gauntlet.gate import gate, sabotage
+from gauntlet.gate import gate
 from gauntlet.gate.protocol.plan import parse
 from gauntlet.memory import episodes
 from gauntlet.memory.episodes import Handoff
@@ -330,7 +330,7 @@ def test_s8_gate_init_scan_and_sabotage_animate_galloping_card_and_keep_stdout_c
     )
     _story(js_repo, config_data={"commands": {"lint": lint_cmd}})
     assert gate.LINT == "lint"
-    assert sabotage.CORE_CHECKS
+    assert gate.sabotage.CORE_CHECKS
     assert live_card.INTERVAL > 0
 
     _tty(monkeypatch, style="hybrid")
