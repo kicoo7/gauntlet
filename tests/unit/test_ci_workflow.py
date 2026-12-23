@@ -58,6 +58,8 @@ def test_s4_runs_lint_format_types_and_tests_in_that_order() -> None:
         "uv run --no-sync ruff check src tests",
         "uv run --no-sync ruff format --check src tests",
         "uv run --no-sync pyright",
+        "uv run --no-sync vulture",
+        "uv run --no-sync deptry .",
         "uv run --no-sync pytest -q -n auto",
     ]
     assert all("continue-on-error" not in step for step in found)
