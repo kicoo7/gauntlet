@@ -4,6 +4,7 @@ import re
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -286,7 +287,7 @@ def test_s18_ci_json_emits_pure_secret_redacted_json_with_zero_banners_or_ansi(
     res = run_cli("ci", "--json", cwd=js_repo.root)
 
     assert res.code == 1
-    data = json.loads(res.out)
+    data: dict[str, Any] = json.loads(res.out)
     assert isinstance(data, dict)
     assert data["status"] == "fail"
     assert data["counts"] == {"pass": 0, "fail": 1, "pending": 0, "skipped": 0, "total": 1}
