@@ -3,9 +3,10 @@ Problem, Scenarios and Tasks sections, the scenarios in its fenced gherkin block
 of each part."""
 
 import hashlib
+import json
 import re
 from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import astuple, dataclass, field, replace
 from pathlib import Path
 
 from gauntlet.core.errors import UsageError
@@ -24,8 +25,10 @@ _STARTS = (
     ("gherkin", "scenarios"),
     ("scenario", "scenarios"),
     ("task", "tasks"),
+    ("external boundaries", "boundaries"),
+    ("plan review ledger", "ledger"),
 )
-_HASHED = ("scenarios", "tasks")
+_HASHED = ("scenarios", "tasks", "boundaries", "ledger")
 _PART = re.compile(r"^#{3,6}\s*Part\s+(\d+)\b(?:\s*of\s+\d+)?(.*)$", re.IGNORECASE)
 _TASK = re.compile(
     r"<summary>\s*<strong>\s*(TASK-\d+)\s*</strong>(.*?)(?:</summary>.*)?$", re.IGNORECASE
@@ -86,6 +89,8 @@ class Plan:
     parts: tuple[Part, ...]
     tasks: tuple[Task, ...]
     content_hash: str
+    boundaries: tuple[str, ...] = ()
+    ledger: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -222,30 +227,71 @@ def _parts_and_tasks(lines: Iterable[str]) -> tuple[tuple[Part, ...], tuple[Task
     return tuple(parts), tuple(tasks)
 
 
-def _hash(lines: Iterable[str]) -> str:
-    collapsed = " ".join("\n".join(lines).split())
-    return hashlib.sha256(collapsed.encode("utf-8", "surrogatepass")).hexdigest()
+def _normalize(line: str) -> str:
+    return " ".join(line.split())
+
+
+def _section_body(lines: Sequence[tuple[str, str, str]], name: str) -> tuple[str, ...]:
+    raw = [line for section, _, line in lines if section == name]
+    return tuple(norm for line in raw[1:] if (norm := _normalize(line)))
+
+
+def _hashed_lines(lines: Sequence[tuple[str, str, str]]) -> list[str]:
+    return [
+        norm
+        for section, where, line in lines
+        if (section in _HASHED or where == "gherkin") and (norm := _normalize(line))
+    ]
+
+
+def _hash(
+    lines: Sequence[str],
+    sections: frozenset[str],
+    parsed: tuple[Sequence[Scenario], Sequence[Part], Sequence[Task]],
+    loops: tuple[Sequence[str], Sequence[str]],
+) -> str:
+    found, parts, tasks = parsed
+    boundaries, ledger = loops
+    payload = {
+        "v": 2,
+        "lines": list(lines),
+        "plan": {
+            "scenarios": [astuple(item) for item in found],
+            "parts": [astuple(item) for item in parts],
+            "tasks": [astuple(item) for item in tasks],
+            "sections": sorted(sections),
+            "boundaries": list(boundaries),
+            "ledger": list(ledger),
+        },
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True).encode("utf-8", "surrogatepass")
+    ).hexdigest()
 
 
 def parse(text: str) -> Plan:
     """The plan the text holds. Tasks and part headers are read in the Tasks section only, and
-    scenarios in every gherkin block, so everything a check reads is covered by
-    `content_hash`: the Scenarios and Tasks sections and each gherkin block, with every run of
-    whitespace as one space."""
+    scenarios in every gherkin block. `content_hash` is hash v2 over the normalized hashed lines
+    and parsed structure."""
     lines = list(_sectioned(text))
     branch = _BRANCH.search(text)
+    sections = frozenset(section for section, _, _ in lines if section)
+    found = tuple(scenarios(text))
     parts, tasks = _parts_and_tasks(
         line for section, where, line in lines if section == "tasks" and where == "prose"
     )
+    boundaries, ledger = _section_body(lines, "boundaries"), _section_body(lines, "ledger")
     return Plan(
         branch=branch[1].strip() if branch else None,
-        sections=frozenset(section for section, _, _ in lines if section),
-        scenarios=tuple(scenarios(text)),
+        sections=sections,
+        scenarios=found,
         parts=parts,
         tasks=tasks,
         content_hash=_hash(
-            line for section, where, line in lines if section in _HASHED or where == "gherkin"
+            _hashed_lines(lines), sections, (found, parts, tasks), (boundaries, ledger)
         ),
+        boundaries=boundaries,
+        ledger=ledger,
     )
 
 

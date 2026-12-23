@@ -1,3 +1,6 @@
+import hashlib
+import json
+from dataclasses import astuple
 from pathlib import Path
 
 import pytest
@@ -193,7 +196,7 @@ def test_the_format_the_planner_skill_writes_is_read_whole() -> None:
     found = parse(written)
 
     assert found.branch == "<prefix>/<slug>"
-    assert found.sections == {"problem", "scenarios", "tasks"}
+    assert found.sections - {"boundaries", "ledger"} == {"problem", "scenarios", "tasks"}
     assert found.scenarios == (Scenario("S1", "S1 — <happy path>", False),)
     assert found.parts == (Part(1, "<what this pull request delivers>", ("S1",)),)
     assert found.tasks == (
@@ -462,7 +465,11 @@ def test_the_branch_is_the_first_one_the_plan_names_in_backticks(
 def test_the_hash_ignores_the_problem_text_the_title_and_how_whitespace_runs() -> None:
     reworded = LONG_PLAN.replace("A cart has no discount codes.", "Carts lack discount codes!")
     retitled = reworded.replace("# Plan: Discount codes", "# Plan: Codes")
-    respaced = retitled.replace("\n", "\n\n").replace("  Scenario:", "\tScenario:   ")
+    respaced = (
+        retitled.replace("</details>\n", "</details>\n\n\n")
+        .replace("  Scenario:", "\tScenario:   ")
+        .replace("  1. ", "   1.   ")
+    )
 
     assert reworded != LONG_PLAN
     assert len(parse(LONG_PLAN).content_hash) == 64
@@ -561,3 +568,153 @@ def test_scenario_problems_name_every_scenario_without_an_id_of_its_own() -> Non
     ]
     assert scenario_problems([]) == [".gauntlet/plan.md has no scenario in a gherkin block"]
     assert scenario_problems(found[-1:]) == []
+
+
+def test_loop_sections_collect_every_non_blank_line_after_first_heading() -> None:
+    text = (
+        "# Plan: Loop\n\n"
+        "## External Boundaries & Spike Check\n"
+        "\n"
+        "| Trigger | Boundary | Spike |\n"
+        "```text\n"
+        "fenced   line\n"
+        "```\n"
+        "## External Boundaries & Spike Check\n"
+        "None — internal repo only\n\n"
+        "## 2. Gherkin Scenarios\n"
+        "```gherkin\nScenario: S1 — one\n```\n\n"
+        "## Plan Review Ledger\n"
+        "```gherkin\nScenario: S2 — hidden\n```\n"
+        "## Plan Review Ledger\n"
+        "| R1-1 | reviewer-1 | Issue | ADDRESSED | Fixed |\n"
+    )
+
+    found = parse(text)
+
+    assert {"boundaries", "ledger"} <= found.sections
+    assert found.boundaries == (
+        "| Trigger | Boundary | Spike |",
+        "```text",
+        "fenced line",
+        "```",
+        "## External Boundaries & Spike Check",
+        "None — internal repo only",
+    )
+    assert found.ledger == (
+        "```gherkin",
+        "Scenario: S2 — hidden",
+        "```",
+        "## Plan Review Ledger",
+        "| R1-1 | reviewer-1 | Issue | ADDRESSED | Fixed |",
+    )
+
+
+def test_absent_loop_sections_yield_empty_tuples() -> None:
+    found = parse(LONG_PLAN)
+
+    assert found.boundaries == ()
+    assert found.ledger == ()
+    assert "boundaries" not in found.sections
+    assert "ledger" not in found.sections
+
+
+def test_empty_loop_section_is_in_sections_with_empty_body() -> None:
+    text = "## External Boundaries & Spike Check\n\n## Plan Review Ledger\n   \n"
+
+    found = parse(text)
+
+    assert found.sections == {"boundaries", "ledger"}
+    assert found.boundaries == ()
+    assert found.ledger == ()
+
+
+def test_hash_v2_changes_when_boundary_or_ledger_text_changes() -> None:
+    base = (
+        LONG_PLAN
+        + "\n## External Boundaries & Spike Check\nNone — internal repo only\n"
+        + "\n## Plan Review Ledger\n| ID | Reviewer | Issue | Status | Resolution |\n"
+        + "|---|---|---|---|---|\n"
+        + "| R1-1 | reviewer-1 | Gap | ADDRESSED | Fixed |\n"
+    )
+
+    assert parse(base).content_hash != parse(LONG_PLAN).content_hash
+    assert parse(base.replace("Fixed", "Patched")).content_hash != parse(base).content_hash
+    assert (
+        parse(base.replace("internal repo only", "local only")).content_hash
+        != parse(base).content_hash
+    )
+
+
+def test_hash_v2_matches_sorted_canonical_json_payload() -> None:
+    text = (
+        "# Plan: Canonical\n\n"
+        "## 1. Problem & Goal\nIgnored.\n\n"
+        "## 2. Gherkin Scenarios\n"
+        "```gherkin\nScenario: S1 — works\n```\n\n"
+        "## 3. Tasks\n"
+        "<details>\n<summary><strong>TASK-01</strong> · [S1] · Do</summary>\n"
+        "- **Change:** `tests/a.py`\n</details>\n"
+    )
+    found = parse(text)
+    expected_lines = [
+        "## 2. Gherkin Scenarios",
+        "```gherkin",
+        "Scenario: S1 — works",
+        "```",
+        "## 3. Tasks",
+        "<details>",
+        "<summary><strong>TASK-01</strong> · [S1] · Do</summary>",
+        "- **Change:** `tests/a.py`",
+        "</details>",
+    ]
+    payload = {
+        "v": 2,
+        "lines": expected_lines,
+        "plan": {
+            "scenarios": [astuple(item) for item in found.scenarios],
+            "parts": [astuple(item) for item in found.parts],
+            "tasks": [astuple(item) for item in found.tasks],
+            "sections": sorted(found.sections),
+            "boundaries": list(found.boundaries),
+            "ledger": list(found.ledger),
+        },
+    }
+    expected = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+    assert found.content_hash == expected
+
+
+def test_hash_v2_changes_when_ledger_heading_is_indented_into_tasks() -> None:
+    base = (
+        LONG_PLAN
+        + "\n## Plan Review Ledger\n"
+        + "| ID | Reviewer | Issue | Status | Resolution |\n"
+        + "|---|---|---|---|---|\n"
+        + "| R1-1 | reviewer-1 | Gap | ADDRESSED | Fixed |\n"
+    )
+    indented = base.replace("\n## Plan Review Ledger\n", "\n ## Plan Review Ledger\n", 1)
+
+    orig, forged = parse(base), parse(indented)
+
+    assert "ledger" in orig.sections
+    assert "ledger" not in forged.sections
+    assert forged.ledger == ()
+    assert forged.content_hash != orig.content_hash
+
+
+def test_hash_v2_changes_when_ledger_lines_move_into_gherkin_fence_under_notes() -> None:
+    ledger_lines = (
+        "## Plan Review Ledger\n"
+        "| ID | Reviewer | Issue | Status | Resolution |\n"
+        "|---|---|---|---|---|\n"
+        "| R1-1 | reviewer-1 | Gap | ADDRESSED | Fixed |\n"
+    )
+    base = LONG_PLAN + "\n" + ledger_lines
+    fenced = LONG_PLAN + "\n## Notes\n```gherkin\n" + ledger_lines + "```\n"
+
+    orig, forged = parse(base), parse(fenced)
+
+    assert "ledger" in orig.sections
+    assert "ledger" not in forged.sections
+    assert forged.ledger == ()
+    assert forged.content_hash != orig.content_hash
