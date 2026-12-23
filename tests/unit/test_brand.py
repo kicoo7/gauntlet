@@ -2,6 +2,7 @@ import importlib.resources
 import importlib.util
 import io
 import json
+import re
 import sys
 
 import pytest
@@ -13,6 +14,7 @@ from tests.stories import plan_text, write_plan
 BRANCH = "feat/x"
 SCENARIO = "  Scenario: S1 — adds discount\n    Given a cart\n    When total runs\n    Then 2\n"
 ESC = "\x1b["
+ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
 PASS_IN_GREEN = "\x1b[32mPASS\x1b[0m"
 GATE_STRIP = "[GAUNTLET | CLI | feat/x · Part 1/1 · Gate: plan]"
 MEMORY_STRIP = "[GAUNTLET | CLI | feat/x · Part 1/1 · Memory]"
@@ -79,6 +81,10 @@ def _episode(run_cli: RunCli, repo: Repo) -> Result:
         "fail",
         cwd=repo.root,
     )
+
+
+def _strip_sgr(text: str) -> str:
+    return ANSI_SGR.sub("", text)
 
 
 def _before_next(result: Result) -> str:
@@ -200,28 +206,28 @@ def test_s5_on_a_tty_the_cli_prints_a_phase_strip_and_a_coloured_result_strip(
 
     passed = run_cli("gate", "--only", "plan", cwd=js_repo.root)
     assert passed.code == 0
-    assert passed.err.startswith(brand.header_box(GATE_STRIP, "CLI", True) + "\n")
-    assert _before_next(passed) == f"{GATE_STRIP} {PASS_IN_GREEN}"
+    assert "GAUNTLET · GATE: PLAN PASS ── feat/x · Part 1/1" in _strip_sgr(passed.err)
+    assert "/[^_^]\\  ,^" in _strip_sgr(passed.err)
     assert passed.out == plain.out.replace("PASS", PASS_IN_GREEN, 1)
 
     write_plan(js_repo, "# Plan: broken\n\n- **Branch:** `feat/x` · **Base:** `origin/main`\n")
     failed = run_cli("gate", "--only", "plan", cwd=js_repo.root)
     assert failed.code == 1
-    assert failed.err.startswith(f"{brand.BLUE}╭")
-    assert "[GAUNTLET | CLI | feat/x" in failed.err.splitlines()[1]
-    assert _before_next(failed).endswith(" \x1b[31mFAIL\x1b[0m")
+    assert failed.err.startswith(f"{brand.DIM}╭─ ")
+    assert "GAUNTLET · GATE: PLAN FAIL ── feat/x" in _strip_sgr(failed.err)
+    assert "/[>_<]\\  ,^" in _strip_sgr(failed.err)
 
     write_plan(js_repo, _one_part())
     added = _episode(run_cli, js_repo)
     assert added.code == 0
-    assert _before_next(added) == f"{MEMORY_STRIP} \x1b[32mOK\x1b[0m"
+    assert "GAUNTLET · MEMORY ── feat/x · Part 1/1" in _strip_sgr(added.err)
     assert "PASS" not in added.err
 
     again = _episode(run_cli, js_repo)
     while again.code == 0:
         again = _episode(run_cli, js_repo)
     assert again.code == 3
-    assert _before_next(again) == f"{MEMORY_STRIP} \x1b[33mASK\x1b[0m"
+    assert "GAUNTLET · MEMORY ASK ── feat/x · Part 1/1" in _strip_sgr(again.err)
 
 
 @pytest.mark.parametrize(("term", "no_color"), [("xterm", "1"), ("dumb", None)])
@@ -252,7 +258,8 @@ def test_s6_an_empty_no_color_keeps_the_colour_on(
     result = run_cli("gate", "--only", "plan", cwd=js_repo.root)
 
     assert result.code == 0
-    assert _before_next(result) == f"{GATE_STRIP} {PASS_IN_GREEN}"
+    assert "GAUNTLET · GATE: PLAN PASS ── feat/x · Part 1/1" in _strip_sgr(result.err)
+    assert brand.BOLD_WHITE in result.err
     assert result.out.startswith(PASS_IN_GREEN)
 
 
@@ -263,7 +270,7 @@ def test_s7_json_and_hook_switch_the_strip_off_on_a_tty(
     _tty(monkeypatch)
 
     shown = run_cli("gate", "--only", "plan", cwd=js_repo.root)
-    assert "[GAUNTLET | CLI |" in shown.err
+    assert "GAUNTLET · GATE: PLAN PASS" in _strip_sgr(shown.err)
 
     as_json = run_cli("gate", "--only", "plan", "--json", cwd=js_repo.root)
     assert as_json.code == 0

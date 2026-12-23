@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import shlex
 import sys
 from collections.abc import Mapping
@@ -20,6 +21,7 @@ from tests.stories import approve, plan_text, write_plan
 
 BRANCH = "feat/x"
 ESC = "\x1b["
+ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
 SCENARIO = "  Scenario: S1 — adds discount\n    Given a cart\n    When total runs\n    Then 2\n"
 FAKE_LINTER = Path(__file__).parents[1] / "fake_linter.py"
 UNCONFIGURED_NEXT = (
@@ -123,13 +125,8 @@ def _assert_plain_output(result: Result) -> None:
     assert "(!_!)#" not in combined
 
 
-def _mascot_block(result: Result, closing_prefix: str) -> list[str]:
-    lines = result.err.splitlines()
-    assert lines[-1].startswith("next: ")
-    idx = next(i for i, line in enumerate(lines) if line.startswith(closing_prefix))
-    block = lines[idx + 1 : -1]
-    assert 1 <= len(block) <= 5
-    return block
+def _strip_sgr(text: str) -> str:
+    return ANSI_SGR.sub("", text)
 
 
 def test_s1_gauntlet_style_resolves_modes_and_plain_disables_ansi(
@@ -218,12 +215,12 @@ def test_s2_role_coloured_header_box_ascii_fallback_and_box_mode(
     retro_res = run_cli("retro", cwd=js_repo.root)
 
     assert gate_res.code == 0 and retro_res.code == 0
-    for res, phase in ((gate_res, "Gate"), (retro_res, "Retro")):
-        err_lines = res.err.splitlines()
-        assert err_lines[0].startswith(f"{brand.BLUE}╭")
-        assert f"[GAUNTLET | CLI | feat/x · Part 1/1 · {phase}]" in err_lines[1]
-        assert err_lines[2].startswith(f"{brand.BLUE}╰")
-        assert "(^.^)/#" not in res.err and "(!_!)#" not in res.err
+    for res, phase in ((gate_res, "GATE PASS"), (retro_res, "RETRO PASS")):
+        plain = _strip_sgr(res.err)
+        assert f"GAUNTLET · {phase} ── feat/x · Part 1/1" in plain
+        assert plain.splitlines()[-1] == "╰───"
+        assert "👉 NEXT:" in plain
+        assert "~/|=====|_/ )" not in plain and "(^.^)/#" not in plain
 
 
 def test_s3_gate_check_prefixes_use_green_red_and_dim_yellow_on_tty(
@@ -339,34 +336,31 @@ def test_s4_compact_knight_mascot_renders_on_full_gate_and_retro(
     _tty(monkeypatch, style="hybrid")
     gate_pass = run_cli("gate", cwd=js_repo.root)
     assert gate_pass.code == 0
-    assert gate_pass.err.splitlines()[0].startswith(f"{brand.BLUE}╭")
-    pass_block = _mascot_block(gate_pass, "[GAUNTLET | CLI | feat/x · Part 1/1 · Gate] ")
-    assert f"{brand.GREEN}(^.^)/#{brand.RESET}" in "\n".join(pass_block)
+    assert "GAUNTLET · GATE PASS ── feat/x · Part 1/1" in _strip_sgr(gate_pass.err)
+    assert f"{brand.GREEN}   /[^_^]\\  ,^{brand.RESET}" in gate_pass.err
+    assert "| |   | |" in _strip_sgr(gate_pass.err)
 
     js_repo.write("dirty.txt", "temp\n")
     _tty(monkeypatch, style="mascot")
     gate_fail = run_cli("gate", cwd=js_repo.root)
     assert gate_fail.code == 1
     assert gate_fail.err.startswith("[GAUNTLET | CLI | feat/x · Part 1/1 · Gate]\n")
-    fail_block = _mascot_block(gate_fail, "[GAUNTLET | CLI | feat/x · Part 1/1 · Gate] ")
-    assert f"{brand.RED}(!_!)#{brand.RESET}" in "\n".join(fail_block)
+    assert "GAUNTLET · GATE FAIL ── feat/x · Part 1/1" in _strip_sgr(gate_fail.err)
+    assert f"{brand.RED}   /[>_<]\\  ,^{brand.RESET}" in gate_fail.err
     (js_repo.root / "dirty.txt").unlink()
 
     _tty(monkeypatch, style="hybrid")
     retro_hybrid = run_cli("retro", cwd=js_repo.root)
     assert retro_hybrid.code == 0
-    assert retro_hybrid.err.splitlines()[0].startswith(f"{brand.BLUE}╭")
-    assert f"{brand.GREEN}(^.^)/#{brand.RESET}" in "\n".join(
-        _mascot_block(retro_hybrid, "[GAUNTLET | CLI | feat/x · Part 1/1 · Retro] ")
-    )
+    assert "GAUNTLET · RETRO PASS ── feat/x · Part 1/1" in _strip_sgr(retro_hybrid.err)
+    assert f"{brand.GREEN}   /[^_^]\\  ,^{brand.RESET}" in retro_hybrid.err
 
     _tty(monkeypatch, style="mascot")
     retro_mascot = run_cli("retro", cwd=js_repo.root)
     assert retro_mascot.code == 0
     assert retro_mascot.err.startswith("[GAUNTLET | CLI | feat/x · Part 1/1 · Retro]\n")
-    assert f"{brand.GREEN}(^.^)/#{brand.RESET}" in "\n".join(
-        _mascot_block(retro_mascot, "[GAUNTLET | CLI | feat/x · Part 1/1 · Retro] ")
-    )
+    assert "GAUNTLET · RETRO PASS ── feat/x · Part 1/1" in _strip_sgr(retro_mascot.err)
+    assert f"{brand.GREEN}   /[^_^]\\  ,^{brand.RESET}" in retro_mascot.err
 
     _assert_retro_plain_variants(js_repo, run_cli, monkeypatch)
     _assert_non_milestone_omits_mascot(js_repo, run_cli, monkeypatch)
@@ -381,7 +375,7 @@ def test_s4_compact_knight_mascot_renders_on_full_gate_and_retro(
     monkeypatch.setenv("GAUNTLET_STYLE", "hybrid")
     assert cli.main(["retro"]) == 0
     ascii_text = ascii_err.text()
-    assert "(^.^)/#" in ascii_text and "╭" not in ascii_text
+    assert "/[^_^]\\  ,^" in ascii_text and "╭" not in ascii_text
 
 
 def test_s5_piped_json_no_color_dumb_hook_and_receipt_stay_plain(

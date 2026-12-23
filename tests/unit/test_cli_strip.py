@@ -1,3 +1,4 @@
+import re
 import sys
 from pathlib import Path
 
@@ -7,8 +8,8 @@ from tests.conftest import Repo, Result, RunCli
 from tests.stories import plan_text, write_plan
 
 SCENARIO = "  Scenario: S1 — adds discount\n    Given a cart\n    When total runs\n    Then 2\n"
-OK = "\x1b[32mOK\x1b[0m"
-ERROR = "\x1b[31mERROR\x1b[0m"
+_ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
+_CURSOR_UP = re.compile(r"\x1b\[\d+A\x1b\[J")
 
 
 def _tty(monkeypatch: pytest.MonkeyPatch, run_cli: RunCli) -> RunCli:
@@ -45,11 +46,12 @@ def _episode(run: RunCli, repo: Repo, *part: str) -> Result:
     )
 
 
-def _strips(result: Result) -> tuple[str, str]:
-    lines = result.err.splitlines()
-    assert lines[0].startswith("\x1b[34m╭") and lines[2].startswith("\x1b[34m╰")
-    inner = lines[1].removeprefix("\x1b[34m│ ").removesuffix(" │\x1b[0m")
-    return inner, lines[-2]
+def _headers(result: Result) -> list[str]:
+    plain = _CURSOR_UP.sub("", _ANSI_SGR.sub("", result.err))
+    headers = [line for line in plain.splitlines() if line.startswith("╭─ ")]
+    assert headers, result.err
+    assert "👉 NEXT:" in plain
+    return headers
 
 
 def test_outside_a_checkout_the_strip_names_no_branch_and_ends_with_error(
@@ -61,8 +63,9 @@ def test_outside_a_checkout_the_strip_names_no_branch_and_ends_with_error(
     result = tty("gate", "--only", "plan", cwd=folder)
 
     assert result.code == 2
-    strip = "[GAUNTLET | CLI | no branch · Gate: plan]"
-    assert _strips(result) == (strip, f"{strip} {ERROR}")
+    headers = _headers(result)
+    assert headers[0] == "╭─ 🛡️  GAUNTLET · GATE: PLAN ── no branch"
+    assert headers[-1] == "╭─ 🚨  GAUNTLET · GATE: PLAN ERROR ── no branch"
 
 
 def test_a_branch_without_a_plan_gets_no_part_segment(
@@ -74,8 +77,7 @@ def test_a_branch_without_a_plan_gets_no_part_segment(
     result = _episode(tty, js_repo)
 
     assert result.code == 0
-    strip = "[GAUNTLET | CLI | feat/x · Memory]"
-    assert _strips(result) == (strip, f"{strip} {OK}")
+    assert _headers(result) == ["╭─ 📝  GAUNTLET · MEMORY ── feat/x"]
 
 
 def test_the_strip_names_the_part_given_else_the_first_part(
@@ -88,8 +90,8 @@ def test_the_strip_names_the_part_given_else_the_first_part(
     second = _episode(tty, js_repo, "--part", "2")
     first = _episode(tty, js_repo)
 
-    assert _strips(second)[0] == "[GAUNTLET | CLI | feat/x · Part 2/2 · Memory]"
-    assert _strips(first)[0] == "[GAUNTLET | CLI | feat/x · Part 1/2 · Memory]"
+    assert _headers(second)[-1] == "╭─ 📝  GAUNTLET · MEMORY ── feat/x · Part 2/2"
+    assert _headers(first)[-1] == "╭─ 📝  GAUNTLET · MEMORY ── feat/x · Part 1/2"
 
 
 def test_a_detached_head_names_no_branch(
@@ -103,8 +105,7 @@ def test_a_detached_head_names_no_branch(
     result = tty("episode", "list", cwd=js_repo.root)
 
     assert result.code == 2
-    strip = "[GAUNTLET | CLI | no branch · Memory]"
-    assert _strips(result) == (strip, f"{strip} {ERROR}")
+    assert _headers(result) == ["╭─ 🚨  GAUNTLET · MEMORY ERROR ── no branch"]
 
 
 def test_resolving_the_strip_never_raises(
@@ -120,5 +121,4 @@ def test_resolving_the_strip_never_raises(
     result = tty("lock", "tests", cwd=js_repo.root)
 
     assert result.code == 2
-    strip = "[GAUNTLET | CLI | no branch · Lock]"
-    assert _strips(result) == (strip, f"{strip} {ERROR}")
+    assert _headers(result) == ["╭─ 🚨  GAUNTLET · LOCK ERROR ── no branch"]
