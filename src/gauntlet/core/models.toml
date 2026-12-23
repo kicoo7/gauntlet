@@ -1,65 +1,15 @@
 # The model and the effort each role runs on, per model family, and the form each host takes them
-# in. This is the only file of the repository that names a model.
-# A developer overrides any value in ~/.gauntlet/models.toml, which has the same shape.
+# in. Built-in families default to inheriting the session model with per-role efforts from
+# [inherit]. A developer overrides any value in ~/.gauntlet/models.toml, which has the same shape.
 
 [families.claude]
 prefix = "claude-"
 
-[families.claude.plan]
-model = "claude-fable-5-2"
-effort = "medium"
-
-[families.claude.plan_review]
-model = "claude-fable-5-2"
-effort = "medium"
-
-[families.claude.code]
-model = "claude-opus-5-5"
-effort = "high"
-
-[families.claude.review]
-model = "claude-opus-5-5"
-effort = "high"
-
 [families.gpt]
 prefix = "gpt-"
 
-# OpenAI recommends starting this model at low effort, so plan and plan_review run it at medium
-# and not at high.
-[families.gpt.plan]
-model = "gpt-6.3-astra"
-effort = "medium"
-
-[families.gpt.plan_review]
-model = "gpt-6.3-astra"
-effort = "medium"
-
-[families.gpt.code]
-model = "gpt-6.3-astra"
-effort = "high"
-
-[families.gpt.review]
-model = "gpt-6.3-astra"
-effort = "high"
-
 [families.gemini]
 prefix = "gemini-"
-
-[families.gemini.plan]
-model = "gemini-4-carbon"
-effort = "high"
-
-[families.gemini.plan_review]
-model = "gemini-4-carbon"
-effort = "high"
-
-[families.gemini.code]
-model = "gemini-4-neon"
-effort = "high"
-
-[families.gemini.review]
-model = "gemini-4-carbon"
-effort = "high"
 
 # The effort of a role whose family has no model for it: the subagent keeps the session model.
 # In ~/.gauntlet/models.toml a `review` set without any `plan_review` value in the same place, a
@@ -77,6 +27,7 @@ review = "high"
 [hosts.claude-code]
 model = "model"
 effort = "effort"
+families = ["claude"]
 
 [hosts.codex]
 model = "model"
