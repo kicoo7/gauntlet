@@ -58,7 +58,7 @@ GATE_TESTING_MODULES = (
 )
 
 TOP_LEVEL_ENTRIES = frozenset(
-    {"__init__.py", "cli.py", "agents", "core", "gate", "memory", "setup"}
+    {"__init__.py", "cli.py", "agents", "ci", "core", "gate", "memory", "setup"}
 )
 
 KNOWN_LAZY_EDGE = (
