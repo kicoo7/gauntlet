@@ -86,6 +86,7 @@ def test_s3_s4_s5_cli_receipt_record_and_summary_file(js_repo: Repo, run_cli: Ru
     assert r1.code == 0
     assert "send the review to a fresh Planner" in r1.err
 
+    write_plan(js_repo, text.replace("Then 2", "Then 3"))
     r2 = run_cli(
         "receipt",
         "record",
@@ -121,6 +122,7 @@ def test_s3_s4_s5_cli_receipt_record_and_summary_file(js_repo: Repo, run_cli: Ru
         ).code
         == 0
     )
+    write_plan(js_repo, text.replace("Then 2", "Then 4"))
     assert (
         run_cli(
             "receipt",
