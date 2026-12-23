@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Gauntlet README & Diagnostics Guide
+    url: https://github.com/kicoo7/gauntlet-next#readme
+    about: Setup instructions, CLI reference, gate checks, and diagnostic log locations.
+  - name: Changelog
+    url: https://github.com/kicoo7/gauntlet-next/blob/main/CHANGELOG.md
+    about: Implemented features and verified behavior changes on main.

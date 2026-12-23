@@ -1,0 +1,49 @@
+name: Gauntlet Retro Finding / Lint-Rule Candidate
+description: File a `gauntlet-next retro` anomaly, Metric 11 lint-rule candidate, or harness/gate bug.
+title: "[retro]: "
+labels: ["retro", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form (for humans or Gauntlet agents) to report `gauntlet-next retro` findings. **Redact all secrets, tokens, private keys, and proprietary data before posting.**
+  - type: dropdown
+    id: category
+    attributes:
+      label: Finding category
+      options:
+        - Metric 1-10 anomaly
+        - Metric 11 lint-rule candidate
+        - Harness or gate bug
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Gauntlet version
+      description: Output of `gauntlet-next version`.
+      placeholder: "<output of gauntlet-next version>"
+    validations:
+      required: true
+  - type: textarea
+    id: retro_output
+    attributes:
+      label: Sanitized `gauntlet-next retro --json` & `.git/gauntlet/` logs
+      description: Paste sanitized `gauntlet-next retro --json` output and relevant `.git/gauntlet/` (`<git-common-dir>/gauntlet/`) `retro.jsonl` / `episodes.jsonl` excerpts.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed fix or lint rule
+      description: Describe the harness fix or candidate rule (`ruff:<code>`, `oxlint:<plugin>/<rule>`, or `ast-grep:gauntlet-<slug>`).
+    validations:
+      required: true
+  - type: checkboxes
+    id: redaction
+    attributes:
+      label: Secret redaction check
+      options:
+        - label: I have redacted all secrets, tokens, private keys, and unredacted URLs.
+          required: true
