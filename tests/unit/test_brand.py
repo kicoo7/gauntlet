@@ -17,7 +17,6 @@ ESC = "\x1b["
 ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
 PASS_IN_GREEN = "\x1b[32mPASS\x1b[0m"
 GATE_STRIP = "[GAUNTLET | CLI | feat/x · Part 1/1 · Gate: plan]"
-MEMORY_STRIP = "[GAUNTLET | CLI | feat/x · Part 1/1 · Memory]"
 AGENTS = importlib.resources.files("gauntlet.agents")
 
 

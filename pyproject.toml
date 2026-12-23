@@ -35,13 +35,23 @@ include = ["src", "tests"]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
 
+[tool.vulture]
+paths = ["src/gauntlet", "tests"]
+min_confidence = 60
+ignore_decorators = ["@pytest.fixture*"]
+
+[tool.deptry]
+known_first_party = ["gauntlet"]
+
 [dependency-groups]
 dev = [
     "ast-grep-cli>=0.40.0",
+    "deptry>=0.25.1",
     "pip-audit>=2.10.1",
     "pyright[nodejs]>=1.1.414",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "pytest-xdist>=3.9.0",
     "ruff>=0.17.7",
+    "vulture>=2.16",
 ]

@@ -434,7 +434,9 @@ def test_an_unknown_command_is_refused_with_the_commands_the_gate_runs(repo: Rep
     with pytest.raises(UsageError) as raised:
         config.load(repo.root)
 
-    assert str(raised.value).endswith("it runs lint, types, test, scenarioTest, coverage, audit")
+    assert str(raised.value).endswith(
+        "it runs lint, types, test, scenarioTest, coverage, audit, deadCode"
+    )
 
 
 def test_a_wrong_env_keep_or_report_path_is_refused_with_what_it_must_be(repo: Repo) -> None:
