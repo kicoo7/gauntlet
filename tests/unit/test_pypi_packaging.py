@@ -10,8 +10,6 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-import pytest
-
 from gauntlet import __version__, cli
 
 ROOT = Path(__file__).parents[2]
@@ -66,8 +64,7 @@ def test_s31_pyproject_declares_gauntlet_loop_metadata_scripts_and_bundling() ->
 def test_s31_wheel_and_sdist_bundle_metadata_scripts_skills_and_run_version(
     tmp_path: Path,
 ) -> None:
-    if UV is None:
-        pytest.skip("uv is not installed, so no distribution was built")
+    assert UV is not None, "uv is required to build the wheel and sdist"
     dist_dir = tmp_path / "dist"
     site = tmp_path / "site"
     _uv(UV, "build", "--wheel", "--sdist", "--out-dir", str(dist_dir), str(ROOT))
