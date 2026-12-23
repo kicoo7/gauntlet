@@ -3,6 +3,7 @@
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -91,9 +92,9 @@ def _seed_s508_repo(repo: Repo) -> str:
 def _parse_context(stdout: str) -> str:
     lines = stdout.splitlines()
     assert len(lines) == 1, f"expected one JSON line on stdout, got {len(lines)}: {stdout!r}"
-    data = json.loads(lines[0])
+    data: dict[str, Any] = json.loads(lines[0])
     assert isinstance(data, dict)
-    hook_out = data["hookSpecificOutput"]
+    hook_out: dict[str, Any] = data["hookSpecificOutput"]
     assert isinstance(hook_out, dict)
     assert hook_out["hookEventName"] == "SubagentStart"
     ctx = hook_out["additionalContext"]
