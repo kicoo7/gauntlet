@@ -15,7 +15,7 @@ from gauntlet.core import brand, config, live_card
 from gauntlet.core.approvals import Given
 from gauntlet.core.caps import GateCaps
 from gauntlet.core.config import Config
-from gauntlet.gate import gate, sabotage
+from gauntlet.gate import gate
 from gauntlet.setup import setup_scan
 from tests.conftest import Repo, RunCli
 
@@ -124,7 +124,7 @@ def test_gate_live_card_hooks_emit_progress_approvals_notes_stops_and_sabotage_f
     js_repo.commit("Update cart")
     settings = config.load(js_repo.root)
 
-    fail_proof = sabotage.Proof(
+    fail_proof = gate.sabotage.Proof(
         ok=False,
         cached=False,
         seconds=0.1,
@@ -136,17 +136,17 @@ def test_gate_live_card_hooks_emit_progress_approvals_notes_stops_and_sabotage_f
 
     def fail_prove(
         _root: Path, _settings: Config, *, force: bool = False, include_slow: bool = True
-    ) -> sabotage.Proof:
+    ) -> gate.sabotage.Proof:
         return fail_proof
 
-    monkeypatch.setattr(sabotage, "prove", fail_prove)
+    monkeypatch.setattr(gate.sabotage, "prove", fail_prove)
     verdict = gate.run(js_repo.root, settings, gate.Options(fast=True))
     assert verdict.ok is False
     assert "Measuring baseline" in spy.messages()
     assert "Running sabotage proofs" in spy.messages()
     assert "FAIL sabotage: planted violations were not caught: secrets" in spy.emitted
 
-    ok_proof = sabotage.Proof(
+    ok_proof = gate.sabotage.Proof(
         ok=True,
         cached=True,
         seconds=0.0,
@@ -158,7 +158,7 @@ def test_gate_live_card_hooks_emit_progress_approvals_notes_stops_and_sabotage_f
 
     def ok_prove(
         _root: Path, _settings: Config, *, force: bool = False, include_slow: bool = True
-    ) -> sabotage.Proof:
+    ) -> gate.sabotage.Proof:
         return ok_proof
 
     def fake_caps(_root: Path, _branch: str | None, _part: int | None) -> GateCaps:
@@ -169,7 +169,7 @@ def test_gate_live_card_hooks_emit_progress_approvals_notes_stops_and_sabotage_f
             source="caps from test",
         )
 
-    monkeypatch.setattr(sabotage, "prove", ok_prove)
+    monkeypatch.setattr(gate.sabotage, "prove", ok_prove)
     monkeypatch.setattr(gate.caps, "for_gate", fake_caps)
     spy.reset()
 
@@ -217,7 +217,7 @@ def test_setup_scan_and_sabotage_emit_all_live_card_progress_updates(
 
     spy.reset()
     settings = config.load(js_repo.root)
-    verdict = sabotage.run_sabotage(js_repo.root, settings, force=True, as_json=False)
+    verdict = gate.sabotage.run_sabotage(js_repo.root, settings, force=True, as_json=False)
     assert verdict.ok is True
     assert spy.pauses == 1
     assert spy.messages() == [
