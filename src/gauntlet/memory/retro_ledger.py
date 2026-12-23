@@ -120,7 +120,7 @@ def entries(root: Path) -> list[RetroEntry]:
         lines = path.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
         return []
-    except OSError as err:
+    except (OSError, UnicodeDecodeError) as err:
         raise bad(str(path), f"cannot read: {err}") from err
     return [_parse(ln, f"{path}:{i}") for i, ln in enumerate(lines, 1) if ln.strip()]
 
