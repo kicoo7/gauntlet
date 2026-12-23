@@ -1,0 +1,457 @@
+import json
+import subprocess
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+
+from gauntlet.ci import reader
+from gauntlet.core import git_ops
+from gauntlet.core.errors import UsageError
+
+_GH_TOKEN = "ghp_" + "z9Y8x7W6v5U4t3S2r1Q0p9O8n7M6l5K4j3I2"
+
+
+def _pr_body(
+    rollup: object,
+    *,
+    number: object = 5,
+    title: object = "PR title",
+    branch: object = "feat/x",
+    sha: object = "abc999",
+) -> str:
+    return json.dumps(
+        {
+            "number": number,
+            "title": title,
+            "url": "https://github.com/org/repo/pull/5",
+            "headRefName": branch,
+            "headRefOid": sha,
+            "state": "OPEN",
+            "statusCheckRollup": rollup,
+        }
+    )
+
+
+def _route(
+    exact: dict[tuple[str, ...], reader.GhResult],
+    prefix: dict[tuple[str, ...], reader.GhResult] | None = None,
+) -> tuple[reader.Runner, list[tuple[str, ...]]]:
+    calls: list[tuple[str, ...]] = []
+    pmap = prefix or {}
+
+    def _run(args: Sequence[str], _cwd: Path, _timeout: float) -> reader.GhResult:
+        argv = tuple(args)
+        calls.append(argv)
+        if argv in exact:
+            return exact[argv]
+        for key, res in pmap.items():
+            if argv[: len(key)] == key:
+                return res
+        raise AssertionError(f"unexpected gh argv: {argv}")
+
+    return _run, calls
+
+
+def test_default_runner_invokes_subprocess_with_hardened_args_and_translates_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[tuple[str, ...], dict[str, object]]] = []
+
+    def _fake_sub(cmd: Sequence[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen.append((tuple(cmd), dict(kwargs)))
+        return subprocess.CompletedProcess(list(cmd), 0, "ok-out", "ok-err")
+
+    monkeypatch.setattr(subprocess, "run", _fake_sub)
+    result = reader.default_runner(["pr", "view", "--", "12"], tmp_path, timeout=15.0)
+    assert result == reader.GhResult(0, "ok-out", "ok-err")
+    assert len(seen) == 1
+    cmd, kw = seen[0]
+    assert cmd == ("gh", "pr", "view", "--", "12")
+    assert kw == {
+        "cwd": tmp_path,
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": 15.0,
+        "check": False,
+    }
+
+    def _raise_fnf(_cmd: Sequence[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        raise FileNotFoundError("gh")
+
+    monkeypatch.setattr(subprocess, "run", _raise_fnf)
+    with pytest.raises(UsageError, match="gh CLI not found"):
+        reader.default_runner(["pr", "view"], tmp_path)
+
+    def _raise_to(_cmd: Sequence[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(["gh"], 10.0)
+
+    monkeypatch.setattr(subprocess, "run", _raise_to)
+    with pytest.raises(UsageError, match="timed out after 10s"):
+        reader.default_runner(["pr", "view"], tmp_path, timeout=10.0)
+
+    def _raise_os(_cmd: Sequence[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        raise OSError(f"boom {_GH_TOKEN}")
+
+    monkeypatch.setattr(subprocess, "run", _raise_os)
+    with pytest.raises(UsageError) as os_exc:
+        reader.default_runner(["pr", "view"], tmp_path)
+    assert _GH_TOKEN not in str(os_exc.value)
+    assert "[redacted]" in str(os_exc.value)
+
+
+def test_read_ci_resolves_default_runner_dynamically_and_uses_current_branch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _branch(_root: Path) -> str | None:
+        return "feat/auto-branch"
+
+    runner, calls = _route({}, {("pr", "view"): reader.GhResult(0, _pr_body([]), "")})
+    monkeypatch.setattr(git_ops, "current_branch", _branch)
+    monkeypatch.setattr(reader, "default_runner", runner)
+
+    report = reader.read_ci(tmp_path)
+
+    assert report.status == "none"
+    assert calls[0][-2:] == ("--", "feat/auto-branch")
+
+
+def test_dedup_tiebreakers_in_progress_rerun_and_distinct_workflows(tmp_path: Path) -> None:
+    rollup = [
+        # Reverse timestamp order: newer pass listed BEFORE older fail -> newer pass wins.
+        {
+            "__typename": "CheckRun",
+            "workflowName": "CI",
+            "name": "lint",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "startedAt": "2026-01-01T10:10:00Z",
+            "completedAt": "2026-01-01T10:12:00Z",
+            "detailsUrl": "https://github.com/org/repo/actions/runs/500",
+        },
+        {
+            "__typename": "CheckRun",
+            "workflowName": "CI",
+            "name": "lint",
+            "status": "COMPLETED",
+            "conclusion": "FAILURE",
+            "startedAt": "2026-01-01T10:00:00Z",
+            "completedAt": "2026-01-01T10:05:00Z",
+            "detailsUrl": "https://github.com/org/repo/actions/runs/400",
+        },
+        # Equal timestamps -> later list order wins.
+        {
+            "__typename": "CheckRun",
+            "workflowName": "CI",
+            "name": "tie",
+            "status": "COMPLETED",
+            "conclusion": "FAILURE",
+            "startedAt": "2026-01-01T10:00:00Z",
+            "completedAt": "2026-01-01T10:05:00Z",
+        },
+        {
+            "__typename": "CheckRun",
+            "workflowName": "CI",
+            "name": "tie",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "startedAt": "2026-01-01T10:00:00Z",
+            "completedAt": "2026-01-01T10:05:00Z",
+        },
+        # Same check name in a DIFFERENT workflow is NOT collapsed.
+        {
+            "__typename": "CheckRun",
+            "workflowName": "Release",
+            "name": "lint",
+            "status": "COMPLETED",
+            "conclusion": "SKIPPED",
+        },
+        # StatusContext without __typename (inferred from context key) deduplicated by context.
+        {"context": "ext/ci", "state": "FAILURE", "startedAt": "2026-01-01T09:00:00Z"},
+        {"context": "ext/ci", "state": "SUCCESS", "startedAt": "2026-01-01T09:05:00Z"},
+    ]
+    runner, _ = _route({}, {("pr", "view"): reader.GhResult(0, _pr_body(rollup), "")})
+    report = reader.read_ci(tmp_path, pr=1, runner=runner)
+
+    assert report.status == "pass"
+    assert len(report.checks) == 4
+    by_key = {(c.workflow, c.name): c for c in report.checks}
+    assert by_key[("CI", "lint")].run_id == 500
+    assert by_key[("CI", "lint")].job_id is None
+    assert by_key[("CI", "tie")].bucket == "pass"
+    assert by_key[("Release", "lint")].bucket == "skipped"
+    assert by_key[("", "ext/ci")].bucket == "pass"
+
+    # Newer IN_PROGRESS rerun (empty completedAt) supersedes earlier failed run.
+    rerun_rollup = [
+        {
+            "__typename": "CheckRun",
+            "workflowName": "CI",
+            "name": "unit",
+            "status": "COMPLETED",
+            "conclusion": "FAILURE",
+            "startedAt": "2026-01-01T10:00:00Z",
+            "completedAt": "2026-01-01T10:02:00Z",
+        },
+        {
+            "__typename": "CheckRun",
+            "workflowName": "CI",
+            "name": "unit",
+            "status": "IN_PROGRESS",
+            "conclusion": "",
+            "startedAt": "2026-01-01T10:05:00Z",
+            "completedAt": "",
+        },
+    ]
+    r2, _ = _route({}, {("pr", "view"): reader.GhResult(0, _pr_body(rerun_rollup), "")})
+    rep2 = reader.read_ci(tmp_path, pr=1, runner=r2)
+    assert rep2.status == "pending"
+    assert rep2.checks[0].bucket == "pending"
+
+
+@pytest.mark.parametrize(
+    ("status", "conclusion", "expected"),
+    [
+        ("QUEUED", "", "pending"),
+        ("WAITING", "", "pending"),
+        ("REQUESTED", "", "pending"),
+        ("PENDING", "", "pending"),
+        ("EXPECTED", "", "pending"),
+        ("completed", "skipped", "skipped"),
+        ("completed", "neutral", "skipped"),
+        ("completed", "timed_out", "fail"),
+        ("completed", "cancelled", "fail"),
+        ("completed", "action_required", "fail"),
+        ("completed", "startup_failure", "fail"),
+        ("completed", "stale", "fail"),
+        ("completed", "", "fail"),
+    ],
+)
+def test_bucket_normalization_exhaustive(
+    tmp_path: Path, status: str, conclusion: str, expected: str
+) -> None:
+    rollup = [{"__typename": "CheckRun", "name": "c", "status": status, "conclusion": conclusion}]
+    runner, _ = _route({}, {("pr", "view"): reader.GhResult(0, _pr_body(rollup), "")})
+    report = reader.read_ci(tmp_path, pr=1, include_logs=False, runner=runner)
+    assert report.checks[0].bucket == expected
+    expected_agg = "pass" if expected == "skipped" else expected
+    assert report.status == expected_agg
+
+
+def test_job_log_fallback_error_paths_and_to_dict(tmp_path: Path) -> None:
+    # 1. gh api fails with secret in stderr AND with empty stdout.
+    rollup = [
+        {
+            "__typename": "CheckRun",
+            "workflowName": "CI",
+            "name": "job-err",
+            "status": "COMPLETED",
+            "conclusion": "FAILURE",
+            "detailsUrl": "https://github.com/org/repo/actions/runs/701/job/801",
+        },
+        {
+            "__typename": "CheckRun",
+            "workflowName": "CI",
+            "name": "job-empty",
+            "status": "COMPLETED",
+            "conclusion": "FAILURE",
+            "detailsUrl": "https://github.com/org/repo/actions/runs/701/job/802",
+        },
+        # Duplicate (run_id, job_id) with different check name should not re-fetch job 802.
+        {
+            "__typename": "CheckRun",
+            "workflowName": "CI2",
+            "name": "job-empty-dup",
+            "status": "COMPLETED",
+            "conclusion": "FAILURE",
+            "detailsUrl": "https://github.com/org/repo/actions/runs/701/job/802",
+        },
+    ]
+    runner, calls = _route(
+        {
+            ("run", "view", "701", "--log-failed"): reader.GhResult(0, "", ""),
+            ("api", "repos/{owner}/{repo}/actions/jobs/801/logs"): reader.GhResult(
+                1, "", f"403 forbidden {_GH_TOKEN}"
+            ),
+            ("api", "repos/{owner}/{repo}/actions/jobs/802/logs"): reader.GhResult(0, "  \n", ""),
+        },
+        {("pr", "view"): reader.GhResult(0, _pr_body(rollup, title=f"t {_GH_TOKEN}"), "")},
+    )
+    report = reader.read_ci(tmp_path, pr=5, max_lines=1, runner=runner)
+
+    assert report.status == "fail"
+    assert report.pr_title == "t [redacted]"
+    assert len(report.failure_logs) == 2
+    assert report.failure_logs[0].error == "403 forbidden [redacted]"
+    assert report.failure_logs[1].error == "no failure log output returned by gh"
+    assert sum(1 for c in calls if "802/logs" in " ".join(c)) == 1
+    serialized = report.to_dict()
+    assert len(serialized["failure_logs"]) == 2
+    assert serialized["failure_logs"][0]["lines"] == []
+    assert serialized["failure_logs"][0]["error"] == "403 forbidden [redacted]"
+
+
+def test_resolve_jobs_degraded_paths_and_cap(tmp_path: Path) -> None:
+    def _branch_run(rid: int) -> str:
+        return json.dumps(
+            [
+                {
+                    "databaseId": rid,
+                    "name": "",
+                    "displayTitle": "fallback-title",
+                    "workflowName": "CI",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "headBranch": "",
+                    "headSha": "abc",
+                    "url": f"https://github.com/org/repo/actions/runs/{rid}",
+                    "startedAt": "2026-01-01T10:00:00Z",
+                    "updatedAt": "2026-01-01T10:01:00Z",
+                }
+            ]
+        )
+
+    # --json jobs non-zero with empty stderr -> fallback error note.
+    r1, _ = _route(
+        {
+            ("run", "view", "10", "--log-failed"): reader.GhResult(0, "", ""),
+            ("run", "view", "10", "--json", "jobs"): reader.GhResult(1, "", ""),
+        },
+        {
+            ("pr", "view"): reader.GhResult(1, "", "no pull requests found"),
+            ("run", "list"): reader.GhResult(0, _branch_run(10), ""),
+        },
+    )
+    rep1 = reader.read_ci(tmp_path, branch="feat/b", runner=r1)
+    assert rep1.checks[0].name == "fallback-title"
+    assert rep1.branch == "feat/b"
+    assert rep1.failure_logs[0].error == "gh run view --json jobs exited with code 1"
+
+    # --json jobs invalid JSON -> degraded error note.
+    r2, _ = _route(
+        {
+            ("run", "view", "11", "--log-failed"): reader.GhResult(0, "", ""),
+            ("run", "view", "11", "--json", "jobs"): reader.GhResult(0, "{bad", ""),
+        },
+        {
+            ("pr", "view"): reader.GhResult(1, "", "no pull requests found"),
+            ("run", "list"): reader.GhResult(0, _branch_run(11), ""),
+        },
+    )
+    rep2 = reader.read_ci(tmp_path, branch="feat/b", runner=r2)
+    assert rep2.failure_logs[0].error is not None
+    assert "invalid JSON" in rep2.failure_logs[0].error
+
+    # --json jobs non-list / non-dict / bool id / no failing jobs -> degraded note.
+    weird_jobs = {
+        "jobs": [
+            "not-a-dict",
+            {"databaseId": True, "name": "bool-id", "status": "completed", "conclusion": "failure"},
+            {"databaseId": 5, "name": "ok", "status": "completed", "conclusion": "success"},
+        ]
+    }
+    r3, _ = _route(
+        {
+            ("run", "view", "12", "--log-failed"): reader.GhResult(0, "", ""),
+            ("run", "view", "12", "--json", "jobs"): reader.GhResult(0, json.dumps(weird_jobs), ""),
+        },
+        {
+            ("pr", "view"): reader.GhResult(1, "", "no pull requests found"),
+            ("run", "list"): reader.GhResult(0, _branch_run(12), ""),
+        },
+    )
+    rep3 = reader.read_ci(tmp_path, branch="feat/b", runner=r3)
+    assert rep3.failure_logs[0].error == "no failing job IDs found for run"
+
+    # 7 failing jobs from --json jobs -> capped at MAX_FAILURE_LOGS=5; empty name uses check name.
+    many_jobs = {
+        "jobs": [
+            {
+                "databaseId": 200 + i,
+                "name": "" if i == 1 else f"j{i}",
+                "status": "completed",
+                "conclusion": "failure",
+            }
+            for i in range(1, 8)
+        ]
+    }
+    r4, c4 = _route(
+        {
+            ("run", "view", "13", "--log-failed"): reader.GhResult(0, "", ""),
+            ("run", "view", "13", "--json", "jobs"): reader.GhResult(0, json.dumps(many_jobs), ""),
+            **{
+                ("api", f"repos/{{owner}}/{{repo}}/actions/jobs/{200 + i}/logs"): reader.GhResult(
+                    0, f"ERROR job {i}\n", ""
+                )
+                for i in range(1, 8)
+            },
+        },
+        {
+            ("pr", "view"): reader.GhResult(1, "", "no pull requests found"),
+            ("run", "list"): reader.GhResult(0, _branch_run(13), ""),
+        },
+    )
+    rep4 = reader.read_ci(tmp_path, branch="feat/b", runner=r4)
+    assert len(rep4.failure_logs) == 5
+    assert rep4.failure_logs[0].check_name == "fallback-title"
+    assert not any("206/logs" in " ".join(c) for c in c4)
+
+
+def test_seen_runs_dedup_and_branch_list_errors_and_malformed_items(tmp_path: Path) -> None:
+    # Two failing checks sharing run_id=900: primary --log-failed runs only ONCE.
+    rollup = [
+        {
+            "__typename": "CheckRun",
+            "workflowName": "CI",
+            "name": "a",
+            "status": "COMPLETED",
+            "conclusion": "FAILURE",
+            "detailsUrl": "https://github.com/org/repo/actions/runs/900/job/1",
+        },
+        {
+            "__typename": "CheckRun",
+            "workflowName": "CI",
+            "name": "b",
+            "status": "COMPLETED",
+            "conclusion": "FAILURE",
+            "detailsUrl": "https://github.com/org/repo/actions/runs/900/job/2",
+        },
+    ]
+    r1, c1 = _route(
+        {("run", "view", "900", "--log-failed"): reader.GhResult(0, "ERROR: fail\n", "")},
+        {("pr", "view"): reader.GhResult(0, _pr_body(rollup, number=True), "")},
+    )
+    rep1 = reader.read_ci(tmp_path, pr=1, runner=r1)
+    assert rep1.pr_number is None
+    assert len(rep1.failure_logs) == 1
+    assert sum(1 for c in c1 if c[:2] == ("run", "view")) == 1
+
+    # Non-zero gh run list raises UsageError with redacted stderr.
+    r2, _ = _route(
+        {},
+        {
+            ("pr", "view"): reader.GhResult(1, "", "no pull requests found"),
+            ("run", "list"): reader.GhResult(1, "", f"api failed {_GH_TOKEN}"),
+        },
+    )
+    with pytest.raises(UsageError) as exc:
+        reader.read_ci(tmp_path, branch="feat/x", runner=r2)
+    assert _GH_TOKEN not in str(exc.value)
+    assert "[redacted]" in str(exc.value)
+
+    # Non-dict item inside statusCheckRollup raises UsageError.
+    r3, _ = _route({}, {("pr", "view"): reader.GhResult(0, _pr_body(["bad-item"]), "")})
+    with pytest.raises(UsageError, match="unexpected JSON shape"):
+        reader.read_ci(tmp_path, pr=1, runner=r3)
+
+    # Control char \x00 and \x1f rejected in branch name; valid branch with mid-dash accepted.
+    r_ok, _ = _route({}, {("pr", "view"): reader.GhResult(0, _pr_body([]), "")})
+    for bad in ("a\x00b", "a\x1fb"):
+        with pytest.raises(UsageError):
+            reader.read_ci(tmp_path, branch=bad, runner=r_ok)
+    ok_rep = reader.read_ci(tmp_path, branch="feat/t12-ci_v1.0", runner=r_ok)
+    assert ok_rep.status == "none"
