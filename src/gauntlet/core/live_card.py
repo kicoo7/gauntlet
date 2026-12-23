@@ -109,7 +109,7 @@ class LiveCard:
         return self
 
     def __exit__(
-        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: object
+        self, _exc_type: type[BaseException] | None, _exc: BaseException | None, _tb: object
     ) -> None:
         if not self._active:
             return

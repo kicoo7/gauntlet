@@ -204,11 +204,6 @@ def plan_records(root: Path, base: str | None = None) -> dict[str, tuple[str, st
     return found
 
 
-def plan_hashes(root: Path) -> dict[str, str]:
-    """{branch: planHash} for every valid branch record in `.gauntlet/approvals.json`."""
-    return {branch: digest for branch, (digest, _) in plan_records(root).items()}
-
-
 def _update(root: Path, branch: str, change: Callable[[dict[str, object]], None]) -> None:
     """Change the record of the branch while the clone's approvals lock is held. The records
     of other branches are kept as they are."""
