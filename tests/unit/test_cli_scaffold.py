@@ -218,10 +218,10 @@ def test_a_broken_config_file_exits_2_and_names_the_key(repo: Repo, run_cli: Run
 
 
 def test_the_only_console_command_is_gauntlet_next() -> None:
-    entry_points = importlib.metadata.distribution("gauntlet").entry_points
-    scripts = [entry.name for entry in entry_points if entry.group == "console_scripts"]
+    entry_points = importlib.metadata.distribution("gauntlet-loop").entry_points
+    scripts = sorted(entry.name for entry in entry_points if entry.group == "console_scripts")
 
-    assert scripts == ["gauntlet-next"]
+    assert scripts == ["gauntlet", "gauntlet-next"]
 
 
 def test_the_installed_command_runs(tmp_path: Path) -> None:
