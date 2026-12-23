@@ -455,3 +455,189 @@ def test_seen_runs_dedup_and_branch_list_errors_and_malformed_items(tmp_path: Pa
             reader.read_ci(tmp_path, branch=bad, runner=r_ok)
     ok_rep = reader.read_ci(tmp_path, branch="feat/t12-ci_v1.0", runner=r_ok)
     assert ok_rep.status == "none"
+
+
+def test_ci_check_to_dict_and_degraded_log_truncated_flag(tmp_path: Path) -> None:
+    rollup = [
+        {
+            "__typename": "CheckRun",
+            "workflowName": "CI",
+            "name": "unit",
+            "status": "COMPLETED",
+            "conclusion": "FAILURE",
+            "detailsUrl": "https://github.com/org/repo/actions/runs/601/job/602",
+        }
+    ]
+    runner, _ = _route(
+        {("run", "view", "601", "--log-failed"): reader.GhResult(1, "", "logs expired")},
+        {("pr", "view"): reader.GhResult(0, _pr_body(rollup), "")},
+    )
+    report = reader.read_ci(tmp_path, pr=5, runner=runner)
+
+    expected_check = {
+        "name": "unit",
+        "workflow": "CI",
+        "bucket": "fail",
+        "status": "COMPLETED",
+        "conclusion": "FAILURE",
+        "url": "https://github.com/org/repo/actions/runs/601/job/602",
+        "run_id": 601,
+        "job_id": 602,
+    }
+    assert report.checks[0].to_dict() == expected_check
+    assert report.to_dict()["checks"] == [expected_check]
+    assert report.failure_logs[0].truncated is False
+    assert report.failure_logs[0].total_lines == 0
+    assert report.failure_logs[0].error == "logs expired"
+
+
+def test_rollup_checkrun_disambiguation_with_context_or_missing_name(tmp_path: Path) -> None:
+    rollup = [
+        {
+            "__typename": "CheckRun",
+            "workflowName": "CI",
+            "name": "tests",
+            "context": "ignored-context",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+        },
+        {
+            "__typename": "CheckRun",
+            "workflowName": "CI",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+        },
+    ]
+    runner, _ = _route({}, {("pr", "view"): reader.GhResult(0, _pr_body(rollup), "")})
+    report = reader.read_ci(tmp_path, pr=5, runner=runner)
+
+    assert report.status == "pass"
+    assert [(c.workflow, c.name, c.bucket) for c in report.checks] == [
+        ("CI", "tests", "pass"),
+        ("CI", "", "pass"),
+    ]
+
+
+def test_branch_run_dedup_missing_updated_at_and_equal_timestamp_tiebreak(tmp_path: Path) -> None:
+    # Newer run has empty updatedAt and newer startedAt -> must supersede older completed run.
+    runs_missing_updated = [
+        {
+            "databaseId": 50,
+            "name": "CI",
+            "workflowName": "CI",
+            "status": "completed",
+            "conclusion": "failure",
+            "headBranch": "feat/u",
+            "headSha": "sha1",
+            "url": "https://github.com/org/repo/actions/runs/50",
+            "startedAt": "2026-01-01T10:00:00Z",
+            "updatedAt": "2026-01-01T10:01:00Z",
+        },
+        {
+            "databaseId": 51,
+            "name": "CI",
+            "workflowName": "CI",
+            "status": "in_progress",
+            "conclusion": "",
+            "headBranch": "feat/u",
+            "headSha": "sha1",
+            "url": "https://github.com/org/repo/actions/runs/51",
+            "startedAt": "2026-01-01T10:05:00Z",
+            "updatedAt": "",
+        },
+    ]
+    r1, _ = _route(
+        {},
+        {
+            ("pr", "view"): reader.GhResult(1, "", "no pull requests found"),
+            ("run", "list"): reader.GhResult(0, json.dumps(runs_missing_updated), ""),
+        },
+    )
+    rep1 = reader.read_ci(tmp_path, branch="feat/u", runner=r1)
+    assert rep1.status == "pending"
+    assert rep1.checks[0].run_id == 51
+
+    # Equal timestamps in newest-first gh run list -> index 0 wins.
+    runs_tied = [
+        {
+            "databaseId": 60,
+            "name": "CI",
+            "workflowName": "CI",
+            "status": "completed",
+            "conclusion": "success",
+            "headBranch": "feat/t",
+            "headSha": "sha2",
+            "url": "https://github.com/org/repo/actions/runs/60",
+            "startedAt": "2026-01-01T10:00:00Z",
+            "updatedAt": "2026-01-01T10:01:00Z",
+        },
+        {
+            "databaseId": 59,
+            "name": "CI",
+            "workflowName": "CI",
+            "status": "completed",
+            "conclusion": "failure",
+            "headBranch": "feat/t",
+            "headSha": "sha2",
+            "url": "https://github.com/org/repo/actions/runs/59",
+            "startedAt": "2026-01-01T10:00:00Z",
+            "updatedAt": "2026-01-01T10:01:00Z",
+        },
+    ]
+    r2, _ = _route(
+        {},
+        {
+            ("pr", "view"): reader.GhResult(1, "", "no pull requests found"),
+            ("run", "list"): reader.GhResult(0, json.dumps(runs_tied), ""),
+        },
+    )
+    rep2 = reader.read_ci(tmp_path, branch="feat/t", runner=r2)
+    assert rep2.status == "pass"
+    assert rep2.checks[0].run_id == 60
+
+
+def test_failure_log_budget_subtracts_prior_logs_across_checks(tmp_path: Path) -> None:
+    rollup = [
+        {
+            "__typename": "CheckRun",
+            "workflowName": "CI",
+            "name": "first",
+            "status": "COMPLETED",
+            "conclusion": "FAILURE",
+            "detailsUrl": "https://github.com/org/repo/actions/runs/301",
+        },
+        {
+            "__typename": "CheckRun",
+            "workflowName": "CI",
+            "name": "second",
+            "status": "COMPLETED",
+            "conclusion": "FAILURE",
+            "detailsUrl": "https://github.com/org/repo/actions/runs/302",
+        },
+    ]
+    jobs_302 = {
+        "jobs": [
+            {"databaseId": 400 + i, "name": f"j{i}", "status": "completed", "conclusion": "failure"}
+            for i in range(1, 7)
+        ]
+    }
+    runner, calls = _route(
+        {
+            ("run", "view", "301", "--log-failed"): reader.GhResult(0, "ERROR: first\n", ""),
+            ("run", "view", "302", "--log-failed"): reader.GhResult(0, "", ""),
+            ("run", "view", "302", "--json", "jobs"): reader.GhResult(0, json.dumps(jobs_302), ""),
+            **{
+                ("api", f"repos/{{owner}}/{{repo}}/actions/jobs/{400 + i}/logs"): reader.GhResult(
+                    0, f"ERROR: job {i}\n", ""
+                )
+                for i in range(1, 7)
+            },
+        },
+        {("pr", "view"): reader.GhResult(0, _pr_body(rollup), "")},
+    )
+    report = reader.read_ci(tmp_path, pr=5, runner=runner)
+
+    assert len(report.failure_logs) == 5
+    assert [fl.job_id for fl in report.failure_logs] == [None, 401, 402, 403, 404]
+    assert not any("405/logs" in " ".join(c) for c in calls)
+    assert not any("406/logs" in " ".join(c) for c in calls)

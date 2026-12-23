@@ -19,7 +19,7 @@ type ReportStatus = Literal["pass", "fail", "pending", "none"]
 type ReportSource = Literal["pr", "branch"]
 type Runner = Callable[[Sequence[str], Path, float], "GhResult"]
 type _Dict = dict[str, object]
-type _Rank = tuple[str, str, int]
+type _Rank = tuple[str, str]
 type _Job = tuple[int, str]
 type _Item = tuple[tuple[str, ...], _Rank, "CiCheck"]
 
@@ -220,8 +220,8 @@ class _Session:
         m = _ACTIONS_RE.search(url)
         return (int(m[1]), int(m[2]) if m[2] else None) if m else (None, None)
 
-    def _rollup_item(self, i: int, e: _Dict) -> _Item:
-        rank: _Rank = (_c(e, "completedAt") or _c(e, "startedAt"), _c(e, "startedAt"), i)
+    def _rollup_item(self, e: _Dict) -> _Item:
+        rank: _Rank = (_c(e, "completedAt") or _c(e, "startedAt"), _c(e, "startedAt"))
         if e.get("__typename") == "StatusContext" or ("context" in e and "name" not in e):
             st, name, url = _c(e, "state"), _c(e, "context"), _c(e, "targetUrl")
             chk = CiCheck(name, "", _bucket("", st), st, st, url)
@@ -231,12 +231,12 @@ class _Session:
         chk = CiCheck(name, wf, _bucket(st, conc), st, conc, url, rid, jid)
         return ("CheckRun", wf, name), rank, chk
 
-    def _run_item(self, i: int, e: _Dict) -> _Item:
+    def _run_item(self, e: _Dict) -> _Item:
         started, updated = _c(e, "startedAt"), _c(e, "updatedAt")
         wf, name = _c(e, "workflowName"), _c(e, "name") or _c(e, "displayTitle")
         st, conc, url = _c(e, "status"), _c(e, "conclusion"), _c(e, "url")
         chk = CiCheck(name, wf, _bucket(st, conc), st, conc, url, _i(e, "databaseId"))
-        return (wf, name), (updated or started, started, -i), chk
+        return (wf, name), (updated or started, started), chk
 
     def _newest_runs(self, runs: Sequence[_Dict]) -> tuple[str, list[_Dict]]:
         best = max((_c(r, "startedAt"), _c(r, "updatedAt"), -i) for i, r in enumerate(runs))
@@ -318,7 +318,7 @@ class _Session:
         if not runs:
             return CiReport("branch", "none", branch, "")
         sha, matching = self._newest_runs(runs)
-        checks = self._dedup([self._run_item(i, r) for i, r in enumerate(matching)])
+        checks = self._dedup([self._run_item(r) for r in reversed(matching)])
         st = self._aggregate(checks)
         b_name, flogs = _c(matching[0], "headBranch") or branch, self._logs(st, checks)
         return CiReport("branch", st, b_name, sha, checks=checks, failure_logs=flogs)
@@ -329,7 +329,7 @@ class _Session:
         d = cast(_Dict, raw)
         r = d.get("statusCheckRollup")
         entries = [] if r is None else self._dict_list(r, "gh pr view statusCheckRollup")
-        checks = self._dedup([self._rollup_item(i, e) for i, e in enumerate(entries)])
+        checks = self._dedup([self._rollup_item(e) for e in entries])
         st, b_name = self._aggregate(checks), _c(d, "headRefName") or fb_branch
         sha, num, flogs = _c(d, "headRefOid"), _i(d, "number"), self._logs(st, checks)
         t, u, s = _opt(d, "title"), _opt(d, "url"), _opt(d, "state")
