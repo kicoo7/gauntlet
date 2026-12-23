@@ -106,7 +106,18 @@ PKG_KEYS = (
     "husky",
 )
 # [tool.<name>*], and [tool.black] exactly
-PY_TABLES = ("pytest", "coverage", "ruff", "mypy", "pylint", "pyright", "flake8", "tox")
+PY_TABLES = (
+    "pytest",
+    "coverage",
+    "ruff",
+    "mypy",
+    "pylint",
+    "pyright",
+    "flake8",
+    "tox",
+    "vulture",
+    "deptry",
+)
 RULES_CONFIG = "sgconfig.yml"
 # What only Gauntlet's setup and learn skills write, beside the folders of the custom lint
 # rules, and what setup writes once among the files a developer keeps on changing.
@@ -246,8 +257,9 @@ def _check_table(name: str) -> bool:
 
 def _py_parts(text: str | None) -> dict[str, str] | None:
     """The [tool.pytest*], [tool.coverage*], [tool.ruff*], [tool.mypy*], [tool.pylint*],
-    [tool.pyright*], [tool.flake8*], [tool.tox*] and [tool.black] tables of a pyproject.toml,
-    as canonical JSON by name. None if it does not parse."""
+    [tool.pyright*], [tool.flake8*], [tool.tox*], [tool.vulture*], [tool.deptry*] and
+    [tool.black] tables of a pyproject.toml, as canonical JSON by name. None if it does not
+    parse."""
     if text is None:
         return {}
     try:
