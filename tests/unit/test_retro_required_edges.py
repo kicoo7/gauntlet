@@ -219,3 +219,59 @@ def test_memory_partial_config_uses_all_dataclass_defaults(repo: Repo) -> None:
     assert episodes.handoffs(repo.root, BRANCH) == []
     assert gate_runs.passes(repo.root, BRANCH) == []
     assert records.events(repo.root) == []
+
+
+def test_load_retro_short_circuits_when_either_branch_or_head_is_empty(
+    js_repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    js_repo.story_branch(BRANCH)
+    base = js_repo.git("merge-base", "HEAD", "origin/main").strip()
+    ledger = retro_ledger.ledger_file(js_repo.root)
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_bytes(b"\xff\xfe\n")
+
+    # Case 1: empty branch (detached HEAD) with non-empty head -> must not read corrupt retro.jsonl.
+    js_repo.git("checkout", "--detach", "HEAD")
+    ev_detached = contracts.evidence(js_repo.root, 1, base)
+    assert ev_detached.branch == "" and ev_detached.head != ""
+    assert ev_detached.retro is None and ev_detached.retro_error is None
+
+    # Case 2: non-empty branch with empty head -> must not read corrupt retro.jsonl.
+    js_repo.git("switch", BRANCH)
+    real_try_git = git_ops.try_git
+
+    def _no_rev_parse(*args: str, cwd: Path) -> str | None:
+        if args == ("rev-parse", "HEAD"):
+            return None
+        return real_try_git(*args, cwd=cwd)
+
+    monkeypatch.setattr(git_ops, "try_git", _no_rev_parse)
+    ev_empty_head = contracts.evidence(js_repo.root, 1, base)
+    assert ev_empty_head.branch == BRANCH and ev_empty_head.head == ""
+    assert ev_empty_head.retro is None and ev_empty_head.retro_error is None
+
+
+def test_receipt_at_exact_start_timestamp_satisfies_hooks_review_and_retro(
+    fake_time: FakeTime,
+) -> None:
+    now = state.now()
+    head, base = "a" * 40, "b" * 40
+    gp = GateRun(BRANCH, 1, head, now - 50.0, fast=False, base=base)
+    start_at = now - 20.0
+    events = (
+        Event(start_at, "start", "s", "cr_eq", "gauntlet-code-reviewer", BRANCH, head),
+        Event(
+            start_at,
+            "receipt",
+            "s",
+            "cr_eq",
+            "gauntlet-code-reviewer",
+            BRANCH,
+            head,
+            role="code-reviewer",
+            verdict="approved",
+        ),
+        Event(start_at + 1.0, "stop", "s", "cr_eq", "gauntlet-code-reviewer", BRANCH, head),
+    )
+    ev = _ev("hooks", head, base, events=events, gate_pass=gp, retro=_entry(start_at))
+    assert contracts.check_retro(ev) is None
