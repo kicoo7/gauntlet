@@ -2,6 +2,7 @@ import io
 import json
 import os
 import re
+import shlex
 import signal
 import sys
 from collections.abc import Generator, Sequence
@@ -229,3 +230,56 @@ def test_setup_scan_and_sabotage_emit_all_live_card_progress_updates(
         "Probing slow sabotage checks",
     ]
     assert brand.CLI_PHASES["init-scan"] == "Setup"
+
+
+class _Flushes(io.StringIO):
+    def __init__(self, *, tty: bool = False) -> None:
+        super().__init__()
+        self._tty = tty
+        self.flushed: list[str] = []
+
+    def isatty(self) -> bool:
+        return self._tty
+
+    def flush(self) -> None:
+        self.flushed.append(self.getvalue())
+
+
+def test_flushes_opening_banners_check_output_and_exact_progress_counts(
+    js_repo: Repo, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    folder = tmp_path_factory.mktemp("no-checkout-flush")
+    monkeypatch.chdir(folder)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
+    expected_open = "[GAUNTLET | CLI | no branch - Gate: plan]\n"
+    for style_name in ("plain", "mascot"):
+        monkeypatch.setenv("GAUNTLET_STYLE", style_name)
+        err = _Flushes(tty=True)
+        monkeypatch.setattr(sys, "stderr", err)
+        assert cli.main(["gate", "--only", "plan"]) == 2
+        assert err.flushed[0] == expected_open
+
+    lint_cmd = f"{shlex.quote(sys.executable)} -c " + shlex.quote(
+        "print('lint-flush-detail'); raise SystemExit(1)"
+    )
+    js_repo.write(".gauntlet.json", json.dumps({"commands": {"lint": lint_cmd}}))
+    js_repo.commit("Configure failing lint")
+    js_repo.git("push", "origin", "main")
+    js_repo.story_branch("feat/flush-mutants")
+    monkeypatch.chdir(js_repo.root)
+    settings = config.load(js_repo.root)
+
+    out = _Flushes(tty=False)
+    monkeypatch.setattr(sys, "stdout", out)
+    spy = _LiveSpy(monkeypatch, echo=False)
+    verdict = gate.run(js_repo.root, settings, gate.Options(only="lint"))
+    assert verdict.ok is False
+    assert any("lint-flush-detail\n" in chunk for chunk in out.flushed)
+    assert spy.bodies()[-1] == ("✓ 0 passed · 1 failed",)
+
+    spy.reset()
+    pass_verdict = gate.run(js_repo.root, settings, gate.Options(only="clean-tree"))
+    assert pass_verdict.ok is True
+    assert spy.bodies()[-1] == ("✓ 1 passed · 0 failed",)
