@@ -1462,6 +1462,27 @@ On an interactive coloured terminal, `gauntlet-next` renders a compact Armored C
   - `plain`: single-line `[GAUNTLET | CLI | ...]` strips plus `next:` with zero ANSI, emojis, or live redraws.
 - **Automatic fallbacks:** Non-TTY pipes, `--json`, `gate --hook`, `NO_COLOR`, `TERM=dumb`, and `receipt record` disable ANSI and live redraws automatically. Non-UTF-8 / ASCII terminals degrade rails and emojis to pure ASCII (`U+FE0F`-safe) with zero encoding errors.
 
+## Reporting issues & diagnostics
+
+Found a bug in `gauntlet-next`, a false positive in a gate check, or a recurring pattern surfaced by `gauntlet-next retro`? Open a structured report on GitHub via [the issue template chooser](https://github.com/kicoo7/gauntlet-next/issues/new/choose) using one of two forms:
+
+- **Bug Report** (`.github/ISSUE_TEMPLATE/bug_report.yml`) — CLI crashes, gate check bugs, hook/guard issues, or skill failures.
+- **Gauntlet Retro Finding / Lint-Rule Candidate** (`.github/ISSUE_TEMPLATE/gauntlet_retro_finding.yml`) — `gauntlet-next retro` Metric 1–10 anomalies, Metric 11 lint-rule candidates (`ruff:`, `oxlint:`, `ast-grep:`), or harness bugs.
+
+**For humans and Gauntlet agents:** When a check or tool fails unexpectedly, or after `gauntlet-next retro` drafts an anomaly for user review, gather sanitized diagnostics with these exact commands (note: use `gauntlet-next version`, not a version flag):
+
+| Diagnostic | Command or path |
+|---|---|
+| Gauntlet version | `gauntlet-next version` |
+| Machine-readable gate run | `gauntlet-next gate --json` (or `--fast --json`) |
+| Retro report & Metric 11 candidates | `gauntlet-next retro --json` |
+| Setup freshness snapshot | `gauntlet-next check-freshness --json` |
+| Repo configuration | `.gauntlet.json` |
+| Story & gate logs | `<git-common-dir>/gauntlet/episodes.jsonl`, `<git-common-dir>/gauntlet/retro.jsonl`, `<git-common-dir>/gauntlet/gate-runs.json` (`.git/gauntlet/` in a normal clone) |
+| Host hook & role records | `~/.gauntlet/records/<repo-key>/` |
+
+**Secret redaction:** Never paste API keys, tokens, passwords, private keys, `.env*` files, or unredacted URLs into an issue. Replace sensitive values with `<redacted>` before submitting.
+
 ## Development
 
 Requires Python 3.12 or newer and [uv](https://docs.astral.sh/uv/).
