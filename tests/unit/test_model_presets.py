@@ -14,9 +14,19 @@ PACKAGED = (
     importlib.resources.files("gauntlet.core").joinpath("models.toml").read_text(encoding="utf-8")
 )
 USER_FILE = "~/.gauntlet/models.toml"
-FABLE_MEDIUM = {"model": "claude-fable-5-2", "effort": "medium", "source": "default"}
-OPUS_HIGH = {"model": "claude-opus-5-5", "effort": "high", "source": "default"}
+INHERIT_MEDIUM = {"model": "inherit", "effort": "medium", "source": "inherit"}
+INHERIT_HIGH = {"model": "inherit", "effort": "high", "source": "inherit"}
 ACME = '[families.acme]\nprefix = "acme-"\n[families.acme.review]\nmodel = "acme-big"\n'
+AGY_OVERRIDES = (
+    '[families.claude.plan]\nmodel = "claude-fable-5-2"\neffort = "medium"\n'
+    '[families.claude.plan_review]\nmodel = "claude-fable-5-2"\neffort = "medium"\n'
+    '[families.claude.code]\nmodel = "claude-opus-5-5"\neffort = "high"\n'
+    '[families.claude.review]\nmodel = "claude-opus-5-5"\neffort = "high"\n'
+    '[families.gemini.plan]\nmodel = "gemini-4-carbon"\neffort = "high"\n'
+    '[families.gemini.plan_review]\nmodel = "gemini-4-carbon"\neffort = "high"\n'
+    '[families.gemini.code]\nmodel = "gemini-4-neon"\neffort = "high"\n'
+    '[families.gemini.review]\nmodel = "gemini-4-carbon"\neffort = "high"\n'
+)
 
 
 class Models(Protocol):
@@ -89,10 +99,10 @@ def test_s1_a_claude_session_gets_the_four_required_tiers(run: Models) -> None:
 
     assert list(found) == ["plan", "plan_review", "code", "review"]
     assert found == {
-        "plan": FABLE_MEDIUM,
-        "plan_review": FABLE_MEDIUM,
-        "code": OPUS_HIGH,
-        "review": OPUS_HIGH,
+        "plan": INHERIT_MEDIUM,
+        "plan_review": INHERIT_MEDIUM,
+        "code": INHERIT_HIGH,
+        "review": INHERIT_HIGH,
     }
 
 
@@ -112,39 +122,32 @@ def test_s3_install_agents_gives_the_plan_reviewer_its_own_tier(
     run_cli: RunCli, bin_dir: Path, js_repo: Repo
 ) -> None:
     assert agents(run_cli, bin_dir, js_repo) == {
-        "gauntlet-planner": ("claude-fable-5-2", "medium"),
-        "gauntlet-plan-reviewer": ("claude-fable-5-2", "medium"),
-        "gauntlet-coder": ("claude-opus-5-5", "high"),
-        "gauntlet-code-reviewer": ("claude-opus-5-5", "high"),
+        "gauntlet-planner": ("inherit", "medium"),
+        "gauntlet-plan-reviewer": ("inherit", "medium"),
+        "gauntlet-coder": ("inherit", "high"),
+        "gauntlet-code-reviewer": ("inherit", "high"),
     }
 
 
 def test_s4_gpt_and_gemini_sessions_get_explicit_tiers_for_the_four_roles(run: Models) -> None:
-    def cell(model: str, effort: str) -> dict[str, str]:
-        return {"model": model, "effort": effort, "source": "default"}
-
     gpt = roles(run("--family", "gpt", "--json"))
     gemini = roles(run("--family", "gemini", "--json"))
 
-    assert gpt == {
-        "plan": cell("gpt-6.3-astra", "medium"),
-        "plan_review": cell("gpt-6.3-astra", "medium"),
-        "code": cell("gpt-6.3-astra", "high"),
-        "review": cell("gpt-6.3-astra", "high"),
+    expected = {
+        "plan": INHERIT_MEDIUM,
+        "plan_review": INHERIT_MEDIUM,
+        "code": INHERIT_HIGH,
+        "review": INHERIT_HIGH,
     }
-    assert gemini == {
-        "plan": cell("gemini-4-carbon", "high"),
-        "plan_review": cell("gemini-4-carbon", "high"),
-        "code": cell("gemini-4-neon", "high"),
-        "review": cell("gemini-4-carbon", "high"),
-    }
+    assert gpt == expected
+    assert gemini == expected
 
 
 @pytest.mark.parametrize(
     ("text", "model", "effort"),
     [
         ('[families.claude.review]\nmodel = "own-review"\n', "own-review", "high"),
-        ('[families.claude.review]\neffort = "low"\n', "claude-opus-5-5", "low"),
+        ('[families.claude.review]\neffort = "low"\n', "inherit", "low"),
         ('[families.claude.verifier]\nmodel = "own-review"\n', "own-review", "high"),
     ],
 )
@@ -181,7 +184,7 @@ def test_s5_a_review_override_without_plan_review_still_governs_both_reviewers(
         ),
         (
             '[families.claude.plan_review]\neffort = "low"\n',
-            {"model": "claude-fable-5-2", "effort": "low", "source": "user"},
+            {"model": "inherit", "effort": "low", "source": "user"},
         ),
     ],
 )
@@ -198,9 +201,9 @@ def test_s6_a_developer_sets_plan_review_on_its_own(
     both = roles(run("--family", "claude", "--json"))
 
     assert alone["plan_review"] == plan_review
-    assert alone["review"] == OPUS_HIGH
+    assert alone["review"] == INHERIT_HIGH
     assert both["review"] == {"model": "own-review", "effort": "high", "source": "user"}
-    assert both["plan_review"] == {"model": "claude-fable-5-2", "effort": "low", "source": "user"}
+    assert both["plan_review"] == {"model": "inherit", "effort": "low", "source": "user"}
 
 
 def test_s7_plan_review_of_a_session_without_defaults_keeps_the_session_model(
@@ -240,19 +243,19 @@ def test_s8_check_on_antigravity_reports_the_plan_model_the_host_does_not_list(
     run: Models, home: Path, bin_dir: Path, tmp_path: Path
 ) -> None:
     install_agy(bin_dir, tmp_path)
+    own(home, AGY_OVERRIDES)
 
     failed = run("--check", "--host", "antigravity")
     own(
         home,
-        '[families.claude.plan]\nmodel = "claude-opus-5-5"\n'
-        '[families.claude.plan_review]\nmodel = "claude-opus-5-5"\n',
+        AGY_OVERRIDES.replace("claude-fable-5-2", "claude-opus-5-5"),
     )
     passed = run("--check", "--host", "antigravity")
 
     assert failed.code == 1
     assert failed.out.splitlines() == [
         f"FAIL antigravity: claude {role}: 'claude-fable-5-2-medium' (claude-fable-5-2 at "
-        "medium, source default) is not in the list 'agy models' printed; set another model for "
+        "medium, source user) is not in the list 'agy models' printed; set another model for "
         f"the role in {USER_FILE}"
         for role in ("plan", "plan_review")
     ]
@@ -280,10 +283,10 @@ def test_s10_what_the_presets_do_not_move_stays_as_it_is(run: Models, home: Path
     own(home, '[families.gemini.plan]\neffort = "low"\n')
     changed = roles(run("--family", "gemini", "--json"))
 
-    assert (gpt["plan"]["model"], gpt["plan"]["effort"]) == ("gpt-6.3-astra", "medium")
-    assert (gemini["plan"]["model"], gemini["plan"]["effort"]) == ("gemini-4-carbon", "high")
-    assert (gemini["review"]["model"], gemini["review"]["effort"]) == ("gemini-4-carbon", "high")
-    assert gemini["code"]["model"] == "gemini-4-neon"
+    assert (gpt["plan"]["model"], gpt["plan"]["effort"]) == ("inherit", "medium")
+    assert (gemini["plan"]["model"], gemini["plan"]["effort"]) == ("inherit", "medium")
+    assert (gemini["review"]["model"], gemini["review"]["effort"]) == ("inherit", "high")
+    assert gemini["code"]["model"] == "inherit"
     assert changed["plan"]["effort"] == "low"
     assert changed["code"] == gemini["code"]
     assert changed["review"] == gemini["review"]

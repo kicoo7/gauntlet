@@ -42,16 +42,39 @@ GIVE = (
 )
 NO_LIST = "it has no command that prints its models, so nothing was compared"
 SKIPPED = [f"SKIP {host}: {NO_LIST}" for host in ("claude-code", "codex", "gemini-cli")]
+NO_DEFAULTS_HINT = f"set per-role models in {USER_FILE} to override"
 FABLE = "claude-fable-5-2"
+SAMPLE_CELLS: dict[str, dict[str, dict[str, str]]] = {
+    "claude": {
+        "plan": {"model": "claude-fable-5-2", "effort": "medium"},
+        "plan_review": {"model": "claude-fable-5-2", "effort": "medium"},
+        "code": {"model": "claude-opus-5-5", "effort": "high"},
+        "review": {"model": "claude-opus-5-5", "effort": "high"},
+    },
+    "gpt": {
+        "plan": {"model": "gpt-6.3-astra", "effort": "medium"},
+        "plan_review": {"model": "gpt-6.3-astra", "effort": "medium"},
+        "code": {"model": "gpt-6.3-astra", "effort": "high"},
+        "review": {"model": "gpt-6.3-astra", "effort": "high"},
+    },
+    "gemini": {
+        "plan": {"model": "gemini-4-carbon", "effort": "high"},
+        "plan_review": {"model": "gemini-4-carbon", "effort": "high"},
+        "code": {"model": "gemini-4-neon", "effort": "high"},
+        "review": {"model": "gemini-4-carbon", "effort": "high"},
+    },
+}
+SAMPLE_OVERRIDES = "".join(
+    f'[families.{family}.{role}]\nmodel = "{cell["model"]}"\neffort = "{cell["effort"]}"\n'
+    for family, family_roles in SAMPLE_CELLS.items()
+    for role, cell in family_roles.items()
+)
 NOT_LISTED = [
-    f"FAIL antigravity: claude {role}: '{FABLE}-medium' ({FABLE} at medium, source default) is "
+    f"FAIL antigravity: claude {role}: '{FABLE}-medium' ({FABLE} at medium, source user) is "
     f"not in the list 'agy models' printed; set another model for the role in {USER_FILE}"
     for role in ("plan", "plan_review")
 ]
-LISTED_PLAN = (
-    '[families.claude.plan]\nmodel = "claude-opus-5-5"\n'
-    '[families.claude.plan_review]\nmodel = "claude-opus-5-5"\n'
-)
+LISTED_PLAN = SAMPLE_OVERRIDES.replace("claude-fable-5-2", "claude-opus-5-5")
 
 
 class Models(Protocol):
@@ -91,13 +114,18 @@ def roles(result: Result) -> dict[str, dict[str, Any]]:
 
 
 def default(family: str, role: str) -> dict[str, str]:
-    cell = FAMILIES[family][role]
-    return {"model": cell["model"], "effort": cell["effort"], "source": "default"}
+    _ = family
+    return {"model": "inherit", "effort": BUILT_IN["inherit"][role], "source": "inherit"}
+
+
+def sample_role(family: str, role: str) -> dict[str, str]:
+    cell = SAMPLE_CELLS[family][role]
+    return {"model": cell["model"], "effort": cell["effort"], "source": "user"}
 
 
 def agy_id(family: str, role: str) -> str:
-    """The ID Antigravity lists the role's default model under: the effort is its suffix."""
-    return f"{FAMILIES[family][role]['model']}-{FAMILIES[family][role]['effort']}"
+    """The ID Antigravity lists the role's sample model under: the effort is its suffix."""
+    return f"{SAMPLE_CELLS[family][role]['model']}-{SAMPLE_CELLS[family][role]['effort']}"
 
 
 def install_agy(bin_dir: Path, tmp_path: Path, listed: str | None) -> None:
@@ -122,15 +150,18 @@ def test_a_gemini_session_gets_the_gemini_defaults(run: Models, home: Path) -> N
     assert json.loads(result.out) == {
         "family": "gemini",
         "roles": {
-            "plan": {"model": "gemini-4-carbon", "effort": "high", "source": "default"},
-            "plan_review": {"model": "gemini-4-carbon", "effort": "high", "source": "default"},
-            "code": {"model": "gemini-4-neon", "effort": "high", "source": "default"},
-            "review": {"model": "gemini-4-carbon", "effort": "high", "source": "default"},
+            "plan": {"model": "inherit", "effort": "medium", "source": "inherit"},
+            "plan_review": {"model": "inherit", "effort": "medium", "source": "inherit"},
+            "code": {"model": "inherit", "effort": "high", "source": "inherit"},
+            "review": {"model": "inherit", "effort": "high", "source": "inherit"},
         },
         "notes": [],
     }
     assert result.out.count("\n") == 1
-    assert result.err.splitlines() == [GIVE]
+    assert result.err.splitlines() == [
+        'next: keep the session model for every subagent and say so: the family "gemini" has '
+        f"no default model ({NO_DEFAULTS_HINT})"
+    ]
 
 
 def test_an_override_of_one_model_changes_that_role_only(run: Models, home: Path) -> None:
@@ -164,16 +195,16 @@ def test_a_model_of_no_known_family_keeps_the_session_model_for_every_role(run: 
     }
     assert result.err.splitlines() == [
         "next: keep the session model for every subagent and say so: the prefix of the model "
-        '"mistral-large-3" names no family with defaults (the families with defaults are '
-        f"{', '.join(FAMILIES)})"
+        f'"mistral-large-3" names no family with defaults ({NO_DEFAULTS_HINT})'
     ]
 
 
 def test_check_exits_1_and_names_the_role_the_missing_id_and_the_override_file(
-    run: Models, bin_dir: Path, tmp_path: Path
+    run: Models, home: Path, bin_dir: Path, tmp_path: Path
 ) -> None:
     missing = agy_id("gemini", "code")
-    cell = FAMILIES["gemini"]["code"]
+    cell = SAMPLE_CELLS["gemini"]["code"]
+    own(home, SAMPLE_OVERRIDES)
     install_agy(bin_dir, tmp_path, without(AGY_LIST, missing))
 
     result = run("--check")
@@ -183,7 +214,7 @@ def test_check_exits_1_and_names_the_role_the_missing_id_and_the_override_file(
         *SKIPPED,
         *NOT_LISTED,
         f"FAIL antigravity: gemini code: '{missing}' ({cell['model']} at {cell['effort']}, "
-        "source default) is not in the list 'agy models' printed; set another model for the "
+        "source user) is not in the list 'agy models' printed; set another model for the "
         f"role in {USER_FILE}",
     ]
     assert result.err.splitlines() == [
@@ -210,31 +241,10 @@ def test_the_packaged_file_holds_the_three_families_and_their_prefixes() -> None
 
 
 def test_each_family_has_the_four_tiers_and_no_sonnet_model() -> None:
-    def tiers(family: str) -> dict[str, tuple[str, str]]:
-        return {
-            role: (FAMILIES[family][role]["model"], FAMILIES[family][role]["effort"])
-            for role in ROLES
-        }
-
-    assert {family: tiers(family) for family in FAMILIES} == {
-        "claude": {
-            "plan": ("claude-fable-5-2", "medium"),
-            "plan_review": ("claude-fable-5-2", "medium"),
-            "code": ("claude-opus-5-5", "high"),
-            "review": ("claude-opus-5-5", "high"),
-        },
-        "gpt": {
-            "plan": ("gpt-6.3-astra", "medium"),
-            "plan_review": ("gpt-6.3-astra", "medium"),
-            "code": ("gpt-6.3-astra", "high"),
-            "review": ("gpt-6.3-astra", "high"),
-        },
-        "gemini": {
-            "plan": ("gemini-4-carbon", "high"),
-            "plan_review": ("gemini-4-carbon", "high"),
-            "code": ("gemini-4-neon", "high"),
-            "review": ("gemini-4-carbon", "high"),
-        },
+    assert {family: list(cell) for family, cell in FAMILIES.items()} == {
+        "claude": ["prefix"],
+        "gpt": ["prefix"],
+        "gemini": ["prefix"],
     }
     assert BUILT_IN["inherit"] == {
         "plan": "medium",
@@ -242,11 +252,7 @@ def test_each_family_has_the_four_tiers_and_no_sonnet_model() -> None:
         "code": "high",
         "review": "high",
     }
-    assert all(
-        FAMILIES[family][role]["model"].startswith(FAMILIES[family]["prefix"])
-        for family in FAMILIES
-        for role in ROLES
-    )
+    assert BUILT_IN["hosts"]["claude-code"]["families"] == ["claude"]
     assert "sonnet" not in PACKAGED
 
 
@@ -255,11 +261,12 @@ def test_the_text_output_is_one_line_per_role(run: Models) -> None:
 
     assert result.code == 0
     assert result.out.splitlines() == [
-        f"{role}: model={FAMILIES['claude'][role]['model']} "
-        f"effort={FAMILIES['claude'][role]['effort']} source=default"
-        for role in ROLES
+        f"{role}: model=inherit effort={BUILT_IN['inherit'][role]} source=inherit" for role in ROLES
     ]
-    assert result.err.splitlines() == [GIVE]
+    assert result.err.splitlines() == [
+        'next: keep the session model for every subagent and say so: the family "claude" has '
+        f"no default model ({NO_DEFAULTS_HINT})"
+    ]
 
 
 @pytest.mark.parametrize("family", list(FAMILIES))
@@ -293,7 +300,7 @@ def test_the_longest_matching_prefix_names_the_family(run: Models, home: Path) -
     ("arguments", "family"),
     [
         (["--family", "Claude"], "claude"),
-        (["--model", FAMILIES["gpt"]["plan"]["model"].upper()], "gpt"),
+        (["--model", "GPT-5"], "gpt"),
         (["--family", "GEMINI", "--model", "Gemini-Anything"], "gemini"),
     ],
 )
@@ -430,7 +437,7 @@ def test_a_family_without_defaults_keeps_the_session_model(run: Models) -> None:
     ]
     assert result.err.splitlines() == [
         'next: keep the session model for every subagent and say so: the family "mistral" has '
-        f"no default model (the families with defaults are {', '.join(FAMILIES)})"
+        f"no default model ({NO_DEFAULTS_HINT})"
     ]
 
 
@@ -450,7 +457,7 @@ def test_an_override_of_one_effort_keeps_the_default_model(run: Models, home: Pa
     assert roles(result) == {
         "plan": default("gpt", "plan"),
         "plan_review": default("gpt", "plan_review"),
-        "code": {"model": FAMILIES["gpt"]["code"]["model"], "effort": "low", "source": "user"},
+        "code": {"model": "inherit", "effort": "low", "source": "user"},
         "review": default("gpt", "review"),
     }
 
@@ -519,13 +526,17 @@ def test_a_family_of_the_developer_gets_models_only_where_the_file_sets_them(
 
 
 def test_the_effort_of_a_role_without_a_model_can_be_overridden(run: Models, home: Path) -> None:
-    own(home, '[inherit]\nqa = "low"\n')
+    own(home, '[inherit]\nqa = "low"\n[families.claude.code]\neffort = "high"\n')
 
     result = run("--model", "mistral-large-3", "--json")
 
     assert roles(result)["code"] == {"model": "inherit", "effort": "low", "source": "user"}
     assert roles(result)["plan"] == {"model": "inherit", "effort": "medium", "source": "inherit"}
-    assert roles(run("--family", "claude", "--json"))["code"] == default("claude", "code")
+    assert roles(run("--family", "claude", "--json"))["code"] == {
+        "model": "inherit",
+        "effort": "high",
+        "source": "user",
+    }
 
 
 NO_ROLE = (
@@ -762,8 +773,7 @@ def test_a_text_of_up_to_500_characters_is_shown(run: Models, length: int, shown
     assert result.code == 0
     assert result.next_lines == [
         f"next: keep the session model for every subagent and say so: the prefix of the model "
-        f"{shown} names no family with defaults (the families with defaults are "
-        f"{', '.join(FAMILIES)})"
+        f"{shown} names no family with defaults ({NO_DEFAULTS_HINT})"
     ]
 
 
@@ -871,15 +881,18 @@ def runs(host: str, family: str) -> bool:
     ],
 )
 def test_a_host_gets_each_role_of_a_family_it_runs_in_its_own_form(
-    run: Models, family: str, host: str, form: dict[str, str]
+    run: Models, home: Path, family: str, host: str, form: dict[str, str]
 ) -> None:
+    own(home, SAMPLE_OVERRIDES)
     result = run("--family", family, "--host", host, "--json")
 
     assert result.code == 0
     assert roles(result) == {
         role: {
-            **default(family, role),
-            "host": {key: value.format(**FAMILIES[family][role]) for key, value in form.items()},
+            **sample_role(family, role),
+            "host": {
+                key: value.format(**SAMPLE_CELLS[family][role]) for key, value in form.items()
+            },
         }
         for role in ROLES
     }
@@ -901,28 +914,38 @@ def test_the_only_host_that_names_its_families_does_not_run_gpt() -> None:
         (host, family) for host, _ in HOST_FORMS for family in FAMILIES if not runs(host, family)
     ]
 
-    assert not_run == [("antigravity", "gpt")]
+    assert not_run == [
+        ("claude-code", "gpt"),
+        ("claude-code", "gemini"),
+        ("antigravity", "gpt"),
+    ]
 
 
-def test_a_host_gives_no_form_for_a_family_it_does_not_run_and_says_so(run: Models) -> None:
+def test_a_host_gives_no_form_for_a_family_it_does_not_run_and_says_so(
+    run: Models, home: Path
+) -> None:
+    own(home, SAMPLE_OVERRIDES)
     result = run("--family", "gpt", "--host", "antigravity", "--json")
 
     assert result.code == 0
     assert json.loads(result.out) == {
         "family": "gpt",
-        "roles": {role: {**default("gpt", role), "host": None} for role in ROLES},
+        "roles": {role: {**sample_role("gpt", role), "host": None} for role in ROLES},
         "notes": [NOT_RUN],
     }
     assert result.err.splitlines() == [KEEP_ON_ANTIGRAVITY]
 
 
-def test_the_text_output_gives_no_form_for_a_family_the_host_does_not_run(run: Models) -> None:
+def test_the_text_output_gives_no_form_for_a_family_the_host_does_not_run(
+    run: Models, home: Path
+) -> None:
+    own(home, SAMPLE_OVERRIDES)
     result = run("--model", f"{FAMILIES['gpt']['prefix']}anything", "--host", "antigravity")
 
     assert result.out.splitlines() == [
         *(
-            f"{role}: model={FAMILIES['gpt'][role]['model']} "
-            f"effort={FAMILIES['gpt'][role]['effort']} source=default"
+            f"{role}: model={SAMPLE_CELLS['gpt'][role]['model']} "
+            f"effort={SAMPLE_CELLS['gpt'][role]['effort']} source=user"
             for role in ROLES
         ),
         f"note: {NOT_RUN}",
@@ -947,22 +970,24 @@ def test_a_family_without_defaults_on_a_host_that_does_not_run_it_keeps_the_sess
     ]
     assert result.err.splitlines() == [
         'next: keep the session model for every subagent and say so: the family "mistral" has '
-        f"no default model (the families with defaults are {', '.join(FAMILIES)})"
+        f"no default model ({NO_DEFAULTS_HINT})"
     ]
 
 
 def test_a_developer_names_the_families_a_host_runs(run: Models, home: Path) -> None:
-    own(home, '[hosts.codex]\nfamilies = ["GPT"]\n')
+    own(home, SAMPLE_OVERRIDES + '[hosts.codex]\nfamilies = ["GPT"]\n')
 
     runs_it = run("--family", "gpt", "--host", "codex", "--json")
     does_not = run("--family", "claude", "--host", "codex", "--json")
 
     assert roles(runs_it)["code"]["host"] == {
-        "model": FAMILIES["gpt"]["code"]["model"],
-        "model_reasoning_effort": FAMILIES["gpt"]["code"]["effort"],
+        "model": SAMPLE_CELLS["gpt"]["code"]["model"],
+        "model_reasoning_effort": SAMPLE_CELLS["gpt"]["code"]["effort"],
     }
     assert json.loads(runs_it.out)["notes"] == []
-    assert roles(does_not) == {role: {**default("claude", role), "host": None} for role in ROLES}
+    assert roles(does_not) == {
+        role: {**sample_role("claude", role), "host": None} for role in ROLES
+    }
     assert json.loads(does_not.out)["notes"] == [
         "codex does not run the models of the family claude (it runs gpt): its subagents keep "
         "the session model"
@@ -973,7 +998,8 @@ def test_the_hosts_of_the_packaged_file_are_the_four_with_a_known_form() -> None
     assert list(BUILT_IN["hosts"]) == [host for host, _ in HOST_FORMS]
 
 
-def test_a_host_without_an_effort_setting_says_so(run: Models) -> None:
+def test_a_host_without_an_effort_setting_says_so(run: Models, home: Path) -> None:
+    own(home, SAMPLE_OVERRIDES)
     note = "gemini-cli has no effort setting: give a subagent its model only"
 
     as_json = run("--family", "gemini", "--host", "gemini-cli", "--json")
@@ -982,9 +1008,9 @@ def test_a_host_without_an_effort_setting_says_so(run: Models) -> None:
     assert json.loads(as_json.out)["notes"] == [note]
     assert as_text.out.splitlines() == [
         *(
-            f"{role}: model={FAMILIES['gemini'][role]['model']} "
-            f"effort={FAMILIES['gemini'][role]['effort']} source=default | gemini-cli: "
-            f"model={FAMILIES['gemini'][role]['model']}"
+            f"{role}: model={SAMPLE_CELLS['gemini'][role]['model']} "
+            f"effort={SAMPLE_CELLS['gemini'][role]['effort']} source=user | gemini-cli: "
+            f"model={SAMPLE_CELLS['gemini'][role]['model']}"
             for role in ROLES
         ),
         f"note: {note}",
@@ -993,16 +1019,18 @@ def test_a_host_without_an_effort_setting_says_so(run: Models) -> None:
 
 @pytest.mark.parametrize("host", ["claude-code", "codex", "antigravity"])
 def test_a_host_that_takes_the_effort_has_no_note(run: Models, host: str) -> None:
-    assert json.loads(run("--family", "gemini", "--host", host, "--json").out)["notes"] == []
+    assert json.loads(run("--family", "claude", "--host", host, "--json").out)["notes"] == []
 
 
-def test_the_text_output_names_the_settings_of_the_host(run: Models) -> None:
+def test_the_text_output_names_the_settings_of_the_host(run: Models, home: Path) -> None:
+    own(home, SAMPLE_OVERRIDES)
     result = run("--family", "gpt", "--host", "codex")
 
     assert result.out.splitlines() == [
-        f"{role}: model={FAMILIES['gpt'][role]['model']} effort={FAMILIES['gpt'][role]['effort']} "
-        f"source=default | codex: model={FAMILIES['gpt'][role]['model']} "
-        f"model_reasoning_effort={FAMILIES['gpt'][role]['effort']}"
+        f"{role}: model={SAMPLE_CELLS['gpt'][role]['model']} "
+        f"effort={SAMPLE_CELLS['gpt'][role]['effort']} "
+        f"source=user | codex: model={SAMPLE_CELLS['gpt'][role]['model']} "
+        f"model_reasoning_effort={SAMPLE_CELLS['gpt'][role]['effort']}"
         for role in ROLES
     ]
 
@@ -1048,22 +1076,22 @@ def test_an_unknown_host_exits_2_and_lists_the_known_ones(
 
 
 def test_a_developer_adds_a_host_in_the_override_file(run: Models, home: Path) -> None:
-    own(home, '[hosts.cursor]\nmodel = "agent_model"\neffort_suffix = "@"\n')
+    own(home, SAMPLE_OVERRIDES + '[hosts.cursor]\nmodel = "agent_model"\neffort_suffix = "@"\n')
 
     result = run("--family", "claude", "--host", "cursor", "--json")
 
-    cell = FAMILIES["claude"]["code"]
+    cell = SAMPLE_CELLS["claude"]["code"]
     assert roles(result)["code"]["host"] == {"agent_model": f"{cell['model']}@{cell['effort']}"}
     assert json.loads(result.out)["notes"] == []
 
 
 def test_the_case_of_a_host_name_counts(run: Models, home: Path) -> None:
-    own(home, '[hosts.Cursor]\nmodel = "agent_model"\n')
+    own(home, SAMPLE_OVERRIDES + '[hosts.Cursor]\nmodel = "agent_model"\n')
 
     known = run("--family", "claude", "--host", "Cursor", "--json")
     unknown = run("--family", "claude", "--host", "cursor", "--json")
 
-    assert roles(known)["code"]["host"] == {"agent_model": FAMILIES["claude"]["code"]["model"]}
+    assert roles(known)["code"]["host"] == {"agent_model": SAMPLE_CELLS["claude"]["code"]["model"]}
     assert unknown.code == 2
     assert "the hosts are claude-code, codex, gemini-cli, antigravity, Cursor" in unknown.err
 
@@ -1088,8 +1116,9 @@ def test_check_passes_when_the_host_lists_every_model_of_the_families_it_runs(
 
 
 def test_check_names_every_role_whose_model_is_missing(
-    run: Models, bin_dir: Path, tmp_path: Path
+    run: Models, home: Path, bin_dir: Path, tmp_path: Path
 ) -> None:
+    own(home, SAMPLE_OVERRIDES)
     missing = agy_id("claude", "code")
     install_agy(bin_dir, tmp_path, without(AGY_LIST, missing))
 
@@ -1108,8 +1137,9 @@ def test_check_names_every_role_whose_model_is_missing(
 
 
 def test_check_looks_up_the_whole_id_and_not_a_part_of_one(
-    run: Models, bin_dir: Path, tmp_path: Path
+    run: Models, home: Path, bin_dir: Path, tmp_path: Path
 ) -> None:
+    own(home, SAMPLE_OVERRIDES)
     wanted = agy_id("gemini", "code")
     listed = AGY_LIST.replace(f"{wanted}\t", f"{wanted}-preview\tPreview\nlabel\t{wanted} ")
     install_agy(bin_dir, tmp_path, listed)
@@ -1527,7 +1557,10 @@ def test_check_compares_the_models_of_the_override_file(
     run: Models, home: Path, bin_dir: Path, tmp_path: Path
 ) -> None:
     install_agy(bin_dir, tmp_path, AGY_LIST)
-    own(home, '[families.gemini.code]\nmodel = "own-model"\n')
+    own(
+        home,
+        SAMPLE_OVERRIDES.replace('model = "gemini-4-neon"', 'model = "own-model"'),
+    )
 
     result = run("--check", "--host", "antigravity")
 
@@ -1543,7 +1576,13 @@ def test_check_passes_once_an_override_replaces_the_missing_model(
     run: Models, home: Path, bin_dir: Path, tmp_path: Path
 ) -> None:
     install_agy(bin_dir, tmp_path, without(AGY_LIST, agy_id("gemini", "code")))
-    own(home, f'{LISTED_PLAN}[families.gemini.code]\neffort = "medium"\n')
+    own(
+        home,
+        LISTED_PLAN.replace(
+            '[families.gemini.code]\nmodel = "gemini-4-neon"\neffort = "high"\n',
+            '[families.gemini.code]\nmodel = "gemini-4-neon"\neffort = "medium"\n',
+        ),
+    )
 
     result = run("--check", "--host", "antigravity")
 
@@ -1555,7 +1594,10 @@ def test_check_compares_every_family_on_a_host_that_names_none(
     run: Models, home: Path, bin_dir: Path, tmp_path: Path
 ) -> None:
     install_agy(bin_dir, tmp_path, AGY_LIST)
-    own(home, '[hosts.other]\nmodel = "model"\nmodels_command = ["agy", "models"]\n')
+    own(
+        home,
+        SAMPLE_OVERRIDES + '[hosts.other]\nmodel = "model"\nmodels_command = ["agy", "models"]\n',
+    )
 
     result = run("--check", "--host", "other")
 
@@ -1565,7 +1607,7 @@ def test_check_compares_every_family_on_a_host_that_names_none(
         f"{family} {role}"
         for family in FAMILIES
         for role in ROLES
-        if FAMILIES[family][role]["model"] not in listed
+        if SAMPLE_CELLS[family][role]["model"] not in listed
     ]
     assert "gpt plan" in result.out
 
@@ -1574,7 +1616,7 @@ def test_check_takes_the_families_of_a_host_in_any_case(
     run: Models, home: Path, bin_dir: Path, tmp_path: Path
 ) -> None:
     install_agy(bin_dir, tmp_path, AGY_LIST)
-    own(home, '[hosts.antigravity]\nfamilies = ["Gemini"]\n')
+    own(home, SAMPLE_OVERRIDES + '[hosts.antigravity]\nfamilies = ["Gemini"]\n')
 
     result = run("--check", "--host", "antigravity")
 
@@ -1604,7 +1646,7 @@ def test_check_names_both_what_is_missing_and_what_could_not_be_read(
 ) -> None:
     install_agy(bin_dir, tmp_path, without(AGY_LIST, agy_id("gemini", "code")))
     add_script(bin_dir, "other-host", "exit 4")
-    own(home, '[hosts.other]\nmodels_command = ["other-host", "--list"]\n')
+    own(home, SAMPLE_OVERRIDES + '[hosts.other]\nmodels_command = ["other-host", "--list"]\n')
 
     result = run("--check")
 
@@ -1667,7 +1709,11 @@ def test_a_repository_cannot_pin_a_model(js_repo: Repo, run_cli: RunCli) -> None
 
 
 def test_no_other_file_of_the_tool_or_its_skills_names_a_default_model() -> None:
-    named = {FAMILIES[family][role]["model"] for family in FAMILIES for role in ROLES}
+    named = {
+        value
+        for key, value in models.load().values.items()
+        if key[0] == "families" and key[-1] == "model" and isinstance(value, str)
+    }
     files = [
         *(ROOT / "src").rglob("*.py"),
         *(path for path in (ROOT / "skills").rglob("*") if path.is_file()),
@@ -1682,6 +1728,7 @@ def test_no_other_file_of_the_tool_or_its_skills_names_a_default_model() -> None
     ]
 
     assert len(files) > 30
+    assert named == set()
     assert naming == []
 
 
@@ -1696,7 +1743,7 @@ def test_the_wheel_holds_the_models_file_and_the_installed_command_reads_it(
         pytest.skip("uv is not installed, so no wheel was built")
     site = tmp_path / "site"
     uv(UV, "build", "--wheel", "--out-dir", str(tmp_path), str(ROOT))
-    (wheel,) = tmp_path.glob("gauntlet-*.whl")
+    (wheel,) = tmp_path.glob("gauntlet_loop-*.whl")
     target = ["--python", sys.executable, "--target", str(site)]
     uv(UV, "pip", "install", "--no-deps", *target, str(wheel))
     command = (
