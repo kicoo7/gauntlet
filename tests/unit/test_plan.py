@@ -674,8 +674,47 @@ def test_hash_v2_matches_sorted_canonical_json_payload() -> None:
             "scenarios": [astuple(item) for item in found.scenarios],
             "parts": [astuple(item) for item in found.parts],
             "tasks": [astuple(item) for item in found.tasks],
+            "sections": sorted(found.sections),
+            "boundaries": list(found.boundaries),
+            "ledger": list(found.ledger),
         },
     }
     expected = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 
     assert found.content_hash == expected
+
+
+def test_hash_v2_changes_when_ledger_heading_is_indented_into_tasks() -> None:
+    base = (
+        LONG_PLAN
+        + "\n## Plan Review Ledger\n"
+        + "| ID | Reviewer | Issue | Status | Resolution |\n"
+        + "|---|---|---|---|---|\n"
+        + "| R1-1 | reviewer-1 | Gap | ADDRESSED | Fixed |\n"
+    )
+    indented = base.replace("\n## Plan Review Ledger\n", "\n ## Plan Review Ledger\n", 1)
+
+    orig, forged = parse(base), parse(indented)
+
+    assert "ledger" in orig.sections
+    assert "ledger" not in forged.sections
+    assert forged.ledger == ()
+    assert forged.content_hash != orig.content_hash
+
+
+def test_hash_v2_changes_when_ledger_lines_move_into_gherkin_fence_under_notes() -> None:
+    ledger_lines = (
+        "## Plan Review Ledger\n"
+        "| ID | Reviewer | Issue | Status | Resolution |\n"
+        "|---|---|---|---|---|\n"
+        "| R1-1 | reviewer-1 | Gap | ADDRESSED | Fixed |\n"
+    )
+    base = LONG_PLAN + "\n" + ledger_lines
+    fenced = LONG_PLAN + "\n## Notes\n```gherkin\n" + ledger_lines + "```\n"
+
+    orig, forged = parse(base), parse(fenced)
+
+    assert "ledger" in orig.sections
+    assert "ledger" not in forged.sections
+    assert forged.ledger == ()
+    assert forged.content_hash != orig.content_hash

@@ -246,10 +246,12 @@ def _hashed_lines(lines: Sequence[tuple[str, str, str]]) -> list[str]:
 
 def _hash(
     lines: Sequence[str],
-    found_scenarios: Sequence[Scenario],
-    parts: Sequence[Part],
-    tasks: Sequence[Task],
+    sections: frozenset[str],
+    parsed: tuple[Sequence[Scenario], Sequence[Part], Sequence[Task]],
+    loops: tuple[Sequence[str], Sequence[str]],
 ) -> str:
+    found_scenarios, parts, tasks = parsed
+    boundaries, ledger = loops
     payload = {
         "v": 2,
         "lines": list(lines),
@@ -257,6 +259,9 @@ def _hash(
             "scenarios": [astuple(item) for item in found_scenarios],
             "parts": [astuple(item) for item in parts],
             "tasks": [astuple(item) for item in tasks],
+            "sections": sorted(sections),
+            "boundaries": list(boundaries),
+            "ledger": list(ledger),
         },
     }
     encoded = json.dumps(payload, sort_keys=True).encode("utf-8", "surrogatepass")
@@ -269,19 +274,24 @@ def parse(text: str) -> Plan:
     and parsed structure."""
     lines = list(_sectioned(text))
     branch = _BRANCH.search(text)
+    sections = frozenset(section for section, _, _ in lines if section)
     found_scenarios = tuple(scenarios(text))
     parts, tasks = _parts_and_tasks(
         line for section, where, line in lines if section == "tasks" and where == "prose"
     )
+    boundaries, ledger = _section_body(lines, "boundaries"), _section_body(lines, "ledger")
+    digest = _hash(
+        _hashed_lines(lines), sections, (found_scenarios, parts, tasks), (boundaries, ledger)
+    )
     return Plan(
-        branch=branch[1].strip() if branch else None,
-        sections=frozenset(section for section, _, _ in lines if section),
-        scenarios=found_scenarios,
-        parts=parts,
-        tasks=tasks,
-        content_hash=_hash(_hashed_lines(lines), found_scenarios, parts, tasks),
-        boundaries=_section_body(lines, "boundaries"),
-        ledger=_section_body(lines, "ledger"),
+        branch[1].strip() if branch else None,
+        sections,
+        found_scenarios,
+        parts,
+        tasks,
+        digest,
+        boundaries,
+        ledger,
     )
 
 

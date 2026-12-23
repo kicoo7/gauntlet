@@ -22,7 +22,7 @@ _B_HEAD = ("Trigger", "Boundary", "Spike")
 _L_HEAD = ("ID", "Reviewer", "Issue", "Status", "Resolution")
 _TRIG = {str(k): k for k in TRIGGERS}
 _SEP = re.compile(r"^:?-+:?$")
-_ROW_ID = re.compile(r"^R([1-9]\d*)-([1-9]\d*)$")
+_ROW_ID = re.compile(r"^R([1-9][0-9]*)-([1-9][0-9]*)$")
 _REVIEWERS = frozenset(("reviewer-1", "reviewer-2"))
 _STATUSES = frozenset(("ADDRESSED", "CLOSED"))
 

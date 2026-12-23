@@ -456,3 +456,19 @@ def test_ledger_row_label_uses_id_when_present_and_quoted_line_when_empty() -> N
         "Plan Review Ledger row '| | reviewer-1 | Issue | ADDRESSED | Fixed |' "
         "has malformed ID '': must match R<round>-<n>"
     ]
+
+
+@pytest.mark.parametrize("bad_id", ["R1-1\u0660", "R\u0661-1"])
+def test_ledger_rejects_non_ascii_digits_in_row_id(bad_id: str) -> None:
+    plan = parse(
+        _with_ledger(
+            "| ID | Reviewer | Issue | Status | Resolution |\n"
+            "|---|---|---|---|---|\n"
+            f"| {bad_id} | reviewer-1 | Issue | ADDRESSED | Fixed |"
+        )
+    )
+
+    assert ledger(plan) == ()
+    assert problems(plan) == [
+        f"Plan Review Ledger row {bad_id} has malformed ID '{bad_id}': must match R<round>-<n>"
+    ]
