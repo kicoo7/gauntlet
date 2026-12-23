@@ -1,17 +1,22 @@
 """Strictly read-only role-scoped recall over `.gauntlet/memory/`."""
 
 import re
+import shlex
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from gauntlet.core import git_ops
 from gauntlet.core.errors import UsageError
-from gauntlet.memory import repo_memory
+from gauntlet.gate.protocol import plan as plan_file
+from gauntlet.memory import episodes, repo_memory, story
 from gauntlet.memory.repo_memory import ChurnAlert, CompactedEpisode
 
 ROLES = ("planner", "plan-reviewer", "coder", "code-reviewer")
 DEFAULT_ROLE = "planner"
 DEFAULT_LIMIT = 3
+CONTEXT_CAP = 8000
 TAGS = ("[CHURN-ALERT]", "[ARCHITECTURE]", "[CONSTRAINT]", "[PITFALL]", "[GRADUATED]")
 ROLE_SECTIONS: dict[str, tuple[str, ...]] = {
     "planner": ("[CHURN-ALERT]", "[ARCHITECTURE]", "[CONSTRAINT]", "[PITFALL]"),
@@ -196,3 +201,99 @@ def format_recall(result: RecallResult) -> str:
     if result.episodes:
         blocks.append(_episodes_block(result.episodes))
     return "\n\n".join(blocks)
+
+
+def _story_branch(root: Path) -> str | None:
+    try:
+        return story.key(root)[0]
+    except UsageError:
+        return git_ops.current_branch(root)
+
+
+def _plan_change_files(root: Path, branch: str | None) -> tuple[str, ...]:
+    found = plan_file.read(root, branch)
+    if not isinstance(found, plan_file.Plan):
+        return ()
+    return tuple(dict.fromkeys(path for task in found.tasks for path in task.change))
+
+
+def _effective_paths(
+    root: Path, role: str, paths: Sequence[str] | None, branch: str | None
+) -> tuple[str, ...]:
+    if role not in INCLUDE_EPISODES:
+        return ()
+    given = _norm_queries(paths) if paths else ()
+    return given or _plan_change_files(root, branch)
+
+
+def _branch_items(root: Path, branch: str) -> list[episodes.Entry]:
+    return [item for item in episodes.read_all(root) if item.branch == branch]
+
+
+def _story_units(root: Path, role: str, branch: str | None) -> list[tuple[str, str]]:
+    if role not in INCLUDE_EPISODES or branch is None:
+        return []
+    lines = episodes.digest(_branch_items(root, branch), sys.maxsize)
+    return _block_units(lines, "## Story Episodes")
+
+
+def _block_units(lines: Sequence[str], heading: str | None = None) -> list[tuple[str, str]]:
+    if not lines:
+        return []
+    first = f"{heading}\n{lines[0]}" if heading else lines[0]
+    return [("\n\n", first), *(("\n", line) for line in lines[1:])]
+
+
+def _append_unit(out: str, sep: str, text: str) -> str:
+    return f"{out}{sep}{text}" if out else text
+
+
+def _join_units(units: Sequence[tuple[str, str]]) -> str:
+    out = ""
+    for sep, text in units:
+        out = _append_unit(out, sep, text)
+    return out
+
+
+def _fit_prefix(units: Sequence[tuple[str, str]], budget: int) -> str:
+    out = ""
+    for sep, text in units:
+        cand = _append_unit(out, sep, text)
+        if len(cand) > budget:
+            break
+        out = cand
+    return out
+
+
+def _more_line(role: str, paths: Sequence[str]) -> str:
+    cmd = shlex.join(["gauntlet-next", "memory", "recall", "--role", role, *paths, "--context"])
+    return f"(more: {cmd})"
+
+
+def _pack(units: Sequence[tuple[str, str]], limit: int, more: str) -> str:
+    whole = _join_units(units)
+    if len(whole) <= limit:
+        return whole
+    out = _fit_prefix(units, limit - len(more) - 2)
+    if out:
+        return f"{out}\n\n{more}"
+    return more if len(more) <= limit else ""
+
+
+def for_role(
+    root: Path,
+    role: str,
+    paths: Sequence[str] | None = None,
+    *,
+    limit: int = CONTEXT_CAP,
+) -> str:
+    branch = _story_branch(root)
+    used_paths = _effective_paths(root, role, paths, branch)
+    result = recall(root, role=role, paths=used_paths)
+    units: list[tuple[str, str]] = [("\n\n", body) for _, body in result.sections]
+    units.extend(_block_units([alert.message for alert in result.alerts]))
+    units.extend(
+        _block_units([_format_episode(ep) for ep in result.episodes], "## Matching Episodes")
+    )
+    units.extend(_story_units(root, role, branch))
+    return _pack(units, limit, _more_line(role, used_paths))

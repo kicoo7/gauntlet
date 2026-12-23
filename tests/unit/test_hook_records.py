@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -10,7 +11,7 @@ from gauntlet.agents.shared import records
 from gauntlet.agents.shared.records import Event
 from gauntlet.core.errors import UsageError
 from gauntlet.gate.protocol import plan
-from gauntlet.memory import story
+from gauntlet.memory import recall, repo_memory, story
 from tests.conftest import Repo, RunCli
 from tests.hook_calls import as_main_agent, guard, own_home, payload
 from tests.stories import approve, plan_text, write_plan
@@ -253,3 +254,85 @@ def test_a_branch_without_a_default_branch_to_start_from_records_nothing(
     guard(run_cli, monkeypatch, payload("post-tool-use", js_repo.root), js_repo.root)
     assert records.events(js_repo.root) == []
     assert records.last_head(js_repo.root, "feat/cart") is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        UsageError("corrupt memory"),
+        OSError("disk error"),
+        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad byte"),
+    ],
+)
+def test_subagent_start_suppresses_context_errors_and_still_records_start(
+    js_repo: Repo,
+    run_cli: RunCli,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    js_repo.story_branch()
+
+    def _fail(*_args: object, **_kwargs: object) -> str:
+        raise error
+
+    monkeypatch.setattr(recall, "for_role", _fail)
+    sent = payload("subagent-start", js_repo.root, agent_type="gauntlet-planner")
+    result = guard(run_cli, monkeypatch, sent, js_repo.root)
+    assert (result.code, result.out, result.err) == (0, "", "next: go on\n")
+    [event] = records.events(js_repo.root)
+    assert (event.kind, event.agent_type) == ("start", "gauntlet-planner")
+
+
+def test_subagent_start_handle_answers_go_on_and_prints_context_json(
+    js_repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    js_repo.story_branch()
+    lessons = repo_memory.lessons_file(js_repo.root)
+    lessons.parent.mkdir(parents=True, exist_ok=True)
+    lessons.write_text("## [PITFALL] Traps\n- watch out\n", encoding="utf-8")
+    sent = payload("subagent-start", js_repo.root, agent_type="gauntlet-coder")
+    assert guard_module.handle(sent) == (0, "", "go on")
+    out = capsys.readouterr().out
+    parsed = json.loads(out)
+    assert parsed == {
+        "hookSpecificOutput": {
+            "hookEventName": "SubagentStart",
+            "additionalContext": "## [PITFALL] Traps\n- watch out",
+        }
+    }
+    [event] = records.events(js_repo.root)
+    assert (event.kind, event.agent_type) == ("start", "gauntlet-coder")
+
+
+def test_receipt_event_records_none_without_plan_and_tracks_plan_hash_after_rename(
+    js_repo: Repo, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    js_repo.story_branch()
+    sent = payload(
+        "post-tool-use",
+        js_repo.root,
+        agent_type="gauntlet-plan-reviewer",
+        tool_name="Bash",
+        tool_input={
+            "command": (
+                "gauntlet-next receipt record --role plan-reviewer --verdict approved"
+                " --session r1 --summary ok"
+            )
+        },
+    )
+    assert guard(run_cli, monkeypatch, sent, js_repo.root).code == 0
+    receipts = [e for e in records.events(js_repo.root) if e.kind == "receipt"]
+    assert [e.plan_hash for e in receipts] == [None]
+
+    scenario = "  Scenario: S1 — adds discount\n    Given a cart\n    When total runs\n    Then 2\n"
+    text = plan_text(scenario, ["src/cart.test.ts"], ["src/cart.ts"])
+    write_plan(js_repo, text)
+    js_repo.write("src/cart.ts", "export const x = 1;\n")
+    commit = js_repo.commit("Start")
+    expected = plan.parse(text).content_hash
+    approve(js_repo, planHash=expected, commit=commit)
+    js_repo.git("branch", "-m", "feat/cart-v2")
+
+    assert guard(run_cli, monkeypatch, sent, js_repo.root).code == 0
+    receipts = [e for e in records.events(js_repo.root) if e.kind == "receipt"]
+    assert [e.plan_hash for e in receipts] == [None, expected]
