@@ -376,3 +376,83 @@ def test_missing_and_problems_on_absent_and_present_sections() -> None:
     )
     assert missing(both) == []
     assert problems(both) == []
+
+
+def test_single_row_boundaries_table_has_no_problems() -> None:
+    plan = parse(
+        _with_boundaries(
+            "| Trigger | Boundary | Spike |\n|---|---|---|\n| 1 | Hook schema | `probe-hook` |"
+        )
+    )
+
+    assert problems(plan) == []
+    assert boundaries(plan) == (Boundary(1, "Hook schema", "probe-hook"),)
+
+
+def test_table_rows_rejects_bad_header_or_bad_separator_even_with_valid_rows() -> None:
+    bad_b_header = parse(
+        _with_boundaries(
+            "| Wrong | Header | Here |\n|---|---|---|\n| 1 | Hook schema | `probe-hook` |"
+        )
+    )
+    bad_b_sep = parse(
+        _with_boundaries(
+            "| Trigger | Boundary | Spike |\n| x | y | z |\n| 1 | Hook schema | `probe-hook` |"
+        )
+    )
+    bad_l_header = parse(
+        _with_ledger(
+            "| Wrong | H | I | S | R |\n|---|---|---|---|---|\n"
+            "| R1-1 | reviewer-1 | Gap | ADDRESSED | Fixed |"
+        )
+    )
+    bad_l_sep = parse(
+        _with_ledger(
+            "| ID | Reviewer | Issue | Status | Resolution |\n| a | b | c | d | e |\n"
+            "| R1-1 | reviewer-1 | Gap | ADDRESSED | Fixed |"
+        )
+    )
+
+    assert boundaries(bad_b_header) == ()
+    assert boundaries(bad_b_sep) == ()
+    assert ledger(bad_l_header) == ()
+    assert ledger(bad_l_sep) == ()
+
+
+@pytest.mark.parametrize(
+    "broken_row",
+    [
+        "| 1 | Hook schema | `probe-hook`x",
+        "x1 | Hook schema | `probe-hook` |",
+    ],
+)
+def test_cells_requires_both_leading_and_trailing_pipes(broken_row: str) -> None:
+    plan = parse(_with_boundaries(f"| Trigger | Boundary | Spike |\n|---|---|---|\n{broken_row}"))
+
+    assert boundaries(plan) == ()
+    assert problems(plan) == [
+        f"External Boundaries & Spike Check line '{broken_row}' is not a 3-column table row"
+    ]
+
+
+def test_ledger_row_label_uses_id_when_present_and_quoted_line_when_empty() -> None:
+    with_id = parse(
+        _with_ledger(
+            "| ID | Reviewer | Issue | Status | Resolution |\n"
+            "|---|---|---|---|---|\n"
+            "| R1-1 | reviewer-3 | Issue | ADDRESSED | Fixed |"
+        )
+    )
+    without_id = parse(
+        _with_ledger(
+            "| ID | Reviewer | Issue | Status | Resolution |\n"
+            "|---|---|---|---|---|\n"
+            "|   | reviewer-1 | Issue | ADDRESSED | Fixed |"
+        )
+    )
+
+    assert problems(with_id) == ["Plan Review Ledger row R1-1 has unknown Reviewer 'reviewer-3'"]
+    assert problems(without_id) == [
+        "Plan Review Ledger row '| | reviewer-1 | Issue | ADDRESSED | Fixed |' "
+        "has malformed ID '': must match R<round>-<n>"
+    ]

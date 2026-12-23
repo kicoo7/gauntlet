@@ -1,3 +1,6 @@
+import hashlib
+import json
+from dataclasses import astuple
 from pathlib import Path
 
 import pytest
@@ -640,3 +643,39 @@ def test_hash_v2_changes_when_boundary_or_ledger_text_changes() -> None:
         parse(base.replace("internal repo only", "local only")).content_hash
         != parse(base).content_hash
     )
+
+
+def test_hash_v2_matches_sorted_canonical_json_payload() -> None:
+    text = (
+        "# Plan: Canonical\n\n"
+        "## 1. Problem & Goal\nIgnored.\n\n"
+        "## 2. Gherkin Scenarios\n"
+        "```gherkin\nScenario: S1 — works\n```\n\n"
+        "## 3. Tasks\n"
+        "<details>\n<summary><strong>TASK-01</strong> · [S1] · Do</summary>\n"
+        "- **Change:** `tests/a.py`\n</details>\n"
+    )
+    found = parse(text)
+    expected_lines = [
+        "## 2. Gherkin Scenarios",
+        "```gherkin",
+        "Scenario: S1 — works",
+        "```",
+        "## 3. Tasks",
+        "<details>",
+        "<summary><strong>TASK-01</strong> · [S1] · Do</summary>",
+        "- **Change:** `tests/a.py`",
+        "</details>",
+    ]
+    payload = {
+        "v": 2,
+        "lines": expected_lines,
+        "plan": {
+            "scenarios": [astuple(item) for item in found.scenarios],
+            "parts": [astuple(item) for item in found.parts],
+            "tasks": [astuple(item) for item in found.tasks],
+        },
+    }
+    expected = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+    assert found.content_hash == expected

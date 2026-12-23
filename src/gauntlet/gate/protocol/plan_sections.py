@@ -61,14 +61,14 @@ def _is_sep(line: str, width: int) -> bool:
 
 
 def _table_rows(lines: Sequence[str], header: tuple[str, ...]) -> Sequence[str]:
-    if len(lines) < 2 or _cells(lines[0]) != header or not _is_sep(lines[1], len(header)):
+    if len(lines) < 3 or _cells(lines[0]) != header or not _is_sep(lines[1], len(header)):
         return ()
     return lines[2:]
 
 
 def _valid_spike(raw: str) -> str | None:
     cell = raw.strip()
-    if len(cell) >= 2 and cell.startswith("`") and cell.endswith("`"):
+    if cell.startswith("`") and cell.endswith("`"):
         cell = cell[1:-1]
     try:
         return spike.validate_slug(cell)
@@ -155,32 +155,34 @@ def _parse_row(line: str) -> Row | None:
     return Row(cells[0], int(match[1]), cells[1], cells[2], cells[3], cells[4])
 
 
-def _id_problem(row_id: str, seen: set[str]) -> str:
+def _id_problem(row_id: str, seen: set[str]) -> tuple[str, ...]:
     if _ROW_ID.fullmatch(row_id) is None:
-        return f"has malformed ID '{row_id}': must match R<round>-<n>"
+        return (f"has malformed ID '{row_id}': must match R<round>-<n>",)
     if row_id in seen:
-        return "repeats an earlier ID: each ID must be unique"
+        return ("repeats an earlier ID: each ID must be unique",)
     seen.add(row_id)
-    return ""
+    return ()
 
 
-def _status_problem(status: str) -> str:
+def _status_problem(status: str) -> tuple[str, ...]:
     if status == "OPEN":
-        return "has status OPEN: resolve it before approving"
+        return ("has status OPEN: resolve it before approving",)
     if status not in _STATUSES:
-        return f"has invalid Status '{status}': must be ADDRESSED or CLOSED"
-    return ""
+        return (f"has invalid Status '{status}': must be ADDRESSED or CLOSED",)
+    return ()
 
 
 def _ledger_msgs(cells: tuple[str, ...], seen: set[str]) -> list[str]:
     checks = (
-        (True, _id_problem(cells[0], seen)),
         (cells[1] not in _REVIEWERS, f"has unknown Reviewer '{cells[1]}'"),
         (not cells[2], "has an empty Issue"),
-        (True, _status_problem(cells[3])),
         (not cells[4], "has an empty Resolution"),
     )
-    return [msg for wrong, msg in checks if wrong and msg]
+    return [
+        *_id_problem(cells[0], seen),
+        *_status_problem(cells[3]),
+        *(msg for wrong, msg in checks if wrong),
+    ]
 
 
 def _ledger_row(line: str, seen: set[str]) -> list[str]:
