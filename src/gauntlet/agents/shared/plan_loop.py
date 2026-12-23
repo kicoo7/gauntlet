@@ -14,7 +14,7 @@ from gauntlet.gate.protocol import plan_sections
 from gauntlet.gate.protocol.plan import Plan
 from gauntlet.gate.protocol.plan_sections import Row
 from gauntlet.memory import episodes
-from gauntlet.memory.episodes import Handoff, SpikeEpisode
+from gauntlet.memory.episodes import Entry, Handoff, SpikeEpisode
 
 REVIEWERS = 2
 _PLANNER, _REVIEWER = "gauntlet-planner", "gauntlet-plan-reviewer"
@@ -133,11 +133,11 @@ def _entries(
     """The receipts of the branches, all given as `branch`, and each spike's latest outcome."""
     mine = [x for x in episodes.read_all(root) if x.branch in names]
     handoffs = tuple(replace(x, branch=branch) for x in mine if isinstance(x, Handoff))
-    return handoffs, _outcomes([x for x in mine if isinstance(x, SpikeEpisode)])
+    return handoffs, _outcomes(mine)
 
 
-def _outcomes(spikes: Sequence[SpikeEpisode]) -> dict[str, str]:
-    return {x.slug: x.outcome for x in spikes}
+def _outcomes(entries: Sequence[Entry]) -> dict[str, str]:
+    return {x.slug: x.outcome for x in entries if isinstance(x, SpikeEpisode)}
 
 
 def _active(root: Path, names: Sequence[str]) -> tuple[str, ...]:
