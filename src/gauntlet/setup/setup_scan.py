@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, cast
 
-from gauntlet.core import git_ops
+from gauntlet.core import git_ops, live_card
 from gauntlet.gate import manifests
 from gauntlet.gate.gate_checks import matches_any
 from gauntlet.gate.static import secret_scan
@@ -268,9 +268,13 @@ def scan(root: Path, probe_seconds: float = scan_probe.TIMEOUT) -> Scan:
     """The facts of the checkout at `root` as one JSON object, and what to do with them.
     `probe_seconds` is the time each lint probe gets. Whatever the facts repeat from a file, from
     git or from a tool has its secrets hidden."""
+    live_card.update("Reading tracked files")
     tree = scan_files.checkout(root)
+    live_card.update("Scanning manifests and workspaces")
     found = _manifests(tree)
+    live_card.update("Running lint probes")
     probes = scan_probe.probe(tree, probe_seconds)
+    live_card.update("Finding scripts and git facts")
     scripts = scan_scripts.candidates(tree)
     facts: dict[str, object] = {
         "head": _head(root),
@@ -313,5 +317,5 @@ def lines(value: object, label: str = "") -> Iterator[str]:
 def run(root: Path, as_json: bool, probe_seconds: float) -> str:
     """Print the facts and return the next step."""
     found = scan(root, probe_seconds)
-    print(json.dumps(found.facts) if as_json else "\n".join(lines(found.facts)))
+    live_card.emit(json.dumps(found.facts) if as_json else "\n".join(lines(found.facts)))
     return found.next_step

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from gauntlet.agents.shared import contracts
-from gauntlet.core import approvals, brand, caps, git_ops, workers
+from gauntlet.core import approvals, brand, caps, git_ops, live_card, workers
 from gauntlet.core.approvals import Approvals, Given
 from gauntlet.core.caps import GateCaps
 from gauntlet.core.config import Config
@@ -146,9 +146,10 @@ _STATUS_COLOURS = {"pass": brand.GREEN, "fail": brand.RED, "skip": brand.DIM_YEL
 def _show(result: Result, on: bool) -> None:
     """Print the check's line; `on` colours its status word."""
     word = brand.paint(result.status.upper(), _STATUS_COLOURS[result.status], on)
-    print(f"{word} {result.name}: {result.detail}", flush=True)
-    if result.output:
-        print(result.output, flush=True)
+    with live_card.paused():
+        print(f"{word} {result.name}: {result.detail}", flush=True)
+        if result.output:
+            print(result.output, flush=True)
 
 
 def _approvals_used(
@@ -164,7 +165,7 @@ def _approvals_used(
 def _show_approvals(used: Sequence[Given]) -> None:
     if used:
         lines = [caps.approval_line(given) for given in used]
-        print("\n".join(["Approvals used:", *lines]), flush=True)
+        live_card.emit("\n".join(["Approvals used:", *lines]))
 
 
 def _used_entry(given: Given) -> dict[str, str]:
@@ -439,9 +440,10 @@ def _baseline(root: Path, settings: Config, base: str, options: Options) -> Base
     # A run of one check that does not read the baseline does not pay for measuring it.
     if options.only and not _reads_baseline(options.only, settings):
         return None
+    live_card.update("Measuring baseline")
     found = baseline.load(root, settings, base, options.fresh_baseline, _touched(root, base))
     if not options.as_json:
-        print(_measured(found), flush=True)
+        live_card.emit(_measured(found))
     return found
 
 
@@ -467,7 +469,7 @@ def _tier(scope: Scope, options: Options) -> Tier | None:
         return None
     tier = tiers.classify(scope)
     if not options.as_json:
-        print(tiers.line(tier), flush=True)
+        live_card.emit(tiers.line(tier))
     return tier
 
 
@@ -475,9 +477,9 @@ def _limits(root: Path, branch: str | None, options: Options) -> GateCaps:
     found = caps.for_gate(root, branch, options.part)
     # Like the risk tier, where the caps came from is said for the change as a whole only.
     if not (options.as_json or options.only):
-        print(found.source, flush=True)
+        live_card.emit(found.source)
     if found.notice and not options.as_json:
-        print(f"note: {found.notice}", flush=True)
+        live_card.emit(f"note: {found.notice}")
     return found
 
 
@@ -500,17 +502,18 @@ def _shown(
 def _show_end(shown: _Shown) -> None:
     _show_approvals(shown.used)
     if shown.reached:
-        print(f"note: {shown.reached}", flush=True)
+        live_card.emit(f"note: {shown.reached}")
     if shown.stop:
-        print(f"STOP: {'; '.join(shown.stop)}", flush=True)
+        live_card.emit(f"STOP: {'; '.join(shown.stop)}")
 
 
 def _ensure_sabotage(root: Path, settings: Config, options: Options) -> sabotage.Proof | None:
     if options.only:
         return None
+    live_card.update("Running sabotage proofs")
     proof = sabotage.prove(root, settings, include_slow=False)
     if not options.as_json:
-        print(sabotage.summary_line(proof), flush=True)
+        live_card.emit(sabotage.summary_line(proof))
     return proof
 
 
@@ -619,17 +622,29 @@ def _step(names: tuple[str, ...], run: _Run, done: Sequence[Result]) -> list[_Ti
     return [(_check(name, run, done), time.monotonic() - t0) for name in names]
 
 
+def _step_label(names: tuple[str, ...]) -> str:
+    return f"Running {', '.join(names)}"
+
+
+def _progress_line(done: Sequence[Result]) -> tuple[str, ...]:
+    passed = sum(result.status == "pass" for result in done)
+    failed = sum(result.status == "fail" for result in done)
+    return (f"✓ {passed} passed · {failed} failed",)
+
+
 def _run_checks(run: _Run, options: Options) -> tuple[list[Result], float, dict[str, float]]:
     done: list[Result] = []
     timings: dict[str, float] = {}
     started = time.monotonic()
     on = brand.coloured(sys.stdout, options.as_json)
     for names in _steps(options.only):
+        live_card.update(_step_label(names), body=_progress_line(done))
         for result, seconds in _step(names, run, done):
             done.append(result)
             timings[result.name] = seconds
             if not options.as_json:
                 _show(result, on)
+    live_card.update(body=_progress_line(done))
     return done, time.monotonic() - started, timings
 
 
@@ -657,7 +672,7 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
             if options.as_json:
                 print(json.dumps({"ok": False, "sabotage": {"failed": list(proof.failed)}}))
             else:
-                print(f"FAIL sabotage: planted violations were not caught: {missed}", flush=True)
+                live_card.emit(f"FAIL sabotage: planted violations were not caught: {missed}")
             return Verdict(
                 False,
                 f"fix why the gate missed the planted violation for {missed}, "

@@ -28,7 +28,7 @@ from pathlib import Path, PurePosixPath
 from typing import NamedTuple, cast
 
 from gauntlet import __version__
-from gauntlet.core import atomic, git_ops
+from gauntlet.core import atomic, git_ops, live_card
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
 from gauntlet.gate import ast_engine, gate_checks
@@ -1017,16 +1017,20 @@ def _run_all_probes(
     *,
     include_slow: bool = True,
 ) -> tuple[list[str], dict[str, str], list[str]]:
+    live_card.update("Probing core sabotage checks")
     proved, failed = _run_core_probes(tree, settings, base, scratch, layout)
     unproved: dict[str, str] = {}
     for check_name in ("test-count", "assertions-kept"):
+        live_card.update(f"Probing sabotage: {check_name}")
         _reset_tree(tree, base, settings)
         st, detail = _probe_test_drop(tree, settings, base, scratch, check_name, layout)
         _record_probe(check_name, st, detail, proved, unproved, failed)
+    live_card.update("Probing sabotage: linters")
     l_proved, l_unproved, l_failed = _probe_linters(root, tree, settings, base, scratch, layout)
     proved.extend(l_proved)
     unproved.update(l_unproved)
     failed.extend(l_failed)
+    live_card.update("Probing slow sabotage checks")
     _run_slow_probes(
         root, tree, settings, base, scratch, layout, include_slow, proved, unproved, failed
     )
@@ -1136,8 +1140,10 @@ def run_sabotage(
     root: Path, settings: Config, *, force: bool = False, as_json: bool = False
 ) -> Verdict:
     """CLI entry point for `gauntlet sabotage`."""
+    live_card.update("Running sabotage probes")
     proof = prove(root, settings, force=force)
-    _show_sabotage(proof, as_json)
+    with live_card.paused():
+        _show_sabotage(proof, as_json)
     if proof.ok:
         return Verdict(True, "the gate's covered checks caught every planted violation; continue")
     missed = ", ".join(proof.failed)
