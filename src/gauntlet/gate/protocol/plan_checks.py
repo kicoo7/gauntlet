@@ -25,6 +25,7 @@ from gauntlet.gate.gate_checks import (
     promoted_support,
 )
 from gauntlet.gate.protocol import plan as plan_file
+from gauntlet.gate.protocol import plan_sections
 from gauntlet.gate.protocol.plan import PLAN_FILE, SECTIONS, Absent, Plan, Task
 from gauntlet.gate.static import secret_scan
 from gauntlet.gate.testing import anticheat
@@ -187,14 +188,16 @@ def problems(plan: Plan, settings: Config) -> list[str]:
         *_header_problems(plan),
         *parts,
         *_unserved(plan),
+        *plan_sections.problems(plan),
     ]
 
 
 def _plan(story: Story) -> Result:
     """Git does not track the plan, it has its three sections, every scenario has an id of its
     own, every task stands in a part and names scenarios and files, no part has more tasks
-    than `maxTasksPerPart`, the first task of a part changes test files only and every
-    scenario is served by a task."""
+    than `maxTasksPerPart`, the first task of a part changes test files only, every scenario is
+    served by a task, and any External Boundaries & Spike Check or Plan Review Ledger section
+    matches its grammar."""
     context, plan = story.scope.context, story.plan
     if git_ops.tracked(context.root, [PLAN_FILE]):
         fix = f"run git rm --cached {PLAN_FILE} and commit that"
