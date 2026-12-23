@@ -21,10 +21,8 @@ _LOOP = (("boundaries", _B_NAME, f"## {_B_NAME}"), ("ledger", _L_NAME, f"## {_L_
 _B_HEAD = ("Trigger", "Boundary", "Spike")
 _L_HEAD = ("ID", "Reviewer", "Issue", "Status", "Resolution")
 _TRIG = {str(k): k for k in TRIGGERS}
-_SEP = re.compile(r"^:?-+:?$")
-_ROW_ID = re.compile(r"^R([1-9][0-9]*)-([1-9][0-9]*)$")
-_REVIEWERS = frozenset(("reviewer-1", "reviewer-2"))
-_STATUSES = frozenset(("ADDRESSED", "CLOSED"))
+_SEP, _ROW_ID = re.compile(r"^:?-+:?$"), re.compile(r"^R([1-9][0-9]*)-([1-9][0-9]*)$")
+_REVIEWERS, _STATUSES = frozenset(("reviewer-1", "reviewer-2")), frozenset(("ADDRESSED", "CLOSED"))
 
 
 @dataclass(frozen=True)
@@ -93,16 +91,13 @@ def _sep_problems(section: str, lines: Sequence[str], width: int) -> list[str]:
 
 
 def _table_problems(
-    section: str,
-    lines: Sequence[str],
-    header: tuple[str, ...],
-    check_row: Callable[[str], list[str]],
+    section: str, lines: Sequence[str], header: tuple[str, ...], row: Callable[[str], list[str]]
 ) -> list[str]:
     if _cells(lines[0]) != header:
         expect = f"must start with '| {' | '.join(header)} |'"
         return [_bad_line(section, line, expect) for line in lines]
     head = _sep_problems(section, lines, len(header))
-    return [*head, *(msg for line in lines[2:] for msg in check_row(line))]
+    return [*head, *(msg for line in lines[2:] for msg in row(line))]
 
 
 def _parse_boundary(line: str) -> Boundary | None:
@@ -136,8 +131,9 @@ def _boundaries_problems(lines: Sequence[str]) -> list[str]:
     if not lines:
         return [f"{_B_NAME} is empty: write '{NONE}' or a boundary table"]
     if lines[0] == NONE:
-        rule = f"mixes '{NONE}' with extra content"
-        return [_bad_line(_B_NAME, line, rule) for line in lines[1:]]
+        return [
+            _bad_line(_B_NAME, line, f"mixes '{NONE}' with extra content") for line in lines[1:]
+        ]
     return _boundaries_table(lines)
 
 
@@ -178,11 +174,8 @@ def _ledger_msgs(cells: tuple[str, ...], seen: set[str]) -> list[str]:
         (not cells[2], "has an empty Issue"),
         (not cells[4], "has an empty Resolution"),
     )
-    return [
-        *_id_problem(cells[0], seen),
-        *_status_problem(cells[3]),
-        *(msg for wrong, msg in checks if wrong),
-    ]
+    errs = [msg for wrong, msg in checks if wrong]
+    return [*_id_problem(cells[0], seen), *_status_problem(cells[3]), *errs]
 
 
 def _ledger_row(line: str, seen: set[str]) -> list[str]:
@@ -202,9 +195,8 @@ def _ledger_problems(lines: Sequence[str]) -> list[str]:
 
 def boundaries(plan: Plan) -> tuple[Boundary, ...]:
     """Valid rows of `External Boundaries & Spike Check`, or `()` when absent or `NONE`."""
-    return tuple(
-        item for line in _table_rows(plan.boundaries, _B_HEAD) if (item := _parse_boundary(line))
-    )
+    rows = _table_rows(plan.boundaries, _B_HEAD)
+    return tuple(item for line in rows if (item := _parse_boundary(line)))
 
 
 def ledger(plan: Plan) -> tuple[Row, ...]:

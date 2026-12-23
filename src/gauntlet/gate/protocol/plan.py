@@ -250,13 +250,13 @@ def _hash(
     parsed: tuple[Sequence[Scenario], Sequence[Part], Sequence[Task]],
     loops: tuple[Sequence[str], Sequence[str]],
 ) -> str:
-    found_scenarios, parts, tasks = parsed
+    found, parts, tasks = parsed
     boundaries, ledger = loops
     payload = {
         "v": 2,
         "lines": list(lines),
         "plan": {
-            "scenarios": [astuple(item) for item in found_scenarios],
+            "scenarios": [astuple(item) for item in found],
             "parts": [astuple(item) for item in parts],
             "tasks": [astuple(item) for item in tasks],
             "sections": sorted(sections),
@@ -264,8 +264,9 @@ def _hash(
             "ledger": list(ledger),
         },
     }
-    encoded = json.dumps(payload, sort_keys=True).encode("utf-8", "surrogatepass")
-    return hashlib.sha256(encoded).hexdigest()
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True).encode("utf-8", "surrogatepass")
+    ).hexdigest()
 
 
 def parse(text: str) -> Plan:
@@ -275,23 +276,22 @@ def parse(text: str) -> Plan:
     lines = list(_sectioned(text))
     branch = _BRANCH.search(text)
     sections = frozenset(section for section, _, _ in lines if section)
-    found_scenarios = tuple(scenarios(text))
+    found = tuple(scenarios(text))
     parts, tasks = _parts_and_tasks(
         line for section, where, line in lines if section == "tasks" and where == "prose"
     )
     boundaries, ledger = _section_body(lines, "boundaries"), _section_body(lines, "ledger")
-    digest = _hash(
-        _hashed_lines(lines), sections, (found_scenarios, parts, tasks), (boundaries, ledger)
-    )
     return Plan(
-        branch[1].strip() if branch else None,
-        sections,
-        found_scenarios,
-        parts,
-        tasks,
-        digest,
-        boundaries,
-        ledger,
+        branch=branch[1].strip() if branch else None,
+        sections=sections,
+        scenarios=found,
+        parts=parts,
+        tasks=tasks,
+        content_hash=_hash(
+            _hashed_lines(lines), sections, (found, parts, tasks), (boundaries, ledger)
+        ),
+        boundaries=boundaries,
+        ledger=ledger,
     )
 
 
