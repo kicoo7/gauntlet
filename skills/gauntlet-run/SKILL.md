@@ -10,7 +10,7 @@ You are the main agent, the orchestrator. You plan with the user, start the role
 ## Set up once per clone
 
 - On Claude Code, run `gauntlet-next install-agents --model <your model ID>` once per clone and worktree, then ask the user to restart the session. It installs the subagents `gauntlet-planner`, `gauntlet-plan-reviewer`, `gauntlet-coder` and `gauntlet-code-reviewer` and the hooks that record which of them acted.
-- On any other host, start each role as a fresh subagent with the prompt of its role, and give each its own session label (such as `coder-1`) to pass to `gauntlet-next receipt record --session`.
+- On any other host, load each role's prompt with `gauntlet prompt <role>` (or `gauntlet-next prompt <role>`), start each role as a fresh subagent with that prompt, and give each its own session label (such as `coder-1`) to pass to `gauntlet-next receipt record --session`.
 
 ## Plan
 
