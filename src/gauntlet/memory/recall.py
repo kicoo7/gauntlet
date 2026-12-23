@@ -226,11 +226,15 @@ def _effective_paths(
     return given or _plan_change_files(root, branch)
 
 
-def _story_episodes(root: Path, role: str, branch: str | None) -> list[str]:
+def _branch_items(root: Path, branch: str) -> list[episodes.Entry]:
+    return [item for item in episodes.read_all(root) if item.branch == branch]
+
+
+def _story_units(root: Path, role: str, branch: str | None) -> list[tuple[str, str]]:
     if role not in INCLUDE_EPISODES or branch is None:
         return []
-    items = [item for item in episodes.read_all(root) if item.branch == branch]
-    return episodes.digest(items, sys.maxsize)
+    lines = episodes.digest(_branch_items(root, branch), sys.maxsize)
+    return _block_units(lines, "## Story Episodes")
 
 
 def _block_units(lines: Sequence[str], heading: str | None = None) -> list[tuple[str, str]]:
@@ -291,5 +295,5 @@ def for_role(
     units.extend(
         _block_units([_format_episode(ep) for ep in result.episodes], "## Matching Episodes")
     )
-    units.extend(_block_units(_story_episodes(root, role, branch), "## Story Episodes"))
+    units.extend(_story_units(root, role, branch))
     return _pack(units, limit, _more_line(role, used_paths))

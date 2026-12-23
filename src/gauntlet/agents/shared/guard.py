@@ -420,15 +420,9 @@ def _post_tool_failure(call: Call) -> tuple[int, str, str]:
     return EXIT_OK, "", GO_ON
 
 
-def _context_for(call: Call, role_key: str) -> str:
+def _print_context(call: Call, role_key: str) -> None:
     with suppress(UsageError, OSError, UnicodeDecodeError):
-        return recall.for_role(call.root, role_key)
-    return ""
-
-
-def _subagent_start(call: Call) -> tuple[int, str, str]:
-    if (role := roles.by_agent_type(call.agent_type)) is not None:
-        if text := _context_for(call, role.key):
+        if text := recall.for_role(call.root, role_key):
             answer = {
                 "hookSpecificOutput": {
                     "hookEventName": "SubagentStart",
@@ -436,6 +430,11 @@ def _subagent_start(call: Call) -> tuple[int, str, str]:
                 }
             }
             print(json.dumps(answer))
+
+
+def _subagent_start(call: Call) -> tuple[int, str, str]:
+    if (role := roles.by_agent_type(call.agent_type)) is not None:
+        _print_context(call, role.key)
         record_subagent(call, "start")
     return EXIT_OK, "", GO_ON
 
