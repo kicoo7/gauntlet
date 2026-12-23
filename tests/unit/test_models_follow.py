@@ -7,8 +7,8 @@ import pytest
 
 from gauntlet.core import models
 
-FABLE = {"model": "claude-fable-5-2", "effort": "medium"}
-OPUS = {"model": "claude-opus-5-5", "effort": "high"}
+INHERIT_PLAN_REVIEW = {"effort": "medium"}
+INHERIT_REVIEW = {"effort": "high"}
 OWN = {"model": "own-review", "effort": "high"}
 
 
@@ -24,7 +24,10 @@ def reviewers(home: Path, text: str, family: str = "claude") -> tuple[object, ob
     """(plan_review, review) of the family on Claude Code with this developer's file."""
     path = home / ".gauntlet" / "models.toml"
     path.parent.mkdir(exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    host_allow = (
+        "" if family == "claude" else f'\n[hosts.claude-code]\nfamilies = ["claude", "{family}"]\n'
+    )
+    path.write_text(text + host_allow, encoding="utf-8")
     forms = models.resolve(None, family, "claude-code")
     return forms["plan_review"], forms["review"]
 
@@ -35,29 +38,35 @@ def reviewers(home: Path, text: str, family: str = "claude") -> tuple[object, ob
         ('[families.claude.review]\nmodel = "own-review"\n', OWN, OWN),
         (
             '[families.claude.review]\neffort = "low"\n',
-            {"model": "claude-opus-5-5", "effort": "low"},
-            {"model": "claude-opus-5-5", "effort": "low"},
+            {"effort": "low"},
+            {"effort": "low"},
         ),
         ('[families.claude.verifier]\nmodel = "own-review"\n', OWN, OWN),
         (
             '[families.claude.plan_review]\neffort = "low"\n',
-            {"model": "claude-fable-5-2", "effort": "low"},
-            OPUS,
+            {"effort": "low"},
+            INHERIT_REVIEW,
         ),
         (
             '[families.claude.plan_review]\nmodel = "own-plan"\n',
             {"model": "own-plan", "effort": "medium"},
-            OPUS,
+            INHERIT_REVIEW,
         ),
         (
             '[families.claude.review]\nmodel = "own-review"\n'
             '[families.claude.plan_review]\neffort = "low"\n',
-            {"model": "claude-fable-5-2", "effort": "low"},
+            {"effort": "low"},
             OWN,
         ),
-        ('[inherit]\nreview = "low"\n', FABLE, OPUS),
-        ('[families.gpt.review]\nmodel = "own-review"\n', FABLE, OPUS),
-        ("", FABLE, OPUS),
+        (
+            '[families.claude.plan_review]\neffort = "medium"\n'
+            '[families.claude.review]\neffort = "high"\n'
+            '[inherit]\nreview = "low"\n',
+            INHERIT_PLAN_REVIEW,
+            INHERIT_REVIEW,
+        ),
+        ('[families.gpt.review]\nmodel = "own-review"\n', INHERIT_PLAN_REVIEW, INHERIT_REVIEW),
+        ("", INHERIT_PLAN_REVIEW, INHERIT_REVIEW),
     ],
     ids=[
         "review-model",

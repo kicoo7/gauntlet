@@ -204,13 +204,16 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--force", action="store_true", help="overwrite edited agent files")
 
 
-def _command(host: str) -> str:
+def _check_host(host: str) -> None:
     if host != HOST:
         raise UsageError(
             f"--host {host} gets no hooks: only claude-code reports which subagent acted",
             "this host runs on agent-written receipts: record them with "
             "gauntlet-next receipt record",
         )
+
+
+def _command() -> str:
     found = shutil.which("gauntlet-next")
     if found is None:
         raise UsageError(
@@ -227,7 +230,9 @@ def _show(plan: InstallPlan) -> None:
 
 
 def run(args: argparse.Namespace) -> tuple[int, str]:
-    command, root = _command(args.host), config.repo_root()
+    _check_host(args.host)
+    models.ensure_host_runs(args.model, args.family, HOST)
+    command, root = _command(), config.repo_root()
     forms = models.resolve(args.model, args.family, HOST)
     plan = plan_install(root, config.load(root), forms, command)
     if args.dry_run:

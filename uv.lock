@@ -380,7 +380,7 @@ wheels = [
 ]
 
 [[package]]
-name = "gauntlet"
+name = "gauntlet-loop"
 source = { editable = "." }
 dependencies = [
     { name = "pyyaml" },

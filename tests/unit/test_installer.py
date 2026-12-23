@@ -12,7 +12,8 @@ from tests.hook_calls import own_home
 
 FAMILY = (
     '[families.acme]\nprefix = "acme-"\n\n'
-    '[families.acme.code]\nmodel = "acme-small"\neffort = "medium"\n'
+    '[families.acme.code]\nmodel = "acme-small"\neffort = "medium"\n\n'
+    '[hosts.claude-code]\nfamilies = ["claude", "acme"]\n'
 )
 AGENT_NAMES = [role.agent_name for role in ROLES]
 RESTART = (

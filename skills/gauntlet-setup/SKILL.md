@@ -29,7 +29,7 @@ Run `gauntlet-next check-freshness --json`:
 1. Write `.gauntlet.json` with proven `commands`, `linters`, and `coverageReport` (never pin a model in `.gauntlet.json`).
 2. Write `.gauntlet/setup.md` with line 1 set to `<!-- scanned: <full HEAD SHA> -->` followed by concise repo conventions and verified commands.
 3. Run `gauntlet-next exclude-local` so local `.gauntlet/` files stay untracked.
-4. Run `gauntlet-next install-agents` (with `--model` or `--family` for the session host) when installing role subagents and hooks.
+4. **Claude Code only:** run `gauntlet-next install-agents` (with `--model` or `--family` for the session) to install role subagents and hooks. On Gemini CLI, Antigravity, or Codex, skip `install-agents` and use agent-mode receipts via `gauntlet-next receipt record`.
 
 ## 4. Commit and verify
 

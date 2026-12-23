@@ -305,31 +305,31 @@ def _named(family: str | None) -> str:
     return family
 
 
-def _refuse_unusable(table: Table, options: Options) -> None:
-    if options.family is not None and not _is_name(options.family):
+def _refuse_unusable(table: Table, family: str | None, model: str | None) -> None:
+    if family is not None and not _is_name(family):
         raise UsageError(
-            f"--family {_shown(options.family)} is not the name of a model family",
-            f"run {_AGAIN} with --family and one of {', '.join(_with_defaults(table))}, or with "
+            f"--family {_shown(family)} is not the name of a model family",
+            f"run {_AGAIN} with --family and one of {', '.join(table.names('families'))}, or with "
             "--model <the model ID of your session>",
         )
-    if options.model is not None and not options.model.strip():
+    if model is not None and not model.strip():
         raise UsageError(
             "--model is empty: it takes the model ID of the session",
             f"run {_AGAIN} --model <the model ID of your session>, with the options you gave",
         )
 
 
-def _family(table: Table, options: Options) -> str | None:
+def _family(table: Table, family: str | None, model: str | None) -> str | None:
     """The family of the session in lower case, or None when the model ID names none."""
-    _refuse_unusable(table, options)
-    asked = options.family.lower() if options.family is not None else None
-    if options.model is None:
+    _refuse_unusable(table, family, model)
+    asked = family.lower() if family is not None else None
+    if model is None:
         return _named(asked)
-    inferred = _by_prefix(table, options.model)
+    inferred = _by_prefix(table, model)
     if inferred is None or asked in (None, inferred):
         return asked or inferred
     raise UsageError(
-        f"--family {_shown(options.family)} and --model {_shown(options.model)} disagree: the "
+        f"--family {_shown(family)} and --model {_shown(model)} disagree: the "
         f"prefix of the model ID names the family {inferred}",
         f"pass --model alone, or --family alone to take another family's models, and run "
         f"{_AGAIN} again",
@@ -430,6 +430,13 @@ def _with_defaults(table: Table) -> list[str]:
     ]
 
 
+def _defaults_hint(table: Table) -> str:
+    defaults = _with_defaults(table)
+    if defaults:
+        return f"the families with defaults are {', '.join(defaults)}"
+    return f"set per-role models in {USER_FILE} to override"
+
+
 def _next(table: Table, options: Options, family: str | None, roles: Mapping[str, Role]) -> str:
     kept = [name for name, role in roles.items() if role.model == INHERIT]
     given = [name for name in roles if name not in kept]
@@ -452,10 +459,7 @@ def _next(table: Table, options: Options, family: str | None, roles: Mapping[str
         what = f"the family {_shown(family)} has no default model"
     else:
         what = f"the prefix of the model {_shown(options.model)} names no family with defaults"
-    return (
-        f"keep the session model for every subagent and say so: {what} (the families with "
-        f"defaults are {', '.join(_with_defaults(table))})"
-    )
+    return f"keep the session model for every subagent and say so: {what} ({_defaults_hint(table)})"
 
 
 def _forms(
@@ -472,8 +476,23 @@ def resolve(model: str | None, family: str | None, host: str) -> dict[str, dict[
     """{role: its settings on the host} for the session's model or family, as `models --host`
     shows them; a role without a model sets no model."""
     table = load()
-    found = _family(table, Options(family, model, host, False, False))
+    found = _family(table, family, model)
     return _forms(table, host, found, {name: _role(table, found, name) for name in ROLES})
+
+
+def ensure_host_runs(model: str | None, family: str | None, host: str) -> None:
+    """Raise UsageError when `host` names the families it runs and the session's family is
+    not among them."""
+    table = load()
+    known = _known_host(table, host)
+    found = _family(table, family, model)
+    runs = _runs(table, known)
+    if found is None or runs is None or found in runs:
+        return
+    raise UsageError(
+        f"--host {known} only installs Claude Code hooks and runs {', '.join(runs)}, not {found}",
+        "non-Claude hosts use agent-mode receipts via gauntlet-next receipt record",
+    )
 
 
 def _entry(role: Role, host: str | None, form: Mapping[str, str] | None) -> dict[str, object]:
@@ -494,7 +513,7 @@ def _line(name: str, role: Role, host: str | None, form: Mapping[str, str] | Non
 
 
 def _show(table: Table, options: Options) -> Verdict:
-    family = _family(table, options)
+    family = _family(table, options.family, options.model)
     roles = {name: _role(table, family, name) for name in ROLES}
     forms = _forms(table, options.host, family, roles)
     notes = _notes(table, options.host, family)
