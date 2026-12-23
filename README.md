@@ -1425,6 +1425,20 @@ Use the `gauntlet-setup` skill (`skills/gauntlet-setup/SKILL.md`) to onboard a r
 - **First-time setup (`missing`):** Run `gauntlet-next check-freshness --json`, then `gauntlet-next init-scan --json` to gather tracked languages, manifests, scripts, hooks, linters, and lint probes. Prove each candidate command live (`pytest` with `--junitxml={out}` and `--continue-on-collection-errors`, or Vitest/Jest JSON output to `{out}`), review zero-hit lint probes with user confirmation before risky edits, write `.gauntlet.json` and `.gauntlet/setup.md` (with `<!-- scanned: <HEAD> -->` on line 1), run `gauntlet-next exclude-local` and `gauntlet-next install-agents`, commit `.gauntlet/setup.md` last, and verify with `gauntlet-next check-freshness --json` and `gauntlet-next gate --fast` on a story branch.
 - **Stale refresh (`stale`):** When `gauntlet-next check-freshness --json` reports `stale`, inspect `stale` and `changed`. If `.gauntlet.json`, linters, and `.gauntlet/setup.md` still match the repository, run `gauntlet-next record-scan` (or `--json`) to atomically update `<git-common-dir>/gauntlet/last_scan` across main checkouts and linked worktrees while keeping `git status` clean; otherwise update the affected setup files and commit `.gauntlet/setup.md` last.
 
+## Console UX & styling
+
+On an interactive coloured terminal, `gauntlet-next` renders a compact Armored Cat-Knight on horseback speech card on `stderr` so `stdout` stays clean and parseable:
+
+- **Live progress & morph:** Long-running commands (`gate`, `init-scan`, `sabotage`) animate one width-clamped galloping Cat-Knight card in place on `stderr` (pausing cleanly around `stdout` check lines and scan output) and morph it into the final standing-horse verdict card on completion. Fast branded commands (`retro`, `approve`, `lock`, `episode`, `attempt`, `clock`, `spike`, `check-freshness`, `record-scan`) render one closing card.
+- **3-tier visual hierarchy:** Bold Vermilion (`#EE5A36` on `COLORTERM=truecolor|24bit`, else bold bright red) top header showing only the active phase and verdict (omitting non-verdict `OK` while showing `PASS`, `FAIL`, `ASK`, and `ERROR`); bold bright cyan `WORKING:` status while running and bold bright white `👉 NEXT:` (or bold bright yellow `👉 YOUR ACTION:` on `ASK`); and dim rail borders and secondary stats (`✓ N passed · M failed`).
+- **Setup phase branding:** `init-scan`, `check-freshness`, and `record-scan` render under the `🛠️` Setup phase on interactive TTYs while keeping `stdout` pure plain facts, freshness lines, or scan records.
+- **`GAUNTLET_STYLE` modes:**
+  - `hybrid` (default): live galloping Cat-Knight card on `gate`, `init-scan`, and `sabotage`; static Cat-Knight card on fast branded commands.
+  - `box`: live or static open-right rail ending in `╰───`, omitting the Cat-Knight horse mascot.
+  - `mascot`: keeps live animation inactive, printing a single-line opening banner plus the static closing Cat-Knight card.
+  - `plain`: single-line `[GAUNTLET | CLI | ...]` strips plus `next:` with zero ANSI, emojis, or live redraws.
+- **Automatic fallbacks:** Non-TTY pipes, `--json`, `gate --hook`, `NO_COLOR`, `TERM=dumb`, and `receipt record` disable ANSI and live redraws automatically. Non-UTF-8 / ASCII terminals degrade rails and emojis to pure ASCII (`U+FE0F`-safe) with zero encoding errors.
+
 ## Development
 
 Requires Python 3.12 or newer and [uv](https://docs.astral.sh/uv/).
