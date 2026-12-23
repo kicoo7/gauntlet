@@ -13,7 +13,7 @@ _OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _PEM_BEGIN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
 _PEM_END_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
-_EMBEDDED_GH_RE = re.compile(r"gh[pousr]_[A-Za-z0-9]{36}")
+_EMBEDDED_GH_RE = re.compile(r"gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,}")
 _ERROR_LINE_RE = re.compile(
     r"(?:^|\t|\dZ\s+)E\s+"
     r"|##\[error\]"
@@ -43,13 +43,16 @@ def _cap_line(line: str) -> str:
     return line[: MAX_LINE_CHARS - 3] + "..."
 
 
+def _pem_stays_open(line: str) -> bool:
+    ends = list(_PEM_END_RE.finditer(line))
+    if not ends:
+        return True
+    return _PEM_BEGIN_RE.search(line, ends[-1].end()) is not None
+
+
 def _redact_line(line: str, in_pem: bool) -> tuple[str, bool]:
-    if in_pem:
-        return secret_scan.REDACTED, _PEM_END_RE.search(line) is None
-    begin = _PEM_BEGIN_RE.search(line)
-    if begin is not None:
-        closed = _PEM_END_RE.search(line, begin.end()) is not None
-        return secret_scan.REDACTED, not closed
+    if in_pem or _PEM_BEGIN_RE.search(line) is not None:
+        return secret_scan.REDACTED, _pem_stays_open(line)
     redacted = _EMBEDDED_GH_RE.sub(secret_scan.REDACTED, secret_scan.redact_secrets(line))
     return _cap_line(redacted), False
 
