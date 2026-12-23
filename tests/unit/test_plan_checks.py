@@ -148,6 +148,11 @@ def test_a_story_that_keeps_to_its_plan_passes_every_plan_check_in_gate_order(
         Handoff(2.0, BRANCH, 1, "plan-reviewer", "approved", "r1", "ok", head, plan_hash, None),
         Memory(),
     )
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(3.0, BRANCH, 1, "plan-reviewer", "approved", "r2", "ok", head, plan_hash, None),
+        Memory(),
+    )
     approve(js_repo, planHash=plan_hash)
 
     result = run_cli("gate", cwd=js_repo.root)
@@ -512,7 +517,12 @@ def test_plan_unchanged_passes_while_only_the_problem_text_and_the_layout_change
     approve(js_repo, planHash=parse(SKILL_PLAN).content_hash)
     as_approved = only(run_cli, js_repo, "plan-unchanged")
     reworded = SKILL_PLAN.replace("A cart has no discount.", "Carts cannot take a discount yet.")
-    write_plan(js_repo, reworded.replace("\n", "\n\n").replace("# Plan: Discount codes", "# Plan"))
+    write_plan(
+        js_repo,
+        reworded.replace("</details>\n", "</details>\n\n\n")
+        .replace("  1. ", "   1.   ")
+        .replace("# Plan: Discount codes", "# Plan"),
+    )
 
     assert reworded != SKILL_PLAN
     assert (as_approved.code, as_approved.out) == (
@@ -931,6 +941,11 @@ def test_a_failed_plan_check_does_not_stop_the_later_checks_but_skips_the_scenar
     episodes.add_handoff(
         js_repo.root,
         Handoff(2.0, BRANCH, 1, "plan-reviewer", "approved", "r1", "ok", head, plan_hash, None),
+        Memory(),
+    )
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(3.0, BRANCH, 1, "plan-reviewer", "approved", "r2", "ok", head, plan_hash, None),
         Memory(),
     )
     approve(js_repo, planHash=plan_hash)
