@@ -11,7 +11,7 @@ def test_retro_thresholds_have_defaults_and_accept_overrides(repo: Repo) -> None
     assert config.load(repo.root).retro == config.Retro(
         max_check_sec=300.0,
         max_attempts=1,
-        max_plan_rounds=2,
+        max_plan_rounds=10,
         max_tokens_per_line=5000,
         max_repeats=2,
         max_guard_denials=2,
