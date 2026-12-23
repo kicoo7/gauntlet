@@ -6,7 +6,8 @@
     "test": "uv run --no-sync pytest -q -n auto -p no:cacheprovider --junitxml={out}",
     "coverage": "uv run --no-sync pytest -q -n auto -p no:cacheprovider --cov=src/gauntlet --cov-report=json:coverage.json --junitxml={out}",
     "scenarioTest": "uv run --no-sync pytest -q -n auto -p no:cacheprovider --junitxml={out} {tests}",
-    "audit": "uv run --no-sync pip-audit --format json --progress-spinner off"
+    "audit": "uv run --no-sync pip-audit --format json --progress-spinner off",
+    "deadCode": "uv run --no-sync vulture && uv run --no-sync deptry ."
   },
   "coverageReport": "coverage.json",
   "linters": {"ruff": true, "ast-grep": true}

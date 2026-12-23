@@ -20,7 +20,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -31,7 +31,7 @@ from gauntlet import __version__
 from gauntlet.core import atomic, git_ops, live_card
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
-from gauntlet.gate import ast_engine, gate_checks
+from gauntlet.gate import ast_engine, gate_checks, manifests
 from gauntlet.gate.gate_checks import Context, Result, matches_any
 from gauntlet.gate.protocol import plan as plan_file
 from gauntlet.gate.protocol import plan_checks
@@ -1450,6 +1450,70 @@ def _check_staged_focused(
     return Result("no-focused-tests", "fail", "; ".join(added))
 
 
+def _is_dead_code_target(path: str, settings: Config) -> bool:
+    return any(
+        (
+            PurePosixPath(path).suffix in settings.source_exts,
+            matches_any(settings.test_globs)(path),
+            manifests.is_manifest(path),
+            manifests.is_lock(path),
+        )
+    )
+
+
+def _has_dead_code_targets(settings: Config, staged_all: Collection[str]) -> bool:
+    return any(_is_dead_code_target(path, settings) for path in staged_all)
+
+
+def _cached_deleted_targets(
+    root: Path, settings: Config, git_env: Mapping[str, str] | None
+) -> list[str]:
+    deleted = _null_paths(
+        root, "diff", "--cached", "--name-only", "--diff-filter=D", "-z", env=git_env
+    )
+    return sorted(
+        path for path in deleted if _is_dead_code_target(path, settings) and (root / path).exists()
+    )
+
+
+def _run_dead_code_command(root: Path, settings: Config, line: str) -> Result:
+    ran = gate_checks.run_shell(line, root, settings.env_keep)
+    if ran.code == 0:
+        return Result("dead-code", "pass", "dead-code check passed")
+    return Result(
+        "dead-code",
+        "fail",
+        f"dead-code command failed (exit code {ran.code})",
+        gate_checks.tail(ran.output),
+    )
+
+
+def _check_staged_dead_code(
+    root: Path,
+    settings: Config,
+    staged_all: Collection[str],
+    git_env: Mapping[str, str] | None,
+) -> list[Result]:
+    """Run `commands.deadCode` as a whole-repo working-tree check on staged code/manifest
+    changes (CI enforces the out-of-process clean-tree boundary)."""
+    line = settings.commands.dead_code
+    if line is None:
+        return []
+    if not _has_dead_code_targets(settings, staged_all):
+        return [Result("dead-code", "pass", "no staged source or manifest files")]
+    on_disk = _cached_deleted_targets(root, settings, git_env)
+    if on_disk:
+        return [
+            Result(
+                "dead-code",
+                "fail",
+                f"staged deletions still on disk ({', '.join(on_disk)}): "
+                "remove or stash them before committing",
+            )
+        ]
+    return [_run_dead_code_command(root, settings, line)]
+
+
 def _show_hook(results: Sequence[Result], as_json: bool) -> None:
     if as_json:
         print(
@@ -1510,6 +1574,7 @@ def run_hook(root: Path, settings: Config, *, as_json: bool = False) -> Verdict:
         _check_staged_suppressions(settings, files, staged_blobs, parents, merge_base),
         _check_staged_focused(settings, files, staged_blobs, parents, merge_base),
         linters.check_staged(root, settings, files, staged_blobs, parents, merge_base),
+        *_check_staged_dead_code(root, settings, staged_all, git_env),
     ]
     _show_hook(results, as_json)
     failed = [r for r in results if r.status == "fail"]

@@ -26,6 +26,7 @@ class Commands:
     scenario_test: str | None = None
     coverage: str | None = None
     audit: str | None = None
+    dead_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -208,6 +209,7 @@ _COMMANDS = {
     "scenarioTest": "scenario_test",
     "coverage": "coverage",
     "audit": "audit",
+    "deadCode": "dead_code",
 }
 
 
