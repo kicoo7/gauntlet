@@ -72,7 +72,7 @@ Gauntlet reads `.gauntlet.json` from the root of the repository it runs in. Ever
 | `maxTotalReturns` | `6` | Returns to the Coder in one part at which the story stops |
 | `coderTimeboxMin` | `60` | Working minutes of the Coder in one part beyond which the story stops |
 | `coderTokenCap` | `1000000` | Tokens of the Coder in one part beyond which the story stops |
-| `memory` | `{"maxRepeats": 2, "maxPlanRounds": 2, "digestChars": 3200, "handoffChars": 3200}` | Loop, plan-round, digest, and handoff-summary caps read from the base commit. See [Episodes and receipts](#episodes-and-receipts) |
+| `memory` | `{"maxRepeats": 2, "maxPlanRounds": 10, "digestChars": 3200, "handoffChars": 3200}` | Loop, plan-round, digest, and handoff-summary caps read from the base commit. See [Episodes and receipts](#episodes-and-receipts) |
 | `setupMaxAgeDays` | `3` | Days since setup ran after which changed source files make setup stale. See [The freshness check](#the-freshness-check) |
 | `protocol` | `{"receipts": "agent"}` | Role-receipt mode (`agent` or `hooks`) read from the base commit; an install record always activates `hooks`. See [The role checks](#the-role-checks) |
 | `spikeMaxMinutes` | `10` | Time budget in minutes for one discovery spike worktree |
