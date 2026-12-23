@@ -7,7 +7,7 @@ It has two parts:
 - **Skills** that run inside your coding agent (Claude Code, Codex, Gemini CLI, Antigravity). They plan the story with you, write the code, review it and check it in a running app.
 - **One command-line gate**, `gauntlet gate`, that uses no model. It checks what the agent produced: tests, lint, types, coverage of the changed lines, and a set of rules an agent cannot talk its way around.
 
-This repository is under construction. Until the first release the command is installed as `gauntlet-next`. See [CHANGELOG.md](CHANGELOG.md) for what is implemented on `main` and what changed during runtime verification (and why).
+This repository is under construction. The `gauntlet-loop` package installs both `gauntlet` and `gauntlet-next` console scripts (same CLI). See [CHANGELOG.md](CHANGELOG.md) for what is implemented on `main` and what changed during runtime verification (and why).
 
 ## What works today
 
@@ -34,7 +34,8 @@ This repository is under construction. Until the first release the command is in
 | `gauntlet-next init-scan [--json] [--probe-timeout <seconds>]` | Lists the facts of the repository that setup starts from. It changes no file of the checkout. See [The repository scan](#the-repository-scan). |
 | `gauntlet-next check-freshness [--json]` | Says whether the setup of the repository still describes its code, and lists the files that changed since setup. It writes no file. See [The freshness check](#the-freshness-check). |
 | `gauntlet-next record-scan [--json]` | Atomically records `HEAD` and the current UTC timestamp in `<git-common-dir>/gauntlet/last_scan` after a clean setup refresh. See [The freshness check](#the-freshness-check). |
-| `gauntlet-next install-agents (--model <id> \| --family <name>) [--host <host>] [--dry-run] [--force]` | Installs the four role subagents and the guard's hooks for Claude Code in this checkout (`--host` defaults to `claude-code`). See [Role subagents and the guard](#role-subagents-and-the-guard). |
+| `gauntlet-next install-agents (--model <id> \| --family <name>) [--host <host>] [--dry-run] [--force]` | Installs the four role subagents and the guard's hooks for Claude Code only in this checkout (`--host` defaults to `claude-code` and refuses non-Claude families/models; other hosts use `agent`-mode receipts via `gauntlet-next receipt record`). See [Role subagents and the guard](#role-subagents-and-the-guard). |
+| `gauntlet-next prompt <role>` | Prints the raw packaged system prompt markdown for `planner`, `plan-reviewer`, `coder`, or `code-reviewer` to stdout with zero ANSI escapes (works inside or outside a git repository; also available as `gauntlet prompt <role>`). |
 | `gauntlet-next hook-api` | Prints the hook API version. |
 | `gauntlet-next version` | Prints the version. |
 
@@ -44,7 +45,7 @@ Every option is taken by its full name only: a shortened option, such as `--rol`
 
 Every command ends with one line on stderr that starts with `next: ` and tells the agent what to do next. Exit codes: `0` success, `1` a check failed, `2` wrong usage or environment, `3` stop and ask the user, `129`/`130`/`143` interrupted by `SIGHUP`/`SIGINT`/`SIGTERM` (after cleaning up throwaway trees and child process groups).
 
-**Prerequisites:** Python >= 3.12, [uv](https://docs.astral.sh/uv/), and `git`, with `gauntlet-next` on `PATH` (for example `uv tool install -e .` or `uv run gauntlet-next`). Five skills ship under `skills/`:
+**Prerequisites:** Python >= 3.12, [uv](https://docs.astral.sh/uv/), and `git`, with `gauntlet` and `gauntlet-next` on `PATH` (installed by `gauntlet-loop`, for example `uv tool install -e .` or `uv run gauntlet-next`). Five skills ship under `skills/`:
 
 | Skill | Path | Role |
 |---|---|---|
@@ -1027,7 +1028,7 @@ A refusal exits with 2 and one line, `gauntlet-next guard: <who> may not <what>:
 
 The guard also holds each role to its tools. The Planner edits only `.gauntlet/plan.md`, the Code Reviewer only `.gauntlet/review.json`, the Plan Reviewer nothing, and the three of them run one listed read-only command per call (`git diff`, `log`, `show`, `status`, `rev-parse`, `merge-base`, `gauntlet-next episode`, `gauntlet-next memory recall`, a receipt for their own role, the gate checks of their role, and for the Planner `exclude-local`, `init-scan`, and `check-freshness`), with no shell operator, no git option before the subcommand and no git option that writes or runs a program. The Coder edits anything but the plan, the review and the PR text, and may not push, run `gh` or record a receipt for another role. On a story whose plan the user approved, the main agent edits only `.gauntlet/pr.md` and `.gauntlet/review.json` and records no receipt.
 
-`gauntlet-next install-agents (--model <id> | --family <name>) [--host <host>] [--dry-run] [--force]` sets a checkout up for Claude Code. It writes `.claude/agents/gauntlet-*.md`, each with the role's `tools:`, `disallowedTools:`, preloaded `skills:`, its model and effort from `gauntlet-next models` (`inherit` when the family has none), its `maxTurns` from `agents.maxTurns` and its prompt, and adds the guard's six hook entries to the local settings file Claude Code reads (the main checkout's in a linked worktree), with the absolute path of `gauntlet-next`. Other keys and hooks stay. It lists the written paths in `info/exclude` and keeps a record of what it wrote under `~/.gauntlet/records/<repo-key>/installed.json`. An agent file edited since the last install stops it with exit code 3 unless `--force` is given; `--dry-run` prints the files and writes nothing. Other hosts (`--host codex` and the like) exit with 2: they run on agent-written receipts.
+`gauntlet-next install-agents (--model <id> | --family <name>) [--host <host>] [--dry-run] [--force]` sets a checkout up for Claude Code only. It writes `.claude/agents/gauntlet-*.md`, each with the role's `tools:`, `disallowedTools:`, preloaded `skills:`, its model and effort from `gauntlet-next models` (`inherit` by default unless overridden in `~/.gauntlet/models.toml`), its `maxTurns` from `agents.maxTurns` and its prompt, and adds the guard's six hook entries to the local settings file Claude Code reads (the main checkout's in a linked worktree), with the absolute path of `gauntlet-next`. Other keys and hooks stay. It lists the written paths in `info/exclude` and keeps a record of what it wrote under `~/.gauntlet/records/<repo-key>/installed.json`. An agent file edited since the last install stops it with exit code 3 unless `--force` is given; `--dry-run` prints the files and writes nothing. Non-Claude families/models (`--family gemini`, `--family gpt`, or matching `--model` prefixes) and other hosts (`--host codex` and the like) exit with 2 without writing local files: Gemini CLI, Antigravity, and Codex skip `install-agents`, load role prompts with `gauntlet prompt <role>` (or `gauntlet-next prompt <role>`), and run on `agent`-mode receipts via `gauntlet-next receipt record`.
 
 ## Models for each role
 
@@ -1080,9 +1081,9 @@ With `--json`:
 
 ### Defaults and the developer's own values
 
-The defaults live in `src/gauntlet/core/models.toml`, which ships inside the package and is the only file of this repository that names a model. For each family it holds the prefix of its model IDs and one model and effort for each of the four roles. `code` and `review` run at high effort, so no family codes below high effort. `plan` and `plan_review` run at the effort the family's planning model is meant for, medium or high. A reviewer may run on the model its family codes on: its independence comes from its fresh context. Adding a family is a change to that file and to no code.
+The built-in configuration lives in `src/gauntlet/core/models.toml`, which ships inside the package. Built-in families (`claude`, `gpt`, `gemini`) register their model-ID prefixes and default every role to `inherit` (keeping the session model) with per-role efforts from `[inherit]` (`medium` for `plan` and `plan_review`, `high` for `code` and `review`), so built-in defaults never go stale as vendors release new models. A reviewer may run on the model its family codes on: its independence comes from its fresh context. Adding a family or host is a change to that file and to no code.
 
-A developer replaces any value in `~/.gauntlet/models.toml`, which has the same shape. Each value is replaced on its own: the file below changes the model `review` runs on and keeps its default effort, lowers the effort of `code` and keeps its model, and leaves `plan` alone. `plan_review` follows `review` here, as described below.
+A developer pins or overrides any role's model or effort in `~/.gauntlet/models.toml`, which has the same shape. Each value is replaced on its own: the file below pins the model `review` runs on (keeping its effort), lowers the effort of `code` (keeping `inherit` or its configured model), and leaves `plan` alone. `plan_review` follows `review` here, as described below.
 
 ```toml
 [families.acme.review]
@@ -1154,7 +1155,7 @@ With `--json` the same form is the `host` of each role, such as `"host": {"model
 
 A role that keeps the session model sets no model on the host: its `host` holds the effort alone, or is the empty object `{}`. A host the files do not name exits with 2 and lists the ones they do.
 
-A host can name the families it runs, and of the built-in hosts `antigravity` does. For a family that is not among them the roles get no form of the host: with `--json` the `host` of each role is `null`, `notes` says so (a `note:` line without `--json`), and the `next:` line says to keep the session model:
+A host can name the families it runs: of the built-in hosts, `claude-code` runs `claude` only and `antigravity` runs `claude` and `gemini`. For a family that is not among them the roles get no form of the host: with `--json` the `host` of each role is `null`, `notes` says so (a `note:` line without `--json`), and the `next:` line says to keep the session model:
 
 ```
 $ gauntlet-next models --family acme --host antigravity
@@ -1445,7 +1446,7 @@ The exit code is `0` for all three states: a story goes on with stale setup afte
 
 Use the `gauntlet-setup` skill (`skills/gauntlet-setup/SKILL.md`) to onboard a repository for the first time or to refresh a stale setup without guesswork:
 
-- **First-time setup (`missing`):** Run `gauntlet-next check-freshness --json`, then `gauntlet-next init-scan --json` to gather tracked languages, manifests, scripts, hooks, linters, and lint probes. Prove each candidate command live (`pytest` with `--junitxml={out}` and `--continue-on-collection-errors`, or Vitest/Jest JSON output to `{out}`), review zero-hit lint probes with user confirmation before risky edits, write `.gauntlet.json` and `.gauntlet/setup.md` (with `<!-- scanned: <HEAD> -->` on line 1), run `gauntlet-next exclude-local` and `gauntlet-next install-agents --model <id>` (or `--family <name>`), commit `.gauntlet/setup.md` last, and verify with `gauntlet-next check-freshness --json` and `gauntlet-next gate --fast` on a story branch.
+- **First-time setup (`missing`):** Run `gauntlet-next check-freshness --json`, then `gauntlet-next init-scan --json` to gather tracked languages, manifests, scripts, hooks, linters, and lint probes. Prove each candidate command live (`pytest` with `--junitxml={out}` and `--continue-on-collection-errors`, or Vitest/Jest JSON output to `{out}`), review zero-hit lint probes with user confirmation before risky edits, write `.gauntlet.json` and `.gauntlet/setup.md` (with `<!-- scanned: <HEAD> -->` on line 1), run `gauntlet-next exclude-local`, on Claude Code only run `gauntlet-next install-agents --model <id>` (or `--family <name>`) while Gemini CLI, Antigravity, and Codex skip `install-agents` and use `agent`-mode receipts via `gauntlet-next receipt record`, commit `.gauntlet/setup.md` last, and verify with `gauntlet-next check-freshness --json` and `gauntlet-next gate --fast` on a story branch.
 - **Stale refresh (`stale`):** When `gauntlet-next check-freshness --json` reports `stale`, inspect `stale` and `changed`. If `.gauntlet.json`, linters, and `.gauntlet/setup.md` still match the repository, run `gauntlet-next record-scan` (or `--json`) to atomically update `<git-common-dir>/gauntlet/last_scan` across main checkouts and linked worktrees while keeping `git status` clean; otherwise update the affected setup files and commit `.gauntlet/setup.md` last.
 
 ## Console UX & styling

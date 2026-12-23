@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from gauntlet import __version__
-from gauntlet.agents.shared import guard, installer
+from gauntlet.agents.shared import guard, installer, roles
 from gauntlet.ci import logs as ci_logs
 from gauntlet.ci import output as ci_output
 from gauntlet.core import approvals, brand, caps, config, git_ops, live_card, models, state
@@ -292,6 +292,13 @@ def _ci(args: argparse.Namespace) -> Outcome:
     return Outcome(code, step)
 
 
+def _prompt(args: argparse.Namespace) -> Outcome:
+    sys.stdout.write(roles.read_prompt(args.role))
+    return Outcome(
+        EXIT_OK, f"pass this prompt to a fresh {args.role} subagent with its own session label"
+    )
+
+
 def _version(args: argparse.Namespace) -> Outcome:
     print(f"{PROG} {__version__}")
     return Outcome(EXIT_OK, f"run {PROG} --help to list the commands")
@@ -319,6 +326,7 @@ _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "check-freshness": _check_freshness,
     "record-scan": _record_scan,
     "install-agents": lambda args: Outcome(*installer.run(args)),
+    "prompt": _prompt,
     "hook-api": _hook_api,
     "version": _version,
 }
@@ -473,6 +481,14 @@ def _add_sabotage_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_prompt(prompt: argparse.ArgumentParser) -> None:
+    prompt.add_argument(
+        "role",
+        choices=roles.ROLE_KEYS,
+        help="the role whose packaged prompt to print",
+    )
+
+
 def _add_json_option(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--json", action="store_true", help="print one JSON object instead of a line per fact"
@@ -580,6 +596,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     installer.add_arguments(
         commands.add_parser("install-agents", help="install the role subagents and hooks")
+    )
+    _add_prompt(
+        commands.add_parser(
+            "prompt",
+            help="print the packaged system prompt of a role",
+            allow_abbrev=False,
+        )
     )
     commands.add_parser("hook-api", help="print the hook API version")
     commands.add_parser("version", help="print the version")
