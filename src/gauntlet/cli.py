@@ -10,6 +10,8 @@ from typing import Any, NamedTuple
 
 from gauntlet import __version__
 from gauntlet.agents.shared import guard, installer
+from gauntlet.ci import logs as ci_logs
+from gauntlet.ci import output as ci_output
 from gauntlet.core import approvals, brand, caps, config, git_ops, live_card, models, state
 from gauntlet.core.config import Config
 from gauntlet.core.errors import EXIT_ASK_USER, EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE, UsageError
@@ -278,6 +280,18 @@ def _hook_api(args: argparse.Namespace) -> Outcome:
     return Outcome(EXIT_OK, f"install only hooks written for hook API {HOOK_API}")
 
 
+def _ci(args: argparse.Namespace) -> Outcome:
+    code, step = ci_output.run(
+        config.repo_root(),
+        pr=args.pr,
+        branch=args.branch,
+        include_logs=args.logs,
+        max_lines=args.max_lines,
+        as_json=args.json,
+    )
+    return Outcome(code, step)
+
+
 def _version(args: argparse.Namespace) -> Outcome:
     print(f"{PROG} {__version__}")
     return Outcome(EXIT_OK, f"run {PROG} --help to list the commands")
@@ -285,6 +299,7 @@ def _version(args: argparse.Namespace) -> Outcome:
 
 _BUILT: dict[str, Callable[[argparse.Namespace], Outcome]] = {
     "gate": _gate,
+    "ci": _ci,
     "tree": _tree,
     "rule": _rule,
     "lock": _lock,
@@ -372,6 +387,40 @@ def _add_clock_actions(clock: argparse.ArgumentParser) -> None:
     status = actions.add_parser("status", help="show the Coder's working time and tokens")
     for parser in (resume, pause, status):
         _add_part(parser, "the part the clock counts for")
+
+
+def _positive_int(value: str) -> int:
+    if not (value.isascii() and value.isdecimal()) or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"'{value}' is not a positive integer")
+    return int(value)
+
+
+def _add_ci_options(parser: argparse.ArgumentParser) -> None:
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--pr", metavar="N", type=_positive_int, help="pull request number")
+    target.add_argument("--branch", help="branch name to inspect (default: current branch)")
+    log_opts = parser.add_mutually_exclusive_group()
+    log_opts.add_argument(
+        "--logs",
+        dest="logs",
+        action="store_true",
+        help="include sanitized failure logs (default)",
+    )
+    log_opts.add_argument(
+        "--no-logs",
+        dest="logs",
+        action="store_false",
+        help="skip fetching failure logs for failing checks",
+    )
+    parser.set_defaults(logs=True)
+    parser.add_argument(
+        "--max-lines",
+        metavar="N",
+        type=_positive_int,
+        default=ci_logs.DEFAULT_MAX_LINES,
+        help="maximum lines per failure log (default: %(default)d)",
+    )
+    _add_json_option(parser)
 
 
 def _part(value: str) -> int:
@@ -463,6 +512,13 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True, metavar="<command>")
     _add_gate_options(
         commands.add_parser("gate", help="check the story branch against its base commit")
+    )
+    _add_ci_options(
+        commands.add_parser(
+            "ci",
+            help="inspect GitHub Actions CI checks and failure logs for a PR or branch",
+            allow_abbrev=False,
+        )
     )
     _add_tree_actions(commands.add_parser("tree", help="create or remove a throwaway git worktree"))
     _add_rule_actions(commands.add_parser("rule", help="verify or retire a custom ast-grep rule"))
@@ -576,7 +632,7 @@ def _strip_place(part: int | None) -> tuple[str | None, int, int | None]:
     return branch, part if part in numbers else numbers[0], len(numbers)
 
 
-_LIVE_COMMANDS = frozenset({"gate", "init-scan", "sabotage"})
+_LIVE_COMMANDS = frozenset({"gate", "init-scan", "sabotage", "ci"})
 
 
 class _Banner(NamedTuple):
