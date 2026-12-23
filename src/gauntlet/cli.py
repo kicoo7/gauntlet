@@ -10,7 +10,7 @@ from typing import Any, NamedTuple
 
 from gauntlet import __version__
 from gauntlet.agents.shared import guard, installer
-from gauntlet.core import approvals, brand, caps, config, git_ops, models, state
+from gauntlet.core import approvals, brand, caps, config, git_ops, live_card, models, state
 from gauntlet.core.config import Config
 from gauntlet.core.errors import EXIT_ASK_USER, EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE, UsageError
 from gauntlet.gate import gate, sabotage
@@ -576,8 +576,30 @@ def _strip_place(part: int | None) -> tuple[str | None, int, int | None]:
     return branch, part if part in numbers else numbers[0], len(numbers)
 
 
-def _strip(args: argparse.Namespace) -> str | None:
-    """The banner the command opens and closes with on a terminal, or None. Never raises."""
+_LIVE_COMMANDS = frozenset({"gate", "init-scan", "sabotage"})
+
+
+class _Banner(NamedTuple):
+    phase: str
+    place: str
+    strip: str
+
+
+class _RunResult(NamedTuple):
+    outcome: Outcome
+    footer: str | None
+    show_next: bool
+
+
+def _place(branch: str | None, part: int, total: int | None) -> str:
+    segments = [branch or "no branch"]
+    if total is not None:
+        segments.append(f"Part {part}/{total}")
+    return brand.SEPARATOR.join(segments)
+
+
+def _banner(args: argparse.Namespace) -> _Banner | None:
+    """The phase, place, and plain banner of a branded TTY command, or None. Never raises."""
     phase = _strip_phase(args)
     if phase is None:
         return None
@@ -585,47 +607,80 @@ def _strip(args: argparse.Namespace) -> str | None:
         branch, part, total = _strip_place(getattr(args, "part", None))
     except OSError:
         branch, part, total = None, 1, None
-    return brand.banner("CLI", branch, part, total, phase)
+    return _Banner(
+        phase,
+        _place(branch, part, total),
+        brand.banner("CLI", branch, part, total, phase),
+    )
 
 
-def _close_strip(parsed: argparse.Namespace, strip: str, code: int) -> str:
-    """The closing verdict strip for a TTY command, with the knight mascot on full gate and
-    retro verdicts when the active style enables it."""
-    on = brand.coloured(sys.stderr, False)
-    verdict, colour = brand.verdict_word(parsed.command, code)
-    line = f"{strip} {brand.paint(verdict, colour, on)}"
-    only = getattr(parsed, "only", None)
-    if brand.shows_mascot(parsed.command, only, brand.style(), on):
-        phase = brand.CLI_PHASES[parsed.command]
-        speech = f"{phase} {verdict}"
-        line = f"{line}\n{brand.mascot(speech, verdict, colour, on)}"
-    return brand.fit(line, sys.stderr)
+def _bubble_footer(banner: _Banner, command: str, outcome: Outcome, with_mascot: bool) -> str:
+    verdict, _ = brand.verdict_word(command, outcome.code)
+    block = brand.speech_bubble(
+        banner.phase,
+        banner.place,
+        verdict=verdict,
+        message=outcome.next_step,
+        with_mascot=with_mascot,
+        on=True,
+    )
+    return brand.fit(block, sys.stderr)
 
 
-def _run(parser: argparse.ArgumentParser, argv: Sequence[str] | None) -> tuple[Outcome, str | None]:
-    """The outcome of the command and the result strip to print before its next step, or None
-    when the command opened no strip."""
+def _run_plain(parsed: argparse.Namespace, banner: _Banner) -> _RunResult:
+    print(brand.fit(banner.strip, sys.stderr), file=sys.stderr, flush=True)
+    outcome = _dispatch(parsed)
+    verdict, _ = brand.verdict_word(parsed.command, outcome.code)
+    return _RunResult(outcome, brand.fit(f"{banner.strip} {verdict}", sys.stderr), True)
+
+
+def _run_live(parsed: argparse.Namespace, banner: _Banner) -> _RunResult:
+    card = live_card.LiveCard(
+        banner.phase, banner.place, message=f"Running {banner.phase.lower()}", stream=sys.stderr
+    )
+    with card:
+        outcome = _dispatch(parsed)
+        verdict, _ = brand.verdict_word(parsed.command, outcome.code)
+        card.finish(verdict, message=outcome.next_step)
+    return _RunResult(outcome, None, False)
+
+
+def _run_branded(parsed: argparse.Namespace, banner: _Banner) -> _RunResult:
+    if not brand.coloured(sys.stderr, False):
+        return _run_plain(parsed, banner)
+    style_name = brand.style()
+    if style_name == "mascot":
+        print(brand.fit(banner.strip, sys.stderr), file=sys.stderr, flush=True)
+        outcome = _dispatch(parsed)
+        return _RunResult(outcome, _bubble_footer(banner, parsed.command, outcome, True), False)
+    if parsed.command in _LIVE_COMMANDS:
+        return _run_live(parsed, banner)
+    outcome = _dispatch(parsed)
+    footer = _bubble_footer(banner, parsed.command, outcome, style_name != "box")
+    return _RunResult(outcome, footer, False)
+
+
+def _run(parser: argparse.ArgumentParser, argv: Sequence[str] | None) -> _RunResult:
+    """Run the parsed command with its TTY card or plain strip lifecycle."""
     parsed = _parse(parser, argv)
     if isinstance(parsed, Outcome):
-        return parsed, None
-    strip = _strip(parsed)
-    if strip is not None:
-        header = brand.open_header(strip, "CLI", brand.style(), brand.coloured(sys.stderr, False))
-        print(brand.fit(header, sys.stderr), file=sys.stderr, flush=True)
-    outcome = _dispatch(parsed)
-    if strip is None:
-        return outcome, None
-    return outcome, _close_strip(parsed, strip, outcome.code)
+        return _RunResult(parsed, None, True)
+    banner = _banner(parsed)
+    if banner is None:
+        return _RunResult(_dispatch(parsed), None, True)
+    return _run_branded(parsed, banner)
 
 
 def _dispatch(parsed: argparse.Namespace) -> Outcome:
     try:
         return _BUILT[parsed.command](parsed)
     except UsageError as error:
-        print(f"{PROG}: {error}", file=sys.stderr)
+        live_card.emit(f"{PROG}: {error}", stream=sys.stderr)
         return Outcome(EXIT_USAGE, error.next_step)
     except Exception as error:
-        print(f"{PROG}: internal error ({type(error).__name__}): {error}", file=sys.stderr)
+        live_card.emit(
+            f"{PROG}: internal error ({type(error).__name__}): {error}", stream=sys.stderr
+        )
         return Outcome(EXIT_USAGE, "report this internal error to the user and stop")
 
 
@@ -675,14 +730,15 @@ def _handle_signals() -> Generator[None]:
 def main(argv: Sequence[str] | None = None) -> int:
     with _handle_signals():
         try:
-            outcome, result = _run(build_parser(), argv)
+            ran = _run(build_parser(), argv)
         except _Terminated as stop:
             print(
                 f"next: interrupted by signal {stop.sig}; run {PROG} again if needed",
                 file=sys.stderr,
             )
             return 128 + stop.sig
-    if result is not None:
-        print(result, file=sys.stderr)
-    print(f"next: {outcome.next_step}", file=sys.stderr)
-    return outcome.code
+    if ran.footer is not None:
+        print(ran.footer, file=sys.stderr)
+    if ran.show_next:
+        print(f"next: {ran.outcome.next_step}", file=sys.stderr)
+    return ran.outcome.code
