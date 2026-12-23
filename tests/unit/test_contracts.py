@@ -13,9 +13,10 @@ from gauntlet.core.config import Memory
 from gauntlet.core.errors import UsageError
 from gauntlet.gate import gate_checks
 from gauntlet.gate.testing.anticheat import Scope
-from gauntlet.memory import episodes, gate_runs, story
+from gauntlet.memory import episodes, gate_runs, retro_ledger, story
 from gauntlet.memory.episodes import Handoff
 from gauntlet.memory.gate_runs import GateRun
+from gauntlet.memory.retro_ledger import RetroEntry
 from tests.conftest import Repo
 from tests.stories import BRANCH, approve, plan_text, publish, write_plan
 
@@ -416,6 +417,8 @@ def test_s9_s10_review_receipt_hooks_resume_fast_and_plan_blocker(js_repo: Repo)
     )
     r_ok = contracts.review_receipt(contracts.evidence(js_repo.root, None, base))
     assert r_ok.status == "pass" and "part 2" in r_ok.detail
+    assert contracts.before_push(js_repo.root) is not None
+    retro_ledger.record(js_repo.root, RetroEntry(132.0, BRANCH, 2, head, 10.0, 0, 0, 0, 0, 0, 1))
     assert contracts.before_push(js_repo.root) is None
 
     # A later 'changes' receipt from the same reviewer supersedes an earlier 'approved' receipt.
