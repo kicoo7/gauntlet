@@ -50,7 +50,7 @@ _ASCII_MAP = str.maketrans(
 _EMOJI_SPEC = (
     "\u2014=-- 🛠=[SETUP] 🛡=[PASS] 🚨=[FAIL] ✋=[ASK] 👉=[NEXT] 🧠=[PLAN] 🔬=[SPIKE] "
     "🧐=[REVIEW] ⚒=[CODE] 🔍=[REVIEW] 📜=[RETRO] 🏆=[TROPHY] 🔒=[LOCK] 📝=[MEM] "
-    "⏱=[CAPS] 🧪=[SABOTAGE]"
+    "⏱=[CAPS] 🧪=[SABOTAGE] 📡=[CI]"
 )
 
 ROLE_EMOJIS: dict[str, str] = {
@@ -76,6 +76,7 @@ PHASE_EMOJIS: dict[str, str] = {
     "Memory": "📝",
     "Caps": "⏱️",
     "Sabotage": "🧪",
+    "CI": "📡",
 }
 _VERDICT_EMOJIS: dict[str, str] = {"FAIL": "🚨", "ERROR": "🚨", "ASK": "✋"}
 SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
@@ -121,9 +122,10 @@ CLI_PHASES: dict[str, str] = {
     "init-scan": "Setup",
     "check-freshness": "Setup",
     "record-scan": "Setup",
+    "ci": "CI",
 }
 
-VERDICT_COMMANDS = ("gate", "lock", "sabotage", "retro")
+VERDICT_COMMANDS = ("gate", "lock", "sabotage", "retro", "ci")
 
 _FAILED = {1: ("FAIL", RED), 3: ("ASK", YELLOW)}
 
