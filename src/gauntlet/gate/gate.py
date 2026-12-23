@@ -363,7 +363,9 @@ _DETAIL_FIXES: tuple[tuple[str, Callable[[str], bool], str], ...] = (
 )
 _ONLY_PASS = {
     review_quotes.NAME: "work on the bugs of the review, each one quotes a changed line",
-    contracts.REVIEW_RECEIPT: "push the branch and open the draft pull request",
+    contracts.REVIEW_RECEIPT: (
+        "run gauntlet-next retro --part <n>, then push the branch and open the draft pull request"
+    ),
 }
 
 

@@ -79,7 +79,7 @@ class Agents:
 @dataclass(frozen=True)
 class Memory:
     max_repeats: int = 2
-    max_plan_rounds: int = 2
+    max_plan_rounds: int = 10
     digest_chars: int = 3200
     handoff_chars: int = 3200
 
@@ -93,7 +93,7 @@ class Protocol:
 class Retro:
     max_check_sec: float = 300.0
     max_attempts: int = 1
-    max_plan_rounds: int = 2
+    max_plan_rounds: int = 10
     max_tokens_per_line: int = 5000
     max_repeats: int = 2
     max_guard_denials: int = 2
@@ -376,7 +376,13 @@ def _agents(key: str, value: Json) -> Agents:
 
 def _memory(key: str, value: Json) -> Memory:
     ks = ("maxRepeats", "maxPlanRounds", "digestChars", "handoffChars")
-    f, ds = _object(key, value, ks, f"an object with {', '.join(ks)}"), (2, 2, 3200, 3200)
+    ds = (
+        Memory.max_repeats,
+        Memory.max_plan_rounds,
+        Memory.digest_chars,
+        Memory.handoff_chars,
+    )
+    f = _object(key, value, ks, f"an object with {', '.join(ks)}")
     return Memory(*(_whole_number(f"{key}.{k}", f.get(k, d)) for k, d in zip(ks, ds, strict=True)))
 
 

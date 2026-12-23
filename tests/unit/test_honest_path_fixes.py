@@ -327,6 +327,9 @@ def test_s1221_gate_records_base_and_rejects_non_default_base_for_push_and_revie
         ),
         Memory(),
     )
+    assert contracts.before_push(js_repo.root) is not None
+    fake_time.wait(1)
+    assert run_cli("retro", "--part", "1", cwd=js_repo.root).code == 0
     assert contracts.before_push(js_repo.root) is None
     assert run_cli("gate", "--only", contracts.REVIEW_RECEIPT, cwd=js_repo.root).code == 0
 
