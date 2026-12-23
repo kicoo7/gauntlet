@@ -169,6 +169,11 @@ def _c(d: _Dict, k: str) -> str:
     return _opt(d, k) or ""
 
 
+def _ts(d: _Dict, k: str) -> str:
+    v = _c(d, k)
+    return "" if v.startswith("0001-01-01") else v
+
+
 def _i(d: _Dict, k: str) -> int | None:
     return v if isinstance((v := d.get(k)), int) and not isinstance(v, bool) else None
 
@@ -221,7 +226,8 @@ class _Session:
         return (int(m[1]), int(m[2]) if m[2] else None) if m else (None, None)
 
     def _rollup_item(self, e: _Dict) -> _Item:
-        rank: _Rank = (_c(e, "completedAt") or _c(e, "startedAt"), _c(e, "startedAt"))
+        started = _ts(e, "startedAt")
+        rank: _Rank = (_ts(e, "completedAt") or started, started)
         if e.get("__typename") == "StatusContext" or ("context" in e and "name" not in e):
             st, name, url = _c(e, "state"), _c(e, "context"), _c(e, "targetUrl")
             chk = CiCheck(name, "", _bucket("", st), st, st, url)
@@ -232,14 +238,17 @@ class _Session:
         return ("CheckRun", wf, name), rank, chk
 
     def _run_item(self, e: _Dict) -> _Item:
-        started, updated = _c(e, "startedAt"), _c(e, "updatedAt")
+        started, updated = _ts(e, "startedAt"), _ts(e, "updatedAt")
         wf, name = _c(e, "workflowName"), _c(e, "name") or _c(e, "displayTitle")
         st, conc, url = _c(e, "status"), _c(e, "conclusion"), _c(e, "url")
         chk = CiCheck(name, wf, _bucket(st, conc), st, conc, url, _i(e, "databaseId"))
         return (wf, name), (updated or started, started), chk
 
     def _newest_runs(self, runs: Sequence[_Dict]) -> tuple[str, list[_Dict]]:
-        best = max((_c(r, "startedAt"), _c(r, "updatedAt"), -i) for i, r in enumerate(runs))
+        best = max(
+            (_ts(r, "startedAt") or _ts(r, "updatedAt"), _ts(r, "updatedAt"), -i)
+            for i, r in enumerate(runs)
+        )
         sha = _c(runs[-best[2]], "headSha")
         return sha, [r for r in runs if _c(r, "headSha") == sha]
 
@@ -294,6 +303,7 @@ class _Session:
             return []
         res = self.gh(["run", "view", str(rid), "--log-failed"])
         if res.returncode != 0:
+            self.seen_runs.add(rid)
             return [self._err(rid, c.job_id, c.name, _note("gh run view", res))]
         if res.stdout.strip():
             self.seen_runs.add(rid)
@@ -355,4 +365,5 @@ def read_ci(
         if pr_num is None and "no pull requests found" in res.stderr.lower():
             return session.branch_report(target)
         raise UsageError(_note("gh pr view", res), _AUTH_STEP)
-    return session.pr_report(session.parse_json(res.stdout, "gh pr view"), target)
+    fb_branch = "" if pr_num is not None else target
+    return session.pr_report(session.parse_json(res.stdout, "gh pr view"), fb_branch)

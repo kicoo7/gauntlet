@@ -641,3 +641,173 @@ def test_failure_log_budget_subtracts_prior_logs_across_checks(tmp_path: Path) -
     assert [fl.job_id for fl in report.failure_logs] == [None, 401, 402, 403, 404]
     assert not any("405/logs" in " ".join(c) for c in calls)
     assert not any("406/logs" in " ".join(c) for c in calls)
+
+
+def test_go_zero_time_completed_at_and_updated_at_do_not_beat_live_reruns(tmp_path: Path) -> None:
+    # gh 2.45.0 emits "0001-01-01T00:00:00Z" for unset completedAt on IN_PROGRESS CheckRuns.
+    rollup = [
+        {
+            "__typename": "CheckRun",
+            "workflowName": "CI",
+            "name": "tests",
+            "status": "COMPLETED",
+            "conclusion": "FAILURE",
+            "startedAt": "2026-01-01T10:00:00Z",
+            "completedAt": "2026-01-01T10:03:00Z",
+        },
+        {
+            "__typename": "CheckRun",
+            "workflowName": "CI",
+            "name": "tests",
+            "status": "IN_PROGRESS",
+            "conclusion": "",
+            "startedAt": "2026-01-01T10:05:00Z",
+            "completedAt": "0001-01-01T00:00:00Z",
+        },
+    ]
+    pr_runner, _ = _route({}, {("pr", "view"): reader.GhResult(0, _pr_body(rollup), "")})
+    pr_report = reader.read_ci(tmp_path, pr=5, runner=pr_runner)
+    assert pr_report.status == "pending"
+    assert pr_report.checks[0].bucket == "pending"
+
+    # Branch runs with Go zero-time updatedAt fall back to startedAt.
+    branch_runs = [
+        {
+            "databaseId": 81,
+            "name": "CI",
+            "workflowName": "CI",
+            "status": "completed",
+            "conclusion": "failure",
+            "headBranch": "feat/z",
+            "headSha": "sha-z",
+            "url": "https://github.com/org/repo/actions/runs/81",
+            "startedAt": "2026-01-01T10:00:00Z",
+            "updatedAt": "2026-01-01T10:02:00Z",
+        },
+        {
+            "databaseId": 82,
+            "name": "CI",
+            "workflowName": "CI",
+            "status": "in_progress",
+            "conclusion": "",
+            "headBranch": "feat/z",
+            "headSha": "sha-z",
+            "url": "https://github.com/org/repo/actions/runs/82",
+            "startedAt": "2026-01-01T10:05:00Z",
+            "updatedAt": "0001-01-01T00:00:00Z",
+        },
+    ]
+    b_runner, _ = _route(
+        {},
+        {
+            ("pr", "view"): reader.GhResult(1, "", "no pull requests found"),
+            ("run", "list"): reader.GhResult(0, json.dumps(branch_runs), ""),
+        },
+    )
+    b_report = reader.read_ci(tmp_path, branch="feat/z", runner=b_runner)
+    assert b_report.status == "pending"
+    assert b_report.checks[0].run_id == 82
+
+
+def test_newest_runs_prefers_queued_commit_with_zero_started_at_and_fresh_updated_at(
+    tmp_path: Path,
+) -> None:
+    runs = [
+        {
+            "databaseId": 90,
+            "name": "CI",
+            "workflowName": "CI",
+            "status": "completed",
+            "conclusion": "failure",
+            "headBranch": "feat/q",
+            "headSha": "old-sha",
+            "url": "https://github.com/org/repo/actions/runs/90",
+            "startedAt": "2026-01-01T10:00:00Z",
+            "updatedAt": "2026-01-01T10:02:00Z",
+        },
+        {
+            "databaseId": 91,
+            "name": "CI",
+            "workflowName": "CI",
+            "status": "queued",
+            "conclusion": "",
+            "headBranch": "feat/q",
+            "headSha": "new-queued-sha",
+            "url": "https://github.com/org/repo/actions/runs/91",
+            "startedAt": "0001-01-01T00:00:00Z",
+            "updatedAt": "2026-01-01T10:08:00Z",
+        },
+    ]
+    runner, _ = _route(
+        {},
+        {
+            ("pr", "view"): reader.GhResult(1, "", "no pull requests found"),
+            ("run", "list"): reader.GhResult(0, json.dumps(runs), ""),
+        },
+    )
+    report = reader.read_ci(tmp_path, branch="feat/q", runner=runner)
+
+    assert report.status == "pending"
+    assert report.head_sha == "new-queued-sha"
+    assert report.checks[0].run_id == 91
+
+
+def test_expired_run_does_not_repeat_log_fetch_or_starve_subsequent_failing_run(
+    tmp_path: Path,
+) -> None:
+    rollup = [
+        *[
+            {
+                "__typename": "CheckRun",
+                "workflowName": "CI",
+                "name": f"expired-job-{i}",
+                "status": "COMPLETED",
+                "conclusion": "FAILURE",
+                "detailsUrl": f"https://github.com/org/repo/actions/runs/701/job/{i}",
+            }
+            for i in range(1, 6)
+        ],
+        {
+            "__typename": "CheckRun",
+            "workflowName": "CI",
+            "name": "fresh-fail",
+            "status": "COMPLETED",
+            "conclusion": "FAILURE",
+            "detailsUrl": "https://github.com/org/repo/actions/runs/702/job/99",
+        },
+    ]
+    runner, calls = _route(
+        {
+            ("run", "view", "701", "--log-failed"): reader.GhResult(1, "", "run 701 logs expired"),
+            ("run", "view", "702", "--log-failed"): reader.GhResult(0, "ERROR: real failure\n", ""),
+        },
+        {("pr", "view"): reader.GhResult(0, _pr_body(rollup), "")},
+    )
+    report = reader.read_ci(tmp_path, pr=5, runner=runner)
+
+    assert report.status == "fail"
+    assert [fl.run_id for fl in report.failure_logs] == [701, 702]
+    assert sum(1 for c in calls if c == ("run", "view", "701", "--log-failed")) == 1
+    assert report.failure_logs[0].error == "run 701 logs expired"
+    assert report.failure_logs[1].lines == ("ERROR: real failure",)
+
+
+def test_pr_missing_head_ref_name_does_not_leak_pr_number_into_branch(tmp_path: Path) -> None:
+    pr_without_branch = json.dumps(
+        {
+            "number": 42,
+            "title": "no headRefName",
+            "url": "https://github.com/org/repo/pull/42",
+            "headRefOid": "abc",
+            "state": "OPEN",
+            "statusCheckRollup": [],
+        }
+    )
+    r_pr, _ = _route({}, {("pr", "view"): reader.GhResult(0, pr_without_branch, "")})
+    rep_pr = reader.read_ci(tmp_path, pr=42, runner=r_pr)
+    assert rep_pr.branch == ""
+
+    # Branch lookup still falls back to queried branch when PR omits headRefName.
+    r_br, _ = _route({}, {("pr", "view"): reader.GhResult(0, pr_without_branch, "")})
+    rep_br = reader.read_ci(tmp_path, branch="feat/fallback-branch", runner=r_br)
+    assert rep_br.branch == "feat/fallback-branch"
