@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import re
 from pathlib import Path
 from typing import cast
@@ -8,7 +9,7 @@ import yaml
 
 from gauntlet.core import approvals
 from gauntlet.core.config import Config
-from gauntlet.gate import gate, sabotage
+from gauntlet.gate import gate
 from gauntlet.gate.static import secret_scan
 
 ROOT = Path(__file__).parents[2]
@@ -362,7 +363,9 @@ def _assert_s3_roles_guard_and_setup(readme: str) -> None:
     assert "episodes" in custom_rules_sec.lower()
 
     sabotage_sec = _section(readme, "## Sabotage proofs and pre-commit hook")
-    _assert_all_in(sabotage_sec, tuple(f"`{name}`" for name in sorted(sabotage.NOT_COVERED)))
+    sabotage_mod = importlib.import_module("gauntlet.gate.sabotage")
+    not_covered = cast(frozenset[str], vars(sabotage_mod)["NOT_COVERED"])
+    _assert_all_in(sabotage_sec, tuple(f"`{name}`" for name in sorted(not_covered)))
     _assert_all_in(sabotage_sec, ("`review-receipt`", "`test-isolation`", "`role-receipts`"))
 
 
