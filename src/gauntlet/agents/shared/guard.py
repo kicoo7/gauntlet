@@ -14,7 +14,7 @@ from gauntlet.agents.shared.role_rules import role_rule
 from gauntlet.core import approvals, config, git_ops, state
 from gauntlet.core.errors import EXIT_OK, UsageError
 from gauntlet.gate.protocol import plan as plan_file
-from gauntlet.memory import episodes, story
+from gauntlet.memory import episodes, recall, story
 
 PREFIX = "gauntlet-next guard: "
 BLOCK, MAX_PAYLOAD, GO_ON = 2, 1 << 20, "go on"
@@ -277,7 +277,7 @@ def record_receipt(call: Call) -> None:
     if (role := roles.by_agent_type(call.agent_type)) is None:
         return
     if verdict := _receipt_verdict(role, call.command):
-        _event(call, "receipt", role=role.key, verdict=verdict)
+        _event(call, "receipt", _plan_hash(call.root), role=role.key, verdict=verdict)
 
 
 def _plan_hash(root: Path) -> str | None:
@@ -420,11 +420,29 @@ def _post_tool_failure(call: Call) -> tuple[int, str, str]:
     return EXIT_OK, "", GO_ON
 
 
+def _context_for(call: Call, role_key: str) -> str:
+    with suppress(UsageError, OSError, UnicodeDecodeError):
+        return recall.for_role(call.root, role_key)
+    return ""
+
+
+def _subagent_start(call: Call) -> tuple[int, str, str]:
+    if (role := roles.by_agent_type(call.agent_type)) is not None:
+        if text := _context_for(call, role.key):
+            answer = {
+                "hookSpecificOutput": {
+                    "hookEventName": "SubagentStart",
+                    "additionalContext": text,
+                }
+            }
+            print(json.dumps(answer))
+        record_subagent(call, "start")
+    return EXIT_OK, "", GO_ON
+
+
 def _record(call: Call) -> tuple[int, str, str]:
     if call.event == "PostToolUse" and call.tool == "Bash":
         _post_bash(call)
-    elif call.event == "SubagentStart":
-        record_subagent(call, "start")
     elif call.event == "SubagentStop" and roles.by_agent_type(call.agent_type):
         record_commits(call)
         record_subagent(call, "stop")
@@ -435,6 +453,7 @@ _ANSWERS: dict[str, Callable[[Call], tuple[int, str, str]]] = {
     "PreToolUse": _pre_tool,
     "ConfigChange": _config,
     "PostToolUseFailure": _post_tool_failure,
+    "SubagentStart": _subagent_start,
 }
 
 
