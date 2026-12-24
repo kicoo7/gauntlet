@@ -1,9 +1,8 @@
-import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from gauntlet.agents.shared import records
+from gauntlet.agents.shared import plan_loop, records
 from gauntlet.agents.shared.records import Event, Install
 from gauntlet.core import approvals, caps, git_ops, state
 from gauntlet.core.errors import UsageError
@@ -18,6 +17,7 @@ from gauntlet.memory.retro_ledger import RetroEntry
 ROLE_RECEIPTS, REVIEW_RECEIPT = "role-receipts", "review-receipt"
 AGENT_NOTE = "on Claude Code run gauntlet-next install-agents"
 PLAN_BLOCKER_MSG = "stop and ask the user to approve an amended plan"
+_REPLAN = "edit the plan and ask the user to approve it again"
 _PLANNER, _PLAN_REV = "gauntlet-planner", "gauntlet-plan-reviewer"
 _CODER, _CODE_REV = "gauntlet-coder", "gauntlet-code-reviewer"
 
@@ -40,12 +40,6 @@ class Evidence:
     approved: frozenset[str] = frozenset()
     retro: RetroEntry | None = None
     retro_error: str | None = None
-
-
-def effective_mode(root: Path) -> str:
-    if records.read_install(root) is not None:
-        return "hooks"
-    return caps.committed(root).settings.protocol.receipts
 
 
 def _commit_dicts(root: Path, rng: str, log: str) -> tuple[dict[str, str], dict[str, str]]:
@@ -120,8 +114,7 @@ def evidence(root: Path, part: int | None, base: str) -> Evidence:
     head = (git_ops.try_git("rev-parse", "HEAD", cwd=root) or "").strip()
     b, cur, p = _story_ref(root, part, head)
     a_cur, a_b = approvals.load(root, cur or None), approvals.load(root, b or None)
-    inst = records.read_install(root)
-    mode = "hooks" if inst is not None else caps.committed(root).settings.protocol.receipts
+    inst, mode = records.read_install(root), plan_loop.receipts_mode(root)
     evs, hos, gp = _story_records(root, b, cur, p)
     sets, cmts = tuple(records.settings_files(root)), _branch_commits(root, base, head)
     ah, items = a_cur.plan_hash or a_b.plan_hash, a_cur.items | a_b.items
@@ -139,29 +132,6 @@ def _plan_blocker(ev: Evidence) -> str | None:
             ev.approved_hash,
         ) and ho.role in roles:
             return f"plan blocker recorded by {ho.role}: {PLAN_BLOCKER_MSG}"
-    return None
-
-
-def _agent_file_changed(files: Mapping[str, str]) -> str | None:
-    for raw_path, expected in files.items():
-        try:
-            digest = hashlib.sha256(Path(raw_path).read_bytes()).hexdigest()
-        except OSError:
-            return raw_path
-        if digest != expected:
-            return raw_path
-    return None
-
-
-def _check_install(ev: Evidence) -> str | None:
-    if ev.install is None:
-        return "run gauntlet-next install-agents in this clone"
-    if disabled := records.hooks_disabled(ev.settings):
-        return f"hooks are disabled in {disabled}"
-    if records.hooks_digest(Path(ev.install.settings_file), ev.install.command) != ev.install.hooks:
-        return f"installed hooks changed in {ev.install.settings_file}"
-    if changed := _agent_file_changed(ev.install.files):
-        return f"installed agent file changed: {changed}"
     return None
 
 
@@ -199,28 +169,6 @@ def _stops(evs: Sequence[Event], who: str, h: str | None) -> list[Event]:
 def _planner_stop(ev: Evidence) -> tuple[Event | None, str | None]:
     stops = _stops(ev.events, _PLANNER, ev.approved_hash)
     return (min(stops, key=lambda e: e.at), None) if stops else (None, f"no stop for {_PLANNER}")
-
-
-def _valid_plan_reviewer(
-    evs: Sequence[Event], stops: Sequence[Event], t0: float, types: Mapping[str, set[str]]
-) -> tuple[Event | None, str | None]:
-    for s in stops:
-        aid = s.agent_id
-        if not aid or types.get(aid) != {_PLAN_REV} or s.at < t0:
-            continue
-        if _approved_receipt(evs, aid, "plan-reviewer", t0):
-            return s, None
-    return None, "plan reviewer must be a separate gauntlet-plan-reviewer with an approved receipt"
-
-
-def _reviewer_stop(
-    ev: Evidence, t0: float, types: Mapping[str, set[str]]
-) -> tuple[Event | None, str | None]:
-    if matching := _stops(ev.events, _PLAN_REV, ev.approved_hash):
-        return _valid_plan_reviewer(ev.events, matching, t0, types)
-    any_rev = any((e.kind, e.agent_type) == ("stop", _PLAN_REV) for e in ev.events)
-    err = "the approved plan was not reviewed by " if any_rev else "no stop recorded for "
-    return None, f"{err}{_PLAN_REV}"
 
 
 def _record_commit_event(e: Event, shas: set[str], pids: set[str], authors: dict[str, str]) -> None:
@@ -265,36 +213,48 @@ def _sessions(ev: Evidence, role: str) -> set[str]:
     return {h.session for h in ev.handoffs if h.role == role}
 
 
-def _agent_role_receipts(ev: Evidence) -> Result:
+def _changes(ev: Evidence, plan_hash: str) -> str | None:
+    who = ", ".join(plan_loop.changes_on(ev.handoffs, ev.events, plan_hash))
+    return f"{who} recorded changes on the approved plan hash: {_REPLAN}" if who else None
+
+
+def _too_few(reviewers: Sequence[str], role: str) -> str | None:
+    n, needed = len(reviewers), plan_loop.REVIEWERS
+    text = f"{n} of {needed} {role} approvals on the approved plan hash"
+    return f"{text}: run gauntlet-next receipt plan-status" if n < needed else None
+
+
+def _agent_role_receipts(ev: Evidence, plan_hash: str) -> Result:
+    if changes := _changes(ev, plan_hash):
+        return _fail(ROLE_RECEIPTS, changes)
     if not _plan_handoffs(ev, "planner", "done"):
         return _fail(ROLE_RECEIPTS, f"no planner receipt 'done' for plan ({AGENT_NOTE})")
-    revs = _plan_handoffs(ev, "plan-reviewer", "approved")
-    if not revs:
-        return _fail(ROLE_RECEIPTS, f"the approved plan was not reviewed ({AGENT_NOTE})")
-    if not any(r.session not in _sessions(ev, "planner") for r in revs):
-        return _fail(ROLE_RECEIPTS, f"plan-reviewer session matches planner ({AGENT_NOTE})")
+    if few := _too_few(plan_loop.agent_reviewers(ev.handoffs, plan_hash), "plan-reviewer"):
+        return _fail(ROLE_RECEIPTS, f"{few} ({AGENT_NOTE})")
     ok = f"agent-written receipts, not verified by the host (agent; {AGENT_NOTE})"
     return Result(ROLE_RECEIPTS, "pass", ok)
 
 
-def _hooks_plan_check(ev: Evidence) -> tuple[tuple[str, str] | None, str | None]:
-    if problem := _check_install(ev):
-        return None, problem
-    planner, p_err = _planner_stop(ev)
+def _hooks_plan_check(ev: Evidence, plan_hash: str) -> tuple[list[str], str | None]:
+    """The ids of the planner and its plan reviewers, and why the host cannot vouch for them."""
+    problem = _changes(ev, plan_hash) or plan_loop.install_problem(ev.install, ev.settings)
+    if problem:
+        return [], problem
+    planner, missing = _planner_stop(ev)
     if planner is None:
-        return None, p_err
-    reviewer, r_err = _reviewer_stop(ev, planner.at, _types_by_id(ev.events))
-    if reviewer is None:
-        return None, r_err
-    return ((planner.agent_id or "?")[:8], (reviewer.agent_id or "?")[:8]), None
+        return [], missing
+    reviewers = plan_loop.host_reviewers(ev.events, plan_hash)
+    ids = [planner.agent_id or "?", *reviewers[: plan_loop.REVIEWERS]]
+    return ids, _too_few(reviewers, _PLAN_REV)
 
 
-def _hooks_role_receipts(ev: Evidence, scope: Scope) -> Result:
-    ids, err = _hooks_plan_check(ev)
-    if ids is None:
-        return _fail(ROLE_RECEIPTS, err or "missing role receipt")
-    pid, rid, n = ids[0], ids[1], many(len(ev.commits), "commit")
-    ok = f"plan by {_PLANNER} {pid}, reviewed by {_PLAN_REV} {rid}, {n} by {_CODER} (hooks)"
+def _hooks_role_receipts(ev: Evidence, plan_hash: str, scope: Scope) -> Result:
+    ids, err = _hooks_plan_check(ev, plan_hash)
+    if err is not None:
+        return _fail(ROLE_RECEIPTS, err)
+    pid, *rids = (agent_id[:8] for agent_id in ids)
+    by, n = f"{_PLAN_REV} {' and '.join(rids)}", many(len(ev.commits), "commit")
+    ok = f"plan by {_PLANNER} {pid}, reviewed by {by}, {n} by {_CODER} (hooks)"
     return anticheat.settled(ROLE_RECEIPTS, _commit_items(ev), scope, ok, "unattributed commit")
 
 
@@ -303,7 +263,9 @@ def role_receipts(ev: Evidence, scope: Scope) -> Result:
         return Result(ROLE_RECEIPTS, "skip", "plan not approved yet")
     if blocker := _plan_blocker(ev):
         return _fail(ROLE_RECEIPTS, blocker)
-    return _agent_role_receipts(ev) if ev.mode == "agent" else _hooks_role_receipts(ev, scope)
+    if ev.mode == "agent":
+        return _agent_role_receipts(ev, ev.approved_hash)
+    return _hooks_role_receipts(ev, ev.approved_hash, scope)
 
 
 def _review_handoffs(ev: Evidence, pass_at: float) -> list[Handoff]:
@@ -402,14 +364,14 @@ def _unapproved_commit(ev: Evidence) -> str | None:
     return next(items, None)
 
 
-def _role_check_for_review(ev: Evidence) -> str | None:
+def _role_check_for_review(ev: Evidence, plan_hash: str) -> str | None:
     if blocker := _plan_blocker(ev):
         return blocker
     if ev.mode == "agent":
-        res = _agent_role_receipts(ev)
+        res = _agent_role_receipts(ev, plan_hash)
         return res.detail if res.status == "fail" else None
-    ids, err = _hooks_plan_check(ev)
-    return err if ids is None else _unapproved_commit(ev)
+    _, err = _hooks_plan_check(ev, plan_hash)
+    return err or _unapproved_commit(ev)
 
 
 def default_base(root: Path) -> str | None:
@@ -432,7 +394,7 @@ def review_receipt(ev: Evidence) -> Result:
         return _fail(REVIEW_RECEIPT, "plan not approved yet")
     if (pass_at := _valid_gate_pass(ev)) is None:
         return _fail(REVIEW_RECEIPT, f"run gauntlet-next gate on HEAD ({ev.head[:12]}) first")
-    if err := _role_check_for_review(ev):
+    if err := _role_check_for_review(ev, ev.approved_hash):
         return _fail(REVIEW_RECEIPT, err)
     return _agent_review(ev, pass_at) if ev.mode == "agent" else _hooks_review(ev, pass_at)
 

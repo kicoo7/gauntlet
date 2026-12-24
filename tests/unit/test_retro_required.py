@@ -65,26 +65,14 @@ def _setup_hooks_story(repo: Repo, fake_time: FakeTime) -> tuple[str, str, str]:
         repo.root,
         Event(_tick(fake_time), "stop", "s", "p1", "gauntlet-planner", BRANCH, base, plan_hash),
     )
-    records.append(
-        repo.root,
-        Event(
-            _tick(fake_time),
-            "receipt",
-            "s",
-            "r1",
-            "gauntlet-plan-reviewer",
-            BRANCH,
-            base,
-            role="plan-reviewer",
-            verdict="approved",
-        ),
-    )
-    records.append(
-        repo.root,
-        Event(
-            _tick(fake_time), "stop", "s", "r1", "gauntlet-plan-reviewer", BRANCH, base, plan_hash
-        ),
-    )
+    for reviewer in ("r1", "r2"):
+        who = (reviewer, "gauntlet-plan-reviewer", BRANCH, base, plan_hash)
+        records.append(repo.root, Event(_tick(fake_time), "start", "s", *who))
+        records.append(
+            repo.root,
+            Event(_tick(fake_time), "receipt", "s", *who, role="plan-reviewer", verdict="approved"),
+        )
+        records.append(repo.root, Event(_tick(fake_time), "stop", "s", *who))
     records.append(
         repo.root,
         Event(
@@ -114,22 +102,9 @@ def _setup_agent_story(repo: Repo, fake_time: FakeTime) -> tuple[str, str, str]:
         Handoff(_tick(fake_time), BRANCH, 1, "planner", "done", "p1", "plan", sha, plan_hash, None),
         mem,
     )
-    episodes.add_handoff(
-        repo.root,
-        Handoff(
-            _tick(fake_time),
-            BRANCH,
-            1,
-            "plan-reviewer",
-            "approved",
-            "p2",
-            "ok",
-            sha,
-            plan_hash,
-            None,
-        ),
-        mem,
-    )
+    for reviewer in ("p2", "r2"):
+        said = ("plan-reviewer", "approved", reviewer, "ok", sha, plan_hash, None)
+        episodes.add_handoff(repo.root, Handoff(_tick(fake_time), BRANCH, 1, *said), mem)
     episodes.add_handoff(
         repo.root,
         Handoff(

@@ -258,6 +258,11 @@ def test_v1_python_honest_edits_pass_end_to_end_with_correct_product(
         Handoff(2.0, BRANCH, 1, "plan-reviewer", "approved", "r1", "ok", head, plan_hash, None),
         Memory(),
     )
+    episodes.add_handoff(
+        python_repo.root,
+        Handoff(3.0, BRANCH, 1, "plan-reviewer", "approved", "r2", "ok", head, plan_hash, None),
+        Memory(),
+    )
     approve(python_repo, planHash=plan_hash)
 
     result = run_cli("gate", cwd=python_repo.root)

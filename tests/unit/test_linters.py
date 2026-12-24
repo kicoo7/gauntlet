@@ -1034,6 +1034,11 @@ def test_rules_runs_right_after_lint_and_its_failure_skips_the_scenarios(
         Handoff(2.0, BRANCH, 1, "plan-reviewer", "approved", "r1", "ok", head, plan_hash, None),
         Memory(),
     )
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(3.0, BRANCH, 1, "plan-reviewer", "approved", "r2", "ok", head, plan_hash, None),
+        Memory(),
+    )
     approve(js_repo, planHash=plan_hash)
 
     result = run_cli("gate", cwd=js_repo.root)
