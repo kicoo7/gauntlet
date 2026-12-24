@@ -229,9 +229,15 @@ def add_episode(root: Path, episode: Episode, max_repeats: int) -> None:
             fh.write(json.dumps(episode.to_dict(), sort_keys=True) + "\n")
 
 
-def _same_round(x: Entry, ho: Handoff) -> bool:
-    k = ("plan-reviewer", "changes", ho.branch, ho.approved_hash)
-    return isinstance(x, Handoff) and (x.role, x.verdict, x.branch, x.approved_hash) == k
+def plan_rounds(entries: Iterable[Entry], branch: str, cycle: str | None) -> list[list[Handoff]]:
+    """The plan-reviewer receipts of `branch` in the approval cycle `cycle`, one list for each
+    plan hash reviewed, in order of first receipt. One without a plan hash is its own round."""
+    rounds: dict[str, list[Handoff]] = {}
+    key = ("plan-reviewer", branch, cycle)
+    for i, x in enumerate(entries):
+        if isinstance(x, Handoff) and (x.role, x.branch, x.approved_hash) == key:
+            rounds.setdefault(x.plan_hash or f"#{i}", []).append(x)
+    return list(rounds.values())
 
 
 def add_handoff(root: Path, handoff: Handoff, settings: Memory) -> int:
@@ -241,12 +247,13 @@ def add_handoff(root: Path, handoff: Handoff, settings: Memory) -> int:
         raise UsageError(f"receipt: invalid session or summary > {settings.handoff_chars} chars")
     path = store_file(root)
     with atomic.exclusive(path.with_name(LOCK_FILE)):
-        items = read_all(root)
+        items = [*read_all(root), handoff]
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(handoff.to_dict(), sort_keys=True) + "\n")
         if (handoff.role, handoff.verdict) != ("plan-reviewer", "changes"):
             return 0
-        if (n := 1 + sum(_same_round(x, handoff) for x in items)) >= settings.max_plan_rounds:
+        n = len(plan_rounds(items, handoff.branch, handoff.approved_hash))
+        if n >= settings.max_plan_rounds:
             raise StopAsk(f"{n} plan rounds", f"stop and ask the user ({n} rounds)")
         return n
 

@@ -87,18 +87,63 @@ def test_s3_plan_round_cap_stops_on_initial_and_amended_plans_and_appends_verdic
 ) -> None:
     js_repo.story_branch(BRANCH)
     settings = Memory(max_plan_rounds=2)
+    edited = "d" * 64
 
     assert episodes.add_handoff(js_repo.root, _handoff(approved_hash=None), settings) == 1
-    with pytest.raises(StopAsk) as initial_stop:
-        episodes.add_handoff(js_repo.root, _handoff(approved_hash=None, session="rev-2"), settings)
-    assert "stop and ask the user" in initial_stop.value.next_step
+    second = _handoff(approved_hash=None, session="rev-2", plan_hash=edited)
+    with pytest.raises(StopAsk, match="^2 plan rounds$") as initial_stop:
+        episodes.add_handoff(js_repo.root, second, settings)
+    assert initial_stop.value.next_step == "stop and ask the user (2 rounds)"
     assert len(episodes.handoffs(js_repo.root, BRANCH)) == 2
 
     h1, h2 = "1" * 64, "2" * 64
     assert episodes.add_handoff(js_repo.root, _handoff(approved_hash=h1), settings) == 1
+    third = _handoff(approved_hash=h1, session="rev-3", plan_hash=edited)
     with pytest.raises(StopAsk):
-        episodes.add_handoff(js_repo.root, _handoff(approved_hash=h1, session="rev-3"), settings)
+        episodes.add_handoff(js_repo.root, third, settings)
     assert episodes.add_handoff(js_repo.root, _handoff(approved_hash=h2), settings) == 1
+
+
+def test_plan_rounds_group_receipts_by_plan_hash_in_order_of_first_receipt() -> None:
+    first, second = "1" * 64, "2" * 64
+    a = _handoff(session="rev-1", plan_hash=first)
+    b = _handoff(session="rev-2", plan_hash=second, verdict="approved")
+    c = _handoff(session="rev-3", plan_hash=first, verdict="approved")
+
+    assert episodes.plan_rounds([a, b, c], BRANCH, None) == [[a, c], [b]]
+    assert episodes.plan_rounds([b, a, c], BRANCH, None) == [[b], [a, c]]
+    assert episodes.plan_rounds([], BRANCH, None) == []
+
+
+def test_plan_rounds_count_each_receipt_without_a_plan_hash_as_its_own_round() -> None:
+    a, b = (_handoff(session=f"rev-{i}", plan_hash=None) for i in (1, 2))
+    hashed = _handoff(session="rev-3")
+
+    assert episodes.plan_rounds([a, b, hashed], BRANCH, None) == [[a], [b], [hashed]]
+
+
+def test_plan_rounds_ignore_other_branches_cycles_roles_and_kinds() -> None:
+    cycle = "1" * 64
+    mine = _handoff(approved_hash=cycle)
+    others = [
+        _handoff(approved_hash=cycle, branch="feat/other"),
+        _handoff(approved_hash=None),
+        _handoff(approved_hash="2" * 64),
+        _handoff(approved_hash=cycle, role="planner", verdict="done"),
+        _handoff(approved_hash=cycle, role="code-reviewer"),
+        _episode(),
+    ]
+
+    assert episodes.plan_rounds([*others, mine], BRANCH, cycle) == [[mine]]
+
+
+def test_add_handoff_counts_a_second_reviewer_of_one_hash_in_the_same_round(js_repo: Repo) -> None:
+    js_repo.story_branch(BRANCH)
+    settings = Memory(max_plan_rounds=2)
+
+    approved = _handoff(verdict="approved", session="rev-1")
+    assert episodes.add_handoff(js_repo.root, approved, settings) == 0
+    assert episodes.add_handoff(js_repo.root, _handoff(session="rev-2"), settings) == 1
 
 
 def test_s4_s5_handoff_validates_summary_length_verdict_and_session(js_repo: Repo) -> None:
