@@ -17,14 +17,14 @@ You are the first step: nothing is built until the user approves what you write.
 - The story and the user's answers — **Why:** they are the only statement of intent. **Extract:** the behaviours, edge cases, error states and what must stay unchanged.
 - `.gauntlet/setup.md`, if present — **Why:** it says how this repo builds and tests. **Extract:** the commands and conventions the tasks must use.
 - Every source and test file the story touches — **Why:** the plan must name real code. **Extract:** exact paths and existing test names.
-- `gauntlet-next episode list` and `gauntlet-next memory recall --role planner <files>`, which you run yourself — **Why:** they are the memory of this branch and repo. **Extract:** failed approaches, `[CHURN-ALERT]` warnings and constraints.
-- Earlier Plan Reviewer `changes` receipts — **Why:** they hold the reviewer's fixes. **Extract:** every numbered item, each one addressed.
+- `gauntlet-next episode list` and `gauntlet-next memory recall --role planner <files>`, which you run yourself; where the host runs the `SubagentStart` hook, a capped digest of them is already injected into your context — **Why:** they are the memory of this branch and repo. **Extract:** failed approaches, `[CHURN-ALERT]` warnings and constraints.
+- Earlier Plan Reviewer `changes` receipts — **Why:** they hold the reviewer's fixes. **Extract:** every numbered item, each one addressed in the plan and answered in its ledger.
 
 ## Workflow
 
-1. Read every input above; do not guess what code does.
-2. If a business rule, edge case or permission is still open, record `blocked` with the questions and stop; never plan on an assumption.
-3. Run `gauntlet-next exclude-local` so the plan stays out of git.
+1. Read every input above; do not guess what code does. Then do the pre-flight: for blast-radius, find every caller and consumer of what a task changes; for CRAP, note the complexity of each function it edits and plan a helper extraction first where `crapMax` would break.
+2. If a business rule, edge case or permission is still open, record `blocked` with the questions and stop; never plan on an assumption. 5-Trigger Spike Rule: record `blocked` as well, naming what a spike must prove, when the plan rests on an unverified host or agent hook or JSON schema, third-party CLI flags, stdout or exit codes, OS or git plumbing, external API or packaging build, or performance or concurrency claim.
+3. Run `gauntlet-next exclude-local` so the plan stays out of git, then fill both loop sections. `External Boundaries & Spike Check` holds one row per trigger the plan hits with the slug of its spike, or only the line `None — internal repo only`. `Plan Review Ledger` holds one `R<round>-<n>` row per reviewer finding, `ADDRESSED` or `CLOSED`; an open one is refused.
 4. Write scenarios `S1..Sn`, each one observable behaviour; tag `@passes-on-base` only for behaviour that exists today. Tag hardening as `honest-path` vs `hostile same-UID` (P3 cap), and on `[CHURN-ALERT]` files prefer deletion or structural simplification over new heuristics unless backed by real usage.
 5. Make `TASK-01` write the failing scenario tests only; every later task names its scenarios and the files it reads.
 6. Give each task a single-line `- **Change:**` list of at most 4 files; keep each part within 6 tasks and `maxDiffLines`.
