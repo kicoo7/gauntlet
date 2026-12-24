@@ -4,6 +4,7 @@ from argparse import ArgumentParser, ArgumentTypeError, Namespace
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from gauntlet.agents.shared import plan_loop
 from gauntlet.core import approvals, brand, caps, config, git_ops, spike, state
 from gauntlet.core.errors import EXIT_ASK_USER, EXIT_CHECK_FAILED, EXIT_OK, UsageError
 from gauntlet.gate.protocol import plan as plan_file
@@ -11,11 +12,15 @@ from gauntlet.memory import episodes, repo_memory, story
 from gauntlet.memory import recall as recall_mod
 from gauntlet.memory.episodes import Entry, Episode, Handoff, SpikeEpisode, StopAsk
 
+_CONFIRM = (
+    "ask the user to confirm the plan and to run gauntlet-next approve plan in their own terminal"
+)
 _NEXT = {
-    ("planner", "done"): "start a fresh gauntlet-plan-reviewer subagent",
+    ("planner", "done"): (
+        "start two fresh gauntlet-plan-reviewer subagents, each with its own session"
+    ),
     ("plan-reviewer", "approved"): (
-        "ask the user to confirm the plan and to run gauntlet-next approve plan"
-        " in their own terminal"
+        f"run gauntlet-next receipt plan-status; when it passes, {_CONFIRM}"
     ),
     ("plan-reviewer", "changes"): "send the review to a fresh Planner",
     ("coder", "done"): "run gauntlet-next gate on this part",
@@ -27,7 +32,9 @@ _NEXT = {
 def add_arguments(ep_p: ArgumentParser, rec_p: ArgumentParser, pt: Callable[[str], int]) -> None:
     ep = ep_p.add_subparsers(dest="action", required=True)
     add, lst = ep.add_parser("add"), ep.add_parser("list")
-    rec = rec_p.add_subparsers(dest="action", required=True).add_parser("record")
+    receipt = rec_p.add_subparsers(dest="action", required=True)
+    rec = receipt.add_parser("record", allow_abbrev=False)
+    receipt.add_parser("plan-status", allow_abbrev=False)
     for p, fs in ((add, ("--role", "--tried")), (rec, ("--role", "--verdict", "--session"))):
         for f in fs:
             p.add_argument(f, required=True)
@@ -37,6 +44,7 @@ def add_arguments(ep_p: ArgumentParser, rec_p: ArgumentParser, pt: Callable[[str
     grp = rec.add_mutually_exclusive_group(required=True)
     grp.add_argument("--summary")
     grp.add_argument("--summary-file")
+    rec.add_argument("--plan-hash", help="content hash of the plan as it was read")
     for p in (add, lst, rec):
         p.add_argument("--part", type=pt)
         if p is not rec:
@@ -63,6 +71,7 @@ def _add_compact(p: ArgumentParser, pt: Callable[[str], int]) -> None:
 def _add_recall(p: ArgumentParser) -> None:
     p.add_argument("--role", choices=recall_mod.ROLES, default=recall_mod.DEFAULT_ROLE)
     p.add_argument("--json", action="store_true")
+    p.add_argument("--context", action="store_true", help="print what a new subagent is given")
     p.add_argument("paths", nargs="*")
 
 
@@ -126,11 +135,22 @@ def _show_receipt(ho: Handoff, f: plan_file.Plan | plan_file.Absent) -> None:
     print(brand.fit(line + ho.verdict, sys.stdout), flush=True)
 
 
-def run_receipt(a: Namespace) -> tuple[int, str]:
-    root = config.repo_root()
+def _bound_hash(given: str | None, f: plan_file.Plan | plan_file.Absent) -> str | None:
+    """The hash of the plan as it is now, which must be the one `given`, if any."""
+    now = f.content_hash if isinstance(f, plan_file.Plan) else None
+    if given not in (None, now):
+        raise UsageError(
+            f"--plan-hash {given} is not the hash of {plan_file.PLAN_FILE}: the plan changed "
+            "since it was read",
+            "read the plan again, then record a verdict on the plan as it is now",
+        )
+    return now
+
+
+def _record_receipt(root: Path, a: Namespace) -> tuple[int, str]:
     b, p, cur = *story.key(root, a.part), git_ops.current_branch(root)
     f, h = plan_file.read(root, b), git_ops.git("rev-parse", "HEAD", cwd=root).strip()
-    ph = f.content_hash if isinstance(f, plan_file.Plan) else None
+    ph = _bound_hash(getattr(a, "plan_hash", None), f)
     ah = approvals.load(root, cur).plan_hash or approvals.load(root, b).plan_hash
     ho = Handoff(state.now(), b, p, a.role, a.verdict, a.session, _summary(a), h, ph, ah)
     try:
@@ -142,6 +162,33 @@ def run_receipt(a: Namespace) -> tuple[int, str]:
     fb = "stop and ask the user to approve an amended plan"
     other = fb if ho.verdict == "plan-blocker" else "stop and ask the user"
     return EXIT_OK, _NEXT.get((ho.role, ho.verdict), other)
+
+
+def _run_plan_status(root: Path, _: Namespace) -> tuple[int, str]:
+    """Print whether the records prove the plan loop, and the proof; it writes nothing."""
+    branch = story.key(root)[0]
+    plan = plan_file.read(root, branch)
+    if isinstance(plan, plan_file.Absent):
+        raise UsageError(
+            f"{plan.reason}, so there is no plan loop to prove",
+            f"write the plan of '{branch}' to {plan_file.PLAN_FILE}, then run this again",
+        )
+    found = plan_loop.status(root, branch, plan, caps.committed(root).settings.memory)
+    line = f"FAIL plan-loop: {'; '.join(found.problems)}" if found.problems else "PASS plan-loop"
+    print(f"{line}\n{plan_loop.proof(found)}", flush=True)
+    if found.problems:
+        return EXIT_CHECK_FAILED, "finish the loop, then run gauntlet-next receipt plan-status"
+    return EXIT_OK, _CONFIRM
+
+
+_RECEIPT_ACTIONS: dict[str, Callable[[Path, Namespace], tuple[int, str]]] = {
+    "record": _record_receipt,
+    "plan-status": _run_plan_status,
+}
+
+
+def run_receipt(a: Namespace) -> tuple[int, str]:
+    return _RECEIPT_ACTIONS[getattr(a, "action", "record")](config.repo_root(), a)
 
 
 def _run_compact(root: Path, a: Namespace) -> tuple[int, str]:
@@ -165,7 +212,17 @@ def _run_compact(root: Path, a: Namespace) -> tuple[int, str]:
     return EXIT_OK, "commit .gauntlet/memory/episodes.jsonl with the story or PR"
 
 
-def _run_recall(root: Path, a: Namespace) -> tuple[int, str]:
+def _print_context(root: Path, a: Namespace) -> None:
+    """Print the role's context: without files, what the SubagentStart hook injects."""
+    if a.json:
+        raise UsageError(
+            "--context prints text and cannot go with --json", "run again with one of the two"
+        )
+    if text := recall_mod.for_role(root, a.role, a.paths):
+        print(text)
+
+
+def _print_recall(root: Path, a: Namespace) -> None:
     res = recall_mod.recall(root, role=a.role, paths=a.paths)
     if res.over_cap:
         print(
@@ -177,6 +234,11 @@ def _run_recall(root: Path, a: Namespace) -> tuple[int, str]:
         print(json.dumps(res.to_dict()))
     elif text := recall_mod.format_recall(res):
         print(text)
+
+
+def _run_recall(root: Path, a: Namespace) -> tuple[int, str]:
+    show = _print_context if a.context else _print_recall
+    show(root, a)
     return EXIT_OK, "apply these recalled lessons and churn alerts before making changes"
 
 
