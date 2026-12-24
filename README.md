@@ -22,7 +22,7 @@ This repository is under construction. The `gauntlet-loop` package installs both
 | `gauntlet-next approve <id>`, `approve plan`, `approve extend-caps [--part <n>]` | Records an approval of the user for the branch, with the commit HEAD is on. See [Approvals](#approvals). |
 | `gauntlet-next attempt <step> [--part <n>]` | Records a return to the Coder from `gate`, `review`, `qa` or `ci`, and stops the story at its cap. See [Caps on the Coder](#caps-on-the-coder). |
 | `gauntlet-next clock resume\|pause [--tokens <n>]\|status [--part <n>]` | Counts the Coder's working time and tokens, and stops the story at their caps. See [Caps on the Coder](#caps-on-the-coder). |
-| `gauntlet-next episode add\|list ...`, `receipt record ...` | Records capped episodic memory and handoff receipts per story and stops repeated loops. See [Episodes and receipts](#episodes-and-receipts). |
+| `gauntlet-next episode add\|list ...`, `receipt record ...`, `receipt plan-status` | Records capped episodic memory and handoff receipts per story, stops repeated loops, and proves the plan loop before the user approves the plan. See [Episodes and receipts](#episodes-and-receipts). |
 | `gauntlet-next memory compact\|recall\|check ...` | Compacts episodes into git-tracked `.gauntlet/memory/lessons.md` (6,000-char cap), recalls relevant lessons by keyword, or checks repo memory health. See [Episodes and receipts](#episodes-and-receipts). |
 | `gauntlet-next retro [--part <n>] [--json]` | Audits Metrics 1–11 for a part, appends to `<git-common-dir>/gauntlet/retro.jsonl`, flags `[CHURN-ALERT]` anomalies and Metric 11 lint-rule candidates, and is required after code review before push. See [Episodes and receipts](#episodes-and-receipts). |
 | `gauntlet-next exclude-local` | Adds Gauntlet's local `.gauntlet/` paths to the clone's `.git/info/exclude` so git keeps them untracked. |
@@ -121,7 +121,7 @@ A tree holds the files of its commit, so a file that git ignores is missing ther
 | `plan-drift` | Every changed file is listed by a task of the plan, or is a new test file |
 | `part-size` | The changed lines outside test, test-support and lock files are no more than `maxDiffLines` |
 | `scenario-tests-locked` | Every scenario test is as it was written before the product code |
-| `role-receipts` | Required role subagent stops, receipts, and coder commit attributions are present (non-blocking) |
+| `role-receipts` | The planner, two distinct plan reviewers on the approved plan hash, and coder commit attributions are on record (non-blocking) |
 | `branch-name` | The branch has a prefix the repository's branch names use, when most of them have one |
 | `commit-format` | The commit subjects of the branch follow Conventional Commits, when the repository does |
 | `pr-template` | The pull request body in `.gauntlet/pr.md` has every heading of the repository's pull request template |
@@ -242,10 +242,11 @@ gauntlet-next approve protected-path:package.json
 gauntlet-next approve "mutant:src/discount.ts:24:total >= 100#1:>=->>"
 gauntlet-next approve unlock-test S1
 gauntlet-next approve plan
+gauntlet-next approve no-spike:<slug>
 gauntlet-next approve extend-caps [--part <n>]
 ```
 
-`approve <id>` takes an id of the form a check prints, quoted as one word when it holds spaces, and refuses any other text with exit code 2. It checks the form only, not that a check printed that id: what keeps an approval in view is that the gate lists every approval it used under `Approvals used:`. `approve plan` records the plan the user confirmed, see below, and `approve extend-caps` extends the [caps](#caps-on-the-coder) of a part. Approvals belong to the branch HEAD is on and are refused on the default branch and on a detached HEAD. Valid approval prefixes are `protected-path:`, `test-file-removed:`, `test-removed:`, `assertions:`, `new-dep:`, `advisory:`, `plan-drift:`, `mutant:`, `secret:`, `test-reads-source:`, `test-runs-git:`, `unlock-test:`, and `unattributed-commit:`, plus flag-only `part-size` and `branch-name`.
+`approve <id>` takes an id of the form a check prints, quoted as one word when it holds spaces, and refuses any other text with exit code 2. It checks the form only, not that a check printed that id: what keeps an approval in view is that the gate lists every approval it used under `Approvals used:`. `approve plan` records the plan the user confirmed, see below, `approve no-spike:<slug>` lets the plan loop pass without the spike a boundary row names, and `approve extend-caps` extends the [caps](#caps-on-the-coder) of a part. Approvals belong to the branch HEAD is on and are refused on the default branch and on a detached HEAD. Valid approval prefixes are `protected-path:`, `test-file-removed:`, `test-removed:`, `assertions:`, `new-dep:`, `advisory:`, `plan-drift:`, `mutant:`, `secret:`, `test-reads-source:`, `test-runs-git:`, `unlock-test:`, `no-spike:`, and `unattributed-commit:`, plus flag-only `part-size` and `branch-name`.
 
 The approvals are kept in `.gauntlet/approvals.json`, a local file that is never committed, with one record for each branch:
 
@@ -255,7 +256,7 @@ The approvals are kept in `.gauntlet/approvals.json`, a local file that is never
                          {"id": "extend-caps:1", "commit": "<sha>"}]}}
 ```
 
-Every approval records the commit HEAD was on when it was given: `commit` for the plan, and one for each item. Approving an id again moves it to the new commit. `approve plan` writes `planHash`, the hash of the scenarios and tasks the [`plan-unchanged`](#the-plan-checks) check compares, `localFiles`, the SHA-256 of each untracked file that matches `protectedLocalGlobs` for the `protected-files` check, and `commit`. It refuses a plan that is missing or that the `plan` check would fail, and keeps the items of the branch. Each `extend-caps` is an item of its own, `extend-caps:<part>`.
+Every approval records the commit HEAD was on when it was given: `commit` for the plan, and one for each item. Approving an id again moves it to the new commit. `approve plan` writes `planHash`, the hash of the plan the [`plan-unchanged`](#the-plan-checks) check compares, `localFiles`, the SHA-256 of each untracked file that matches `protectedLocalGlobs` for the `protected-files` check, and `commit`. It refuses a plan that is missing, that the `plan` check would fail, or whose [plan loop](#episodes-and-receipts) is not proven, prints the Plan Loop Proof Summary when it records one, and keeps the items of the branch. Each `extend-caps` is an item of its own, `extend-caps:<part>`.
 
 The agent can write this file as well as the user. Nothing in it is a secret or a signature the agent could not recompute, so what makes an approval visible is the output: the gate names every approval it used with the commit it was given at, and the failure names the exact id. Where Claude Code runs [the guard](#role-subagents-and-the-guard) as a hook, it refuses an agent's edit of the file and an agent's `gauntlet-next approve`; elsewhere nothing keeps the agent from writing the file. A file that cannot be read as such a record stops the command with exit code 2 and tells the agent to stop and ask the user, because only the user corrects it. Approvals written by an earlier development version as plain ids, without their commits, are refused the same way: the user approves each again.
 
@@ -289,11 +290,19 @@ The counts and caps are a visible limit, not a lock. They live in `caps.json` in
 
 ### Episodes and receipts
 
-`gauntlet-next episode add|list` and `gauntlet-next receipt record` append structured attempts, `kind: "spike"` discovery episodes, and handoff receipts to `<git-common-dir>/gauntlet/episodes.jsonl`, keyed by the story branch and part (following honest renames like `caps`). Repeated identical failed attempts past `memory.maxRepeats` exit 3 without appending; Plan Reviewer `changes` verdicts at `>= memory.maxPlanRounds` (`10`) append and exit 3. Passing full `gauntlet-next gate` runs also record their commit, part, and timestamp in `<git-common-dir>/gauntlet/gate-runs.json`.
+`gauntlet-next episode add|list` and `gauntlet-next receipt record` append structured attempts, `kind: "spike"` discovery episodes, and handoff receipts to `<git-common-dir>/gauntlet/episodes.jsonl`, keyed by the story branch and part (following honest renames like `caps`). Repeated identical failed attempts past `memory.maxRepeats` exit 3 without appending; a Plan Reviewer `changes` verdict that leaves `memory.maxPlanRounds` (`10`) or more rounds appends and exits 3, where all reviews of one plan hash are one round. Passing full `gauntlet-next gate` runs also record their commit, part, and timestamp in `<git-common-dir>/gauntlet/gate-runs.json`.
+
+**The plan loop.** Every round, two fresh Plan Reviewers read the plan. Each passes the hash it read as `--plan-hash <sha256>` to `receipt record`; without the option the receipt takes the plan's current hash, and a hash that is no longer the plan's is refused, so no review counts for a text its reviewer did not see. `gauntlet-next receipt plan-status` writes nothing, prints `PASS plan-loop` or `FAIL plan-loop: <problems>` with the Plan Loop Proof Summary, and exits 0 only when:
+
+- the plan has both [loop sections](#the-plan-checks) and they are well formed;
+- a planner `done` receipt names the current hash, within 1 to `memory.maxPlanRounds` rounds;
+- two distinct reviewers approved the current hash, and nobody recorded `changes` on it. Such a receipt is never outvoted or withdrawn: only an edit of the plan, and a new round, clears it;
+- every earlier round with a `changes` receipt has a ledger row;
+- no spike is still running, and every spike a boundary row names is verified or let off by the user with `gauntlet-next approve no-spike:<slug>`.
 
 **Tech discovery spikes.** Before finalizing a plan, the planner runs a time- and turn-budgeted discovery spike in a throwaway worktree on the riskiest part of your plan. Because the Planner stays read-only, when it hits an unverified runtime, tool, or OS assumption it stops with `--verdict blocked`, and the orchestrator runs `gauntlet-next spike start` / `gauntlet-next spike finish` with a fresh Spike subagent capped by `spikeMaxMinutes` (`10`), `spikeMaxTurns` (`15`), and `spikeMaxProbes` (`3`). Finishing tears down the worktree and logs a `<= 500`-token summary as a `kind: "spike"` episode.
 
-**Git-tracked repo memory.** `gauntlet-next memory compact`, `recall`, and `check` maintain curated project lessons in `.gauntlet/memory/lessons.md` (6,000-char cap) so future stories recall past fixes without bloating prompts.
+**Git-tracked repo memory.** `gauntlet-next memory compact`, `recall`, and `check` maintain curated project lessons in `.gauntlet/memory/lessons.md` (6,000-char cap) so future stories recall past fixes without bloating prompts. `gauntlet-next memory recall --role <role> --context` prints the text a role starts with, whole lines up to 8,000 characters: its lessons, churn alerts and matching episodes, and the story's own episodes (lessons only for the Code Reviewer). [The guard](#role-subagents-and-the-guard) injects the same text at `SubagentStart`.
 
 **Retrospective (`gauntlet-next retro`).** Audits Metrics 1–11 for the part, appends each run to `<git-common-dir>/gauntlet/retro.jsonl`, flags `[CHURN-ALERT]` anomalies and Metric 11 lint-rule candidates, and is required after code review before push (`gauntlet-next retro --part <n>`).
 
@@ -319,7 +328,7 @@ In `--json`, `tier.files` lists every risky file, and is empty below tier 2. The
 
 ### The plan checks
 
-A story is planned in `.gauntlet/plan.md`, a local file that is never committed. The plan checks hold the branch to that plan:
+A story is planned in `.gauntlet/plan.md`, a local file that is never committed. Next to its problem, scenarios and tasks, the plan holds two loop sections, the record of how it was checked: `External Boundaries & Spike Check` is the one line `None — internal repo only` or names the spike that proved each boundary, and `Plan Review Ledger` answers every reviewer finding. The hash the user approves covers both. Earlier versions hashed the plan another way, so a plan approved before this version must be approved again, with a proven [plan loop](#episodes-and-receipts). The plan checks hold the branch to that plan:
 
 ````markdown
 # Plan: Discount codes
@@ -328,6 +337,9 @@ A story is planned in `.gauntlet/plan.md`, a local file that is never committed.
 
 ## 1. Problem & Goal
 A cart has no discount. Add a discount code. The sum of the prices stays as it is.
+
+## External Boundaries & Spike Check
+None — internal repo only
 
 ## 2. Gherkin Scenarios
 ```gherkin
@@ -353,12 +365,18 @@ Scenario: S1 — a discount code lowers the total
 - **Change:** `src/discount.ts` (new), `src/cart.ts`
 
 </details>
+
+## Plan Review Ledger
+| ID | Reviewer | Issue | Status | Resolution |
+|---|---|---|---|---|
+| R1-1 | reviewer-2 | S1 names no code that is refused | ADDRESSED | S1 states the refused code |
 ````
 
 What the gate reads of it:
 
 - The branch is the first `**Branch:**` followed by a name in backticks. A plan that names another branch than the one HEAD is on counts as absent when that branch has no approval or lock record; when a lock record (or an approval carrying a `commit` SHA) exists for a branch that HEAD continues, `plan-unchanged` and `scenario-tests-locked` fail even if the plan is deleted or re-headed and edited (`approve plan` writes `commit`, the commit HEAD was on; a plan approved on the base commit, where a branch starts, names no commit of its story, so for it the lock record or the branch's own ref stands in, as for an approval without `commit`). A plan that names no branch counts for every branch.
-- The three sections start at second-level headings whose text, after a number, starts with `Problem`, with `Scenarios` or `Gherkin`, and with `Tasks`.
+- The three sections every plan needs start at second-level headings whose text, after a number, starts with `Problem`, with `Scenarios` or `Gherkin`, and with `Tasks`.
+- The two loop sections start with `External Boundaries` and `Plan Review Ledger`. The `plan` check refuses a malformed one but lets a plan without them pass; `approve plan` needs both. Boundaries stand in a table `| Trigger | Boundary | Spike |`, the last cell the slug of a spike. The triggers are 1 host or agent hook or JSON schema, 2 third-party CLI flags, stdout or exit codes, 3 OS or git plumbing, 4 external API or packaging build, and 5 performance or concurrency claim. The ledger is a table with one row per finding: an ID `R<round>-<n>`, `reviewer-1` or `reviewer-2`, the issue, `ADDRESSED` or `CLOSED`, and the resolution. An `OPEN` row, or any other line in either section, is refused.
 - A part starts at a heading of the third level or deeper that reads `Part <n>`, and the square brackets at its end hold the ids of its scenarios. A plan without such a heading is one part.
 - A task is a `<summary>` with `<strong>TASK-<n></strong>`, the ids of the scenarios it serves in square brackets, and a title. Up to its `</details>`, a line with `**Change:**` or `**Modify / Create Files:**` lists the files it changes and a line with `**Read:**` or `**Read Directories / Reference Files:**` the files it reads, each path in backticks. A path that ends with `/` stands for every file below that folder, and one with `*` is a pattern like those of `testGlobs`.
 - Tasks and parts are read in the Tasks section only, and outside fenced code blocks.
@@ -367,15 +385,15 @@ What the gate reads of it:
 
 | Check | Fails when | Approval id |
 |---|---|---|
-| `plan` | Git tracks `.gauntlet/plan.md`. A section is missing. A scenario has no id, or two share one. A task stands above the first part header, names no scenario id, names a scenario id the plan does not have, or names no file to change. Two tasks share an id or two parts a number. A part has no task or more tasks than `maxTasksPerPart`. The first task of a part changes a file that is no test file. A scenario is served by no task | none |
-| `plan-unchanged` | The plan is not approved yet, or the scenarios or tasks differ from the plan the user approved | none |
+| `plan` | Git tracks `.gauntlet/plan.md`. A section is missing. A scenario has no id, or two share one. A task stands above the first part header, names no scenario id, names a scenario id the plan does not have, or names no file to change. Two tasks share an id or two parts a number. A part has no task or more tasks than `maxTasksPerPart`. The first task of a part changes a file that is no test file. A scenario is served by no task. A loop section is malformed | none |
+| `plan-unchanged` | The plan is not approved yet, or its scenarios, tasks or loop sections differ from the plan the user approved | none |
 | `plan-drift` | The branch changes a file that is no test file and that no task of the part lists, or a test file of the base commit that no task of the part lists | `plan-drift:<path>` |
 | `part-size` | The lines added and removed in the changed files that are no test, test-support or lock files are more than `maxDiffLines` | `part-size` |
 
 What the checks read:
 
 - `plan` checks every part, whatever part the run names. The first task of a part writes the scenario tests, so every file it lists must match `testGlobs`. A plan whose tasks change nothing but files that match `lowRiskGlobs` has no test to write and is let off that rule.
-- `plan-unchanged` compares a hash with `planHash` in the approvals file. The hash covers the Scenarios section, the Tasks section and every gherkin block, with each run of whitespace as one space, so the Problem text and the layout may change and nothing else. The check fails with `plan not approved yet` until the record of the branch holds a `planHash`, which `gauntlet-next approve plan` writes.
+- `plan-unchanged` compares a hash with `planHash` in the approvals file. The hash covers each line of the Scenarios, Tasks and two loop sections and of every gherkin block, with each run of whitespace as one space and blank lines left out, plus the scenarios, parts and tasks the gate reads from them. So the Problem text, blank lines and spacing may change and nothing else. The check fails with `plan not approved yet` until the record of the branch holds a `planHash`, which `gauntlet-next approve plan` writes.
 - `plan-drift` looks at the tasks of one part, and at every task of a plan with one part. A test file that is new on the branch is always allowed, so tests can be added freely. A deleted file and the old name of a renamed file count as changed. It is skipped on a branch that changes no file.
 - `part-size` counts the whole change of the branch against its base commit, uncommitted and untracked work included. A renamed file counts with the lines that differ, a deleted file with every line it had, a binary file with none.
 
@@ -493,7 +511,7 @@ A bug may carry the optional key `"ratchet"`, which names the lint rule that wou
 
 ### The role checks
 
-`role-receipts` runs on every full gate pass after the plan checks (skipping while the plan is unapproved, and never skipping `scenarios` or slow checks). In `hooks` mode (whenever `install-agents` recorded an install or `protocol.receipts` is `"hooks"` on the base commit), it verifies the installed hook/agent digests, `disableAllHooks`, a `gauntlet-planner` stop for the approved plan hash, a separate `gauntlet-plan-reviewer` stop + host-recorded `approved` receipt after it, and every non-merge commit attributed to `gauntlet-coder` by SHA or patch-id (approvable via `unattributed-commit:<sha12>`). In `agent` mode it checks distinct-session agent receipts and notes they are not host-verified.
+`role-receipts` runs on every full gate pass after the plan checks (skipping while the plan is unapproved, and never skipping `scenarios` or slow checks). In `hooks` mode (whenever `install-agents` recorded an install or `protocol.receipts` is `"hooks"` on the base commit), it verifies the installed hook/agent digests, `disableAllHooks`, a `gauntlet-planner` stop for the approved plan hash, two distinct plan reviewers after it (each a `gauntlet-plan-reviewer` stop + host-recorded `approved` receipt on that hash), and every non-merge commit attributed to `gauntlet-coder` by SHA or patch-id (approvable via `unattributed-commit:<sha12>`). In `agent` mode it checks distinct-session agent receipts, a planner `done` and two plan-reviewer `approved` on the approved plan hash among them, and notes they are not host-verified. In both modes a `changes` receipt on the approved plan hash fails the check until the plan is edited and approved again.
 
 `gauntlet-next gate --only review-receipt` runs after a full (non-`--fast`) gate pass on `HEAD` (pinned to the default base — runs with a non-default `--base` are rejected for push/review) and verifies a fresh `gauntlet-code-reviewer` (or distinct-session receipt in `agent` mode) started after that pass, stopped on `HEAD`, and recorded `approved`, with all `role-receipts` rules and no open `plan-blocker` receipt. Before `git push` and `gh pr create|ready` on active stories, the guard enforces both `review-receipt` and a post-review `gauntlet-next retro --part <n>` run on `HEAD`, and blocks `SendMessage` resumes of recorded reviewers. Stacked multi-part branches are unsupported: merge Part 1 into the default branch before starting Part 2.
 
@@ -1008,7 +1026,8 @@ A rule may start from a review. The Verifier ends the receipt summary line of ea
 
 Gauntlet's roles run as Claude Code subagents named `gauntlet-planner`, `gauntlet-plan-reviewer`, `gauntlet-coder` and `gauntlet-code-reviewer`. `gauntlet-next guard` is the hook that watches them. Claude Code runs it for each hook event with the event's JSON on stdin, and the input of an event inside a subagent names that subagent's type, so the host, not the agent, says which role acted. The guard:
 
-- records the start and stop of each role subagent (a stop with the hash of the plan), and every new commit of the branch with its `git patch-id --stable` under the agent type whose Bash call or stop showed it (none for the main agent). It writes to `~/.gauntlet/records/<repo-key>/`, outside the checkout and its git folder;
+- gives each role subagent its repo memory at `SubagentStart`, the text `gauntlet-next memory recall --role <role> --context` prints;
+- records the start and stop of each role subagent (a stop and a receipt with the hash of the plan), and every new commit of the branch with its `git patch-id --stable` under the agent type whose Bash call or stop showed it (none for the main agent). It writes to `~/.gauntlet/records/<repo-key>/`, outside the checkout and its git folder;
 - refuses, for every agent and the main session alike, Edit, Write and NotebookEdit of `.gauntlet/approvals.json`, `<git-common-dir>/gauntlet/`, `~/.gauntlet/records/`, the user, project and local `.claude` settings files (the main checkout's local file in a linked worktree) and `.claude/agents/gauntlet-*.md`; a Read of the records; and a Bash command that names any of them. Paths are resolved first, so `..` and links do not get around it;
 - refuses `gauntlet-next approve` from any agent (the agent shows the finding and the user types the command in their own terminal), `gauntlet-next guard` run by hand, and `gh pr merge`;
 - refuses common honest-path shortcuts to skip git hooks: `--no-verify` or a prefix of it down to `--no-v`, an `-n` in a flag group of `git commit` before any of `m F C c t S u` (such as `-nm`), `-c core.hooksPath=...` or `--config-env=core.hooksPath=...` before the git subcommand, and `git config core.hooksPath`, even to read or unset it;
@@ -1026,9 +1045,11 @@ EOF
 
 A refusal exits with 2 and one line, `gauntlet-next guard: <who> may not <what>: <instead>`. The guard's own failure, such as a payload that is not JSON or a home folder it cannot write, never blocks a tool call: it exits with 0 and a warning, and the record it could not write is missing later. It is a guard against shortcuts, not a sandbox: a process of the same user can write any file, and a Bash command that builds a path at run time is not recognised. Nor are script files, text a shell reads from stdin or a pipe (`... | xargs gauntlet-next`, `bash <<EOF`), variables the shell expands (`git commit $FLAGS`), `GIT_CONFIG_*` variables, or git aliases of `commit`. The guard is an honest-path guardrail against accidental shortcuts, not an adversarial sandbox: CI and human PR review remain the security boundary.
 
-The guard also holds each role to its tools. The Planner edits only `.gauntlet/plan.md`, the Code Reviewer only `.gauntlet/review.json`, the Plan Reviewer nothing, and the three of them run one listed read-only command per call (`git diff`, `log`, `show`, `status`, `rev-parse`, `merge-base`, `gauntlet-next episode`, `gauntlet-next memory recall`, a receipt for their own role, the gate checks of their role, and for the Planner `exclude-local`, `init-scan`, and `check-freshness`), with no shell operator, no git option before the subcommand and no git option that writes or runs a program. The Coder edits anything but the plan, the review and the PR text, and may not push, run `gh` or record a receipt for another role. On a story whose plan the user approved, the main agent edits only `.gauntlet/pr.md` and `.gauntlet/review.json` and records no receipt.
+The guard also holds each role to its tools. The Planner edits only `.gauntlet/plan.md`, the Code Reviewer only `.gauntlet/review.json`, the Plan Reviewer nothing, and the three of them run one listed read-only command per call (`git diff`, `log`, `show`, `status`, `rev-parse`, `merge-base`, `gauntlet-next episode`, `gauntlet-next memory recall`, `gauntlet-next receipt plan-status`, a receipt for their own role, the gate checks of their role, and for the Planner `exclude-local`, `init-scan`, and `check-freshness`), with no shell operator, no git option before the subcommand and no git option that writes or runs a program. The Coder edits anything but the plan, the review and the PR text, and may not push, run `gh` or record a receipt for another role. On a story whose plan the user approved, the main agent edits only `.gauntlet/pr.md` and `.gauntlet/review.json` and records no receipt.
 
 `gauntlet-next install-agents (--model <id> | --family <name>) [--host <host>] [--dry-run] [--force]` sets a checkout up for Claude Code only. It writes `.claude/agents/gauntlet-*.md`, each with the role's `tools:`, `disallowedTools:`, preloaded `skills:`, its model and effort from `gauntlet-next models` (`inherit` by default unless overridden in `~/.gauntlet/models.toml`), its `maxTurns` from `agents.maxTurns` and its prompt, and adds the guard's six hook entries to the local settings file Claude Code reads (the main checkout's in a linked worktree), with the absolute path of `gauntlet-next`. Other keys and hooks stay. It lists the written paths in `info/exclude` and keeps a record of what it wrote under `~/.gauntlet/records/<repo-key>/installed.json`. An agent file edited since the last install stops it with exit code 3 unless `--force` is given; `--dry-run` prints the files and writes nothing. Non-Claude families/models (`--family gemini`, `--family gpt`, or matching `--model` prefixes) and other hosts (`--host codex` and the like) exit with 2 without writing local files: Gemini CLI, Antigravity, and Codex skip `install-agents`, load role prompts with `gauntlet prompt <role>` (or `gauntlet-next prompt <role>`), and run on `agent`-mode receipts via `gauntlet-next receipt record`.
+
+After an update of Gauntlet, run `gauntlet-next install-agents` again with the same options in every clone and worktree, and restart the session: the agent files hold a copy of the role prompts, so until then the subagents run on the old ones.
 
 ## Models for each role
 
