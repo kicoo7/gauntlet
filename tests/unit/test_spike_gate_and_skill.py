@@ -107,7 +107,7 @@ def test_s9_gauntlet_plan_skill_and_readme_document_spike_workflow() -> None:
     written = skill_text.split("````markdown\n")[1].split("````")[0]
     found = parse(written)
     assert found.branch == "<prefix>/<slug>"
-    assert found.sections == {"problem", "scenarios", "tasks"}
+    assert found.sections == {"problem", "boundaries", "scenarios", "tasks", "ledger"}
     assert found.scenarios == (Scenario("S1", "S1 — <happy path>", False),)
     assert found.parts == (Part(1, "<what this pull request delivers>", ("S1",)),)
     assert found.tasks == (

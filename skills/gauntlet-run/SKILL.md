@@ -16,8 +16,8 @@ You are the main agent, the orchestrator. You plan with the user, start the role
 
 1. Fetch the default branch and create the story branch from it.
 2. Start `gauntlet-planner` with the story. It writes `.gauntlet/plan.md` with the `gauntlet-plan` skill.
-3. Start a fresh `gauntlet-plan-reviewer`. On `changes`, send its findings to a new `gauntlet-planner` and review again with another fresh reviewer, at most `memory.maxPlanRounds` rounds; past that, stop and ask the user.
-4. Show the plan to the user. When they confirm it, ask the user to type `gauntlet-next approve plan` in their own terminal.
+3. For each round, start two fresh `gauntlet-plan-reviewer` subagents, each with its own session label. When either records `changes`, send the findings of both to a new `gauntlet-planner`, which edits the plan and answers each one in its `Plan Review Ledger`; then start the next round. Run at most `memory.maxPlanRounds` rounds; past that, stop and ask the user.
+4. Run `gauntlet-next receipt plan-status`. It must pass before you ask the user to approve; on `FAIL`, finish what it names. Then show the user the plan and that proof. When they confirm it, ask the user to type `gauntlet-next approve plan` in their own terminal.
 
 ## Each part
 
