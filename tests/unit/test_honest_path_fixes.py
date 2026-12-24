@@ -41,6 +41,13 @@ def _approve_with_handoffs(
         ),
         Memory(),
     )
+    episodes.add_handoff(
+        repo.root,
+        Handoff(
+            at + 1.0, branch, 1, "plan-reviewer", "approved", "r2", "ok", head, plan_hash, None
+        ),
+        Memory(),
+    )
     approve(repo, branch, planHash=plan_hash)
     return plan_hash
 

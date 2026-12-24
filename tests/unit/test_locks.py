@@ -134,6 +134,11 @@ def _approve_plan(repo: Repo, plan_body: str) -> str:
         Handoff(2.0, BRANCH, 1, "plan-reviewer", "approved", "r1", "ok", head, plan_hash, None),
         Memory(),
     )
+    episodes.add_handoff(
+        repo.root,
+        Handoff(3.0, BRANCH, 1, "plan-reviewer", "approved", "r2", "ok", head, plan_hash, None),
+        Memory(),
+    )
     approve(repo, planHash=plan_hash)
     return plan_hash
 
