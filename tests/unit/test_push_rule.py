@@ -61,23 +61,12 @@ def _setup_ready_hooks_story(repo: Repo, part: int = 1) -> tuple[str, str]:
     records.append(
         repo.root, Event(10.0, "stop", "s", "p1", "gauntlet-planner", BRANCH, base, plan_hash)
     )
-    records.append(
-        repo.root,
-        Event(
-            20.0,
-            "receipt",
-            "s",
-            "r1",
-            "gauntlet-plan-reviewer",
-            BRANCH,
-            base,
-            role="plan-reviewer",
-            verdict="approved",
-        ),
-    )
-    records.append(
-        repo.root, Event(21.0, "stop", "s", "r1", "gauntlet-plan-reviewer", BRANCH, base, plan_hash)
-    )
+    for at, reviewer in ((19.0, "r1"), (22.0, "r2")):
+        who = (reviewer, "gauntlet-plan-reviewer", BRANCH, base, plan_hash)
+        said = Event(at + 1.0, "receipt", "s", *who, role="plan-reviewer", verdict="approved")
+        records.append(repo.root, Event(at, "start", "s", *who))
+        records.append(repo.root, said)
+        records.append(repo.root, Event(at + 2.0, "stop", "s", *who))
     records.append(
         repo.root,
         Event(
