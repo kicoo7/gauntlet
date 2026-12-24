@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from gauntlet import __version__
-from gauntlet.agents.shared import guard, installer, roles
+from gauntlet.agents.shared import guard, installer, plan_loop, roles
 from gauntlet.ci import logs as ci_logs
 from gauntlet.ci import output as ci_output
 from gauntlet.core import approvals, brand, caps, config, git_ops, live_card, models, state
@@ -18,7 +18,7 @@ from gauntlet.core.errors import EXIT_ASK_USER, EXIT_CHECK_FAILED, EXIT_OK, EXIT
 from gauntlet.gate import gate, sabotage
 from gauntlet.gate.protocol import locks, plan_checks
 from gauntlet.gate.protocol import plan as plan_file
-from gauntlet.gate.protocol.plan import Absent
+from gauntlet.gate.protocol.plan import Absent, Plan
 from gauntlet.gate.static import rules
 from gauntlet.gate.testing import anticheat
 from gauntlet.gate.testing.anticheat import many
@@ -87,6 +87,17 @@ def _approval_branch(root: Path, settings: Config) -> str:
     return branch
 
 
+def _loop_proof(root: Path, branch: str, plan: Plan) -> str:
+    """The proof that this very plan went through its loop, under the committed settings."""
+    status = plan_loop.status(root, branch, plan, caps.committed(root).settings.memory)
+    if status.problems:
+        raise UsageError(
+            f"the plan loop of '{branch}' is not proven: {'; '.join(status.problems)}",
+            f"run {PROG} receipt plan-status, finish the loop, then ask the user again",
+        )
+    return plan_loop.proof(status)
+
+
 def _approve_plan(root: Path, settings: Config, branch: str, head: str) -> Outcome:
     plan = plan_file.read(root, branch)
     if isinstance(plan, Absent):
@@ -100,12 +111,13 @@ def _approve_plan(root: Path, settings: Config, branch: str, head: str) -> Outco
             f"{plan_file.PLAN_FILE} is not a plan a story can be held to: {'; '.join(problems)}",
             f"correct {plan_file.PLAN_FILE}, then ask the user to confirm it again",
         )
+    proof = _loop_proof(root, branch, plan)
     local = anticheat.local_files(root, settings)
     approvals.approve_plan(root, branch, plan.content_hash, local, head)
     files = f": {', '.join(local)}" if local else ""
     print(
         f"approved the plan of '{branch}' at {head[:12]}, its scenarios and tasks hashed as "
-        f"{plan.content_hash[:12]}, {many(len(local), 'local file')} recorded{files}",
+        f"{plan.content_hash[:12]}, {many(len(local), 'local file')} recorded{files}\n{proof}",
         flush=True,
     )
     return Outcome(

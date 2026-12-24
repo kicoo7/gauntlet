@@ -18,7 +18,8 @@ SPIKES_FILE = "spikes.json"
 LOCK_FILE = "spikes.lock"
 BRANCH_PREFIX = "spike/"
 TREE_PREFIX = "spike-"
-_SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
+SLUG = r"[a-z0-9][a-z0-9_-]{0,47}"
+_SLUG = re.compile(SLUG)
 
 
 @dataclass(frozen=True)

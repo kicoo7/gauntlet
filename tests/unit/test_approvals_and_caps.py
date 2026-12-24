@@ -749,6 +749,13 @@ def test_approve_plan_records_the_plan_the_local_files_and_the_commit(
     assert result.out == (
         f"approved the plan of '{BRANCH}' at {head[:12]}, its scenarios and tasks hashed as "
         f"{digest[:12]}, 2 local files recorded: .env, .env.local\n"
+        "Plan Loop Proof Summary\n"
+        f"  planHash: {digest}\n"
+        "  rounds: 1/10\n"
+        "  spike: none\n"
+        "  reviewer #1: r1 (agent)\n"
+        "  reviewer #2: r2 (agent)\n"
+        "  ledger: 0 addressed, 0 closed, 0 open\n"
     )
     assert saved(js_repo)[BRANCH] == {
         "planHash": digest,
@@ -781,6 +788,61 @@ def test_approve_plan_refuses_a_plan_a_story_cannot_be_held_to(
 
     assert result.code == 2
     assert "is not a plan a story can be held to: the Tasks section is missing" in result.err
+    assert not (js_repo.root / APPROVALS_FILE).exists()
+
+
+def test_approve_plan_names_every_problem_of_an_unproven_loop_and_changes_no_approval(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    story(js_repo)
+    approve(js_repo, planHash="a" * 64, items=["part-size"])
+    before = (js_repo.root / APPROVALS_FILE).read_bytes()
+
+    result = run(run_cli, js_repo, "approve", "plan")
+
+    assert (result.code, result.out) == (2, "")
+    assert (
+        f"the plan loop of '{BRANCH}' is not proven: no planner 'done' receipt on this plan hash; "
+        "0 plan review rounds recorded for this approval, not 1 to 10; "
+        "0 of 2 plan-reviewer approvals on this plan hash\n"
+    ) in result.err
+    assert result.next_lines == [
+        "next: run gauntlet-next receipt plan-status, finish the loop, then ask the user again"
+    ]
+    assert (js_repo.root / APPROVALS_FILE).read_bytes() == before
+
+
+def test_approve_plan_takes_the_round_limit_from_the_base_commit(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    publish(js_repo, {".gauntlet.json": '{"memory": {"maxPlanRounds": 4}}'})
+    proven_story(js_repo)
+    js_repo.write(".gauntlet.json", '{"memory": {"maxPlanRounds": 9}}')
+
+    result = run(run_cli, js_repo, "approve", "plan")
+
+    assert result.code == 0
+    assert "  rounds: 1/4\n" in result.out
+
+
+@pytest.mark.parametrize("slug", ["p", "probe-hook", "0_probe", "a" * 48])
+def test_a_missing_spike_is_waived_by_its_slug(js_repo: Repo, run_cli: RunCli, slug: str) -> None:
+    story(js_repo)
+
+    result = run(run_cli, js_repo, "approve", f"no-spike:{slug}")
+
+    assert result.code == 0
+    assert approvals.load(js_repo.root, BRANCH).items == {f"no-spike:{slug}"}
+
+
+@pytest.mark.parametrize("slug", ["", "-probe", "Probe", "probe hook", "probe/hook", "a" * 49])
+def test_no_spike_takes_only_a_spike_slug(js_repo: Repo, run_cli: RunCli, slug: str) -> None:
+    story(js_repo)
+
+    result = run(run_cli, js_repo, "approve", f"no-spike:{slug}")
+
+    assert result.code == 2
+    assert "is not an approval id the gate prints" in result.err
     assert not (js_repo.root / APPROVALS_FILE).exists()
 
 

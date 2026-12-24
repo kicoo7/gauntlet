@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-from gauntlet.core import atomic, git_ops
+from gauntlet.core import atomic, git_ops, spike
 from gauntlet.core.errors import UsageError
 
 APPROVALS_FILE = ".gauntlet/approvals.json"
@@ -40,7 +40,7 @@ _COMMIT_SHA = re.compile(r"[0-9a-f]{7,64}")
 _APPROVABLE = re.compile(
     r"(?:protected-path|test-file-removed|test-removed|assertions|new-dep|advisory|plan-drift"
     r"|mutant|secret|test-reads-source|test-runs-git):\S.*|part-size|branch-name|unlock-test:S\d+"
-    r"|unattributed-commit:[0-9a-f]{12}"
+    rf"|unattributed-commit:[0-9a-f]{{12}}|no-spike:{spike.SLUG}"
 )
 
 
