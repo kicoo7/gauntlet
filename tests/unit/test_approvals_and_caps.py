@@ -8,14 +8,25 @@ from gauntlet.core.caps import NOTICE
 from gauntlet.core.errors import UsageError
 from gauntlet.gate.protocol import plan as plan_file
 from tests.conftest import FakeTime, Repo, Result, RunCli, check_lines
-from tests.stories import BRANCH, approve, checks, plan_text, publish, sha256, write_plan
+from tests.stories import (
+    BRANCH,
+    approve,
+    checks,
+    plan_text,
+    prove_loop,
+    publish,
+    sha256,
+    with_loop_sections,
+    write_plan,
+)
 
 TEST = "tests/discount.test.ts"
 MODULE = "src/discount.ts"
-PLAN = plan_text(
+ONE_PART = plan_text(
     "  Scenario: S1 — applies discount\n    Then the total is lower\n", [TEST], [MODULE]
 )
-TWO_PARTS = PLAN.replace("### Part 1 of 1", "### Part 1 of 2") + (
+PLAN = with_loop_sections(ONE_PART)
+TWO_PARTS = ONE_PART.replace("### Part 1 of 1", "### Part 1 of 2") + (
     "\n### Part 2 of 2 · More · [S1]\n\n<details>\n<summary><strong>TASK-03</strong> · [S1] · "
     "Commit tests</summary>\n\n- **Change:** `tests/more.test.ts`\n\n</details>\n"
 )
@@ -27,6 +38,12 @@ def story(repo: Repo, plan: str | None = PLAN, branch: str = BRANCH) -> None:
     repo.story_branch(branch)
     if plan is not None:
         write_plan(repo, plan)
+
+
+def proven_story(repo: Repo) -> None:
+    """A story whose plan went through its loop, so that `approve plan` accepts it."""
+    repo.story_branch(BRANCH)
+    prove_loop(repo, PLAN)
 
 
 def run(run_cli: RunCli, repo: Repo, *args: str) -> Result:
@@ -174,7 +191,7 @@ def test_the_caps_come_from_the_base_commit_not_the_branch(js_repo: Repo, run_cl
 def test_counts_follow_the_branch_the_plan_names_when_it_is_renamed(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
-    story(js_repo)
+    proven_story(js_repo)
     js_repo.write(TEST, 'test("S1 — applies discount", () => {});\n')
     js_repo.commit("Add the scenario test")
     run(run_cli, js_repo, "approve", "plan")
@@ -191,7 +208,7 @@ def test_counts_follow_the_branch_the_plan_names_when_it_is_renamed(
 def test_a_copy_of_a_story_branch_that_still_exists_is_refused(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
-    story(js_repo)
+    proven_story(js_repo)
     js_repo.write(TEST, 'test("S1 — applies discount", () => {});\n')
     js_repo.commit("Add the scenario test")
     run(run_cli, js_repo, "approve", "plan")
@@ -715,7 +732,7 @@ def test_approvals_need_a_story_branch(js_repo: Repo, run_cli: RunCli, detach: b
 def test_approve_plan_records_the_plan_the_local_files_and_the_commit(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
-    story(js_repo)
+    proven_story(js_repo)
     js_repo.write(".env.example", "TOKEN=\n")
     js_repo.commit("Show the settings")
     js_repo.write(".env", "TOKEN=abc\n")
@@ -768,7 +785,7 @@ def test_approve_plan_refuses_a_plan_a_story_cannot_be_held_to(
 
 
 def test_approve_plan_keeps_the_approved_items(js_repo: Repo, run_cli: RunCli) -> None:
-    story(js_repo)
+    proven_story(js_repo)
     approve(js_repo, items=["part-size"])
 
     run(run_cli, js_repo, "approve", "plan")
@@ -787,7 +804,7 @@ def test_the_help_lists_the_commands(js_repo: Repo, run_cli: RunCli) -> None:
 def test_a_plan_approved_where_the_branch_starts_still_guards_a_renamed_branch(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
-    story(js_repo)
+    proven_story(js_repo)
     run(run_cli, js_repo, "approve", "plan")
     js_repo.write(TEST, 'test("S1 — applies discount", () => {});\n')
     js_repo.commit("Add the scenario test")
@@ -803,7 +820,7 @@ def test_a_plan_approved_where_the_branch_starts_still_guards_a_renamed_branch(
 def test_a_plan_approved_where_an_earlier_story_started_does_not_hold_a_later_one(
     js_repo: Repo, run_cli: RunCli, main_moved: bool
 ) -> None:
-    story(js_repo)
+    proven_story(js_repo)
     run(run_cli, js_repo, "approve", "plan")
     js_repo.git("switch", "main")
     js_repo.git("branch", "--delete", "--force", BRANCH)
@@ -931,7 +948,7 @@ def test_s8_caps_flags_conflicting_origin_main_and_master(js_repo: Repo, run_cli
 def test_s9_gate_counts_copy_branch_under_head_and_caps_counted_refuses_it(
     js_repo: Repo, run_cli: RunCli, fake_time: FakeTime
 ) -> None:
-    story(js_repo)
+    proven_story(js_repo)
     js_repo.write(TEST, 'test("S1 — applies discount", () => {});\n')
     js_repo.commit("Add the scenario test")
     run(run_cli, js_repo, "approve", "plan")

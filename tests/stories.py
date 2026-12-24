@@ -9,7 +9,11 @@ from typing import cast
 
 from gauntlet.core import git_ops
 from gauntlet.core.approvals import APPROVALS_FILE
-from gauntlet.gate.protocol.plan import PLAN_FILE
+from gauntlet.core.config import Memory
+from gauntlet.gate.protocol import plan_sections
+from gauntlet.gate.protocol.plan import PLAN_FILE, parse
+from gauntlet.memory import episodes
+from gauntlet.memory.episodes import Handoff
 from tests.conftest import Repo, Result, RunCli
 
 BRANCH = "feat/cart"
@@ -113,6 +117,29 @@ def write_plan(repo: Repo, text: str) -> None:
     """Write the local plan file, which git leaves alone as in a real run."""
     git_ops.exclude_local_paths(repo.root)
     repo.write(PLAN_FILE, text)
+
+
+def with_loop_sections(text: str) -> str:
+    """The plan with both sections of the plan loop at its end: no boundary, no ledger row."""
+    return (
+        f"{text}\n## External Boundaries & Spike Check\n{plan_sections.NONE}\n\n"
+        "## Plan Review Ledger\n| ID | Reviewer | Issue | Status | Resolution |\n"
+        "|---|---|---|---|---|\n"
+    )
+
+
+def prove_loop(repo: Repo, text: str, branch: str = BRANCH) -> None:
+    """Write the plan, which has both loop sections, and seed what `approve plan` asks for: the
+    planner's receipt and the approvals of two plan reviewers."""
+    write_plan(repo, text)
+    head, plan_hash = repo.head(), parse(text).content_hash
+    for at, role, verdict, session in (
+        (1.0, "planner", "done", "p1"),
+        (2.0, "plan-reviewer", "approved", "r1"),
+        (3.0, "plan-reviewer", "approved", "r2"),
+    ):
+        said = Handoff(at, branch, 1, role, verdict, session, "ok", head, plan_hash, None)
+        episodes.add_handoff(repo.root, said, Memory())
 
 
 def sha256(repo: Repo, name: str) -> str:

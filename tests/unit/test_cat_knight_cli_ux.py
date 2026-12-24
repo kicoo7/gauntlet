@@ -10,15 +10,12 @@ import pytest
 
 from gauntlet import cli
 from gauntlet.core import brand, config, live_card
-from gauntlet.core.config import Memory
 from gauntlet.gate import gate
 from gauntlet.gate.protocol.plan import parse
-from gauntlet.memory import episodes
-from gauntlet.memory.episodes import Handoff
 from gauntlet.setup import setup_scan
 from tests.conftest import Repo, Result, RunCli
 from tests.hook_calls import own_home
-from tests.stories import approve, plan_text, write_plan
+from tests.stories import approve, plan_text, prove_loop, with_loop_sections
 
 ROOT = Path(__file__).parents[2]
 BRANCH = "feat/x"
@@ -85,7 +82,8 @@ def _piped(monkeypatch: pytest.MonkeyPatch, *, style: str | None = "hybrid") -> 
 
 
 def _one_part() -> str:
-    return plan_text(SCENARIO, ["src/cart.test.ts"], ["src/cart.ts"], branch=BRANCH)
+    text = plan_text(SCENARIO, ["src/cart.test.ts"], ["src/cart.ts"], branch=BRANCH)
+    return with_loop_sections(text)
 
 
 def _story(
@@ -100,21 +98,10 @@ def _story(
         repo.git("push", "origin", "main")
     repo.story_branch(branch)
     repo.write(repo.source, "export const total = 1;\n")
-    head = repo.commit("Change the cart")
+    repo.commit("Change the cart")
     plan_body = _one_part().replace(f"`{BRANCH}`", f"`{branch}`")
-    write_plan(repo, plan_body)
-    plan_hash = parse(plan_body).content_hash
-    episodes.add_handoff(
-        repo.root,
-        Handoff(1.0, branch, 1, "planner", "done", "p1", "plan", head, plan_hash, None),
-        Memory(),
-    )
-    episodes.add_handoff(
-        repo.root,
-        Handoff(2.0, branch, 1, "plan-reviewer", "approved", "r1", "ok", head, plan_hash, None),
-        Memory(),
-    )
-    approve(repo, branch, planHash=plan_hash)
+    prove_loop(repo, plan_body, branch)
+    approve(repo, branch, planHash=parse(plan_body).content_hash)
 
 
 def _setup_repo(repo: Repo) -> None:
