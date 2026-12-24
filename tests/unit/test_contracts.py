@@ -2,11 +2,12 @@ import hashlib
 import json
 import subprocess
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from gauntlet.agents.shared import contracts, records
+from gauntlet.agents.shared import contracts, plan_loop, records
 from gauntlet.agents.shared.records import Event, Install
 from gauntlet.core import approvals, config, git_ops
 from gauntlet.core.config import Memory
@@ -60,6 +61,15 @@ def _scope(repo: Repo, base: str, approved: frozenset[str] = frozenset()) -> Sco
     return Scope(ctx, approved)
 
 
+def _plan_review(
+    at: float, agent_id: str, verdict: str, head: str, plan_hash: str
+) -> tuple[Event, Event]:
+    """The receipt and the stop of one plan reviewer the host saw."""
+    who = (agent_id, "gauntlet-plan-reviewer", BRANCH, head, plan_hash)
+    said = Event(at, "receipt", "s", *who, role="plan-reviewer", verdict=verdict)
+    return said, Event(at + 1.0, "stop", "s", *who)
+
+
 def _setup_hooks_story(repo: Repo, plan_hash: str = "a" * 64) -> tuple[str, list[str], Path, Path]:
     repo.story_branch(BRANCH)
     base = repo.git("merge-base", "HEAD", "origin/main").strip()
@@ -72,23 +82,9 @@ def _setup_hooks_story(repo: Repo, plan_hash: str = "a" * 64) -> tuple[str, list
     records.append(
         repo.root, Event(10.0, "stop", "s", "p1", "gauntlet-planner", BRANCH, base, plan_hash)
     )
-    records.append(
-        repo.root,
-        Event(
-            20.0,
-            "receipt",
-            "s",
-            "r1",
-            "gauntlet-plan-reviewer",
-            BRANCH,
-            base,
-            role="plan-reviewer",
-            verdict="approved",
-        ),
-    )
-    records.append(
-        repo.root, Event(21.0, "stop", "s", "r1", "gauntlet-plan-reviewer", BRANCH, base, plan_hash)
-    )
+    for at, reviewer in ((20.0, "r1"), (22.0, "r2")):
+        for event in _plan_review(at, reviewer, "approved", base, plan_hash):
+            records.append(repo.root, event)
     pairs = tuple((sha, _patch_id(repo, sha)) for sha in shas)
     records.append(
         repo.root,
@@ -97,19 +93,19 @@ def _setup_hooks_story(repo: Repo, plan_hash: str = "a" * 64) -> tuple[str, list
     return base, shas, settings, agent
 
 
-def test_protocol_config_validation_and_effective_mode(js_repo: Repo) -> None:
+def test_protocol_config_validation_and_receipts_mode(js_repo: Repo) -> None:
     assert config.Protocol().receipts == "agent"
-    assert contracts.effective_mode(js_repo.root) == "agent"
+    assert plan_loop.receipts_mode(js_repo.root) == "agent"
 
     publish(js_repo, {".gauntlet.json": json.dumps({"protocol": {"receipts": "hooks"}}) + "\n"})
-    assert contracts.effective_mode(js_repo.root) == "hooks"
+    assert plan_loop.receipts_mode(js_repo.root) == "hooks"
     js_repo.write(".gauntlet.json", json.dumps({"protocol": {"receipts": "agent"}}) + "\n")
-    assert contracts.effective_mode(js_repo.root) == "hooks"
+    assert plan_loop.receipts_mode(js_repo.root) == "hooks"
 
     publish(js_repo, {".gauntlet.json": json.dumps({"protocol": {"receipts": "agent"}}) + "\n"})
-    assert contracts.effective_mode(js_repo.root) == "agent"
+    assert plan_loop.receipts_mode(js_repo.root) == "agent"
     _install(js_repo)
-    assert contracts.effective_mode(js_repo.root) == "hooks"
+    assert plan_loop.receipts_mode(js_repo.root) == "hooks"
 
     js_repo.write(".gauntlet.json", json.dumps({"protocol": {"receipts": "off"}}) + "\n")
     with pytest.raises(UsageError, match="protocol.receipts"):
@@ -126,7 +122,7 @@ def test_s1_s2_s3_s4_hooks_role_receipts_planner_and_reviewer(js_repo: Repo) -> 
     res = contracts.role_receipts(ev, _scope(js_repo, base))
     assert res.status == "pass"
     assert "gauntlet-planner p1" in res.detail
-    assert "gauntlet-plan-reviewer r1" in res.detail
+    assert "gauntlet-plan-reviewer r1 and r2, " in res.detail
     assert "2 commits by gauntlet-coder (hooks)" in res.detail
 
     # Unapproved plan skips role-receipts.
@@ -211,7 +207,117 @@ def test_s1_s2_s3_s4_hooks_role_receipts_planner_and_reviewer(js_repo: Repo) -> 
     )
     ev_h_new = contracts.evidence(js_repo.root, 1, base)
     r4 = contracts.role_receipts(ev_h_new, _scope(js_repo, base))
-    assert r4.status == "fail" and "approved plan was not reviewed" in r4.detail
+    assert r4.status == "fail" and "0 of 2 gauntlet-plan-reviewer approvals" in r4.detail
+
+
+H1, H2 = "a" * 64, "b" * 64
+Said = tuple[str, str, str]
+R1, R2 = ("r1", "approved", H1), ("r2", "approved", H1)
+FEW = "approvals on the approved plan hash: run gauntlet-next receipt plan-status"
+ASKED = (
+    "recorded changes on the approved plan hash: edit the plan and ask the user to approve it again"
+)
+
+
+def _reviewed(repo: Repo, mode: str, planned: bool, said: list[Said]) -> contracts.Evidence:
+    """The evidence of a story with a passing gate and these plan-reviewer verdicts, as receipts
+    in agent mode and as host records in hooks mode."""
+    base, _, _, _ = _setup_hooks_story(repo, H1)
+    ev = contracts.evidence(repo.root, 1, base)
+    gate_pass = GateRun(BRANCH, 1, ev.head, 100.0, fast=False, base=base)
+    if mode == "agent":
+        rows = [("planner", "p1", "done", H1)] if planned else []
+        rows += [("plan-reviewer", *row) for row in said]
+        handoffs = tuple(
+            Handoff(10.0 + n, BRANCH, 1, role, verdict, who, "", ev.head, plan_hash, None)
+            for n, (role, who, verdict, plan_hash) in enumerate(rows)
+        )
+        return replace(ev, mode=mode, events=(), handoffs=handoffs, gate_pass=gate_pass)
+    stop = Event(10.0, "stop", "s", "p1", "gauntlet-planner", BRANCH, base, H1)
+    events = [e for e in ev.events if e.kind == "commits"] + ([stop] if planned else [])
+    for n, (who, verdict, plan_hash) in enumerate(said):
+        events += _plan_review(20.0 + 2 * n, who, verdict, base, plan_hash)
+    return replace(ev, events=tuple(events), handoffs=(), gate_pass=gate_pass)
+
+
+@pytest.mark.parametrize(
+    ("planned", "said", "agent", "hooks"),
+    [
+        (True, [], f"0 of 2 plan-reviewer {FEW}", f"0 of 2 gauntlet-plan-reviewer {FEW}"),
+        (True, [R1], f"1 of 2 plan-reviewer {FEW}", f"1 of 2 gauntlet-plan-reviewer {FEW}"),
+        (True, [R1, R1], f"1 of 2 plan-reviewer {FEW}", f"1 of 2 gauntlet-plan-reviewer {FEW}"),
+        (
+            True,
+            [R1, ("p1", "approved", H1)],
+            f"1 of 2 plan-reviewer {FEW}",
+            f"1 of 2 gauntlet-plan-reviewer {FEW}",
+        ),
+        (
+            True,
+            [R1, ("r2", "approved", H2)],
+            f"1 of 2 plan-reviewer {FEW}",
+            f"1 of 2 gauntlet-plan-reviewer {FEW}",
+        ),
+        (False, [R1, R2], "no planner receipt 'done' for plan", "no stop for gauntlet-planner"),
+    ],
+    ids=["none", "one", "same-session", "planner-session", "foreign-hash", "no-planner"],
+)
+@pytest.mark.parametrize("mode", ["agent", "hooks"])
+def test_both_receipt_checks_need_a_planner_and_two_separate_plan_reviewers(
+    js_repo: Repo, mode: str, planned: bool, said: list[Said], agent: str, hooks: str
+) -> None:
+    ev = _reviewed(js_repo, mode, planned, said)
+
+    found = contracts.role_receipts(ev, _scope(js_repo, ev.base))
+    review = contracts.review_receipt(ev)
+
+    detail = f"{agent} ({contracts.AGENT_NOTE})" if mode == "agent" else hooks
+    assert (found.status, found.detail) == ("fail", detail)
+    assert (review.status, review.detail) == ("fail", detail)
+
+
+@pytest.mark.parametrize("mode", ["agent", "hooks"])
+def test_a_changes_verdict_on_the_approved_hash_fails_both_receipt_checks_first(
+    js_repo: Repo, mode: str
+) -> None:
+    asked = [("reviewer-three", "changes", H1), ("reviewer-four", "changes", H1)]
+    withdrawn = ("reviewer-three", "approved", H1)
+    unplanned = _reviewed(js_repo, mode, False, [R1, R2, *asked, withdrawn])
+    records.write_install(js_repo.root, Install(1.0, COMMAND, "gone.json", {}, "stale"))
+    ev = replace(unplanned, install=records.read_install(js_repo.root))
+
+    found = contracts.role_receipts(ev, _scope(js_repo, ev.base))
+    review = contracts.review_receipt(ev)
+
+    assert found.detail == review.detail == f"reviewer-three, reviewer-four {ASKED}"
+    assert found.status == review.status == "fail"
+
+
+@pytest.mark.parametrize("mode", ["agent", "hooks"])
+def test_a_changes_verdict_on_another_plan_hash_does_not_fail_role_receipts(
+    js_repo: Repo, mode: str
+) -> None:
+    ev = _reviewed(js_repo, mode, True, [("r3", "changes", H2), R1, R2])
+
+    assert contracts.role_receipts(ev, _scope(js_repo, ev.base)).status == "pass"
+
+
+def test_the_hooks_detail_names_the_first_planner_and_two_reviewers_by_short_ids(
+    js_repo: Repo,
+) -> None:
+    said = [(f"{n}-reviewer", "approved", H1) for n in ("one", "two", "three")]
+    ev = _reviewed(js_repo, "hooks", True, said)
+    unnamed = Event(9.0, "stop", "s", None, "gauntlet-planner", BRANCH, ev.base, H1)
+
+    found = contracts.role_receipts(
+        replace(ev, events=(*ev.events, unnamed)), _scope(js_repo, ev.base)
+    )
+
+    assert (found.status, found.detail) == (
+        "pass",
+        "plan by gauntlet-planner ?, reviewed by gauntlet-plan-reviewer one-revi and two-revi, "
+        "2 commits by gauntlet-coder (hooks)",
+    )
 
 
 def test_s5_s6_unattributed_commit_approval_and_clean_rebase(js_repo: Repo) -> None:
@@ -482,23 +588,9 @@ def test_s9_s10_review_receipt_hooks_resume_fast_and_plan_blocker(js_repo: Repo)
     records.append(
         js_repo.root, Event(145.0, "stop", "s", "p2", "gauntlet-planner", BRANCH, head, h2)
     )
-    records.append(
-        js_repo.root,
-        Event(
-            146.0,
-            "receipt",
-            "s",
-            "r2",
-            "gauntlet-plan-reviewer",
-            BRANCH,
-            head,
-            role="plan-reviewer",
-            verdict="approved",
-        ),
-    )
-    records.append(
-        js_repo.root, Event(147.0, "stop", "s", "r2", "gauntlet-plan-reviewer", BRANCH, head, h2)
-    )
+    for at, reviewer in ((146.0, "r3"), (148.0, "r4")):
+        for event in _plan_review(at, reviewer, "approved", head, h2):
+            records.append(js_repo.root, event)
     assert contracts.review_receipt(contracts.evidence(js_repo.root, 2, base)).status == "pass"
 
     # Unattributed commit fails review_receipt too.
@@ -560,12 +652,10 @@ def test_s14_agent_mode_distinct_sessions_and_detached_head(
         ).status
         == "fail"
     )
-    # Distinct session p2 -> passes with not-verified-by-host detail.
-    episodes.add_handoff(
-        js_repo.root,
-        Handoff(21.0, BRANCH, 1, "plan-reviewer", "approved", "p2", "ok", head, plan_hash, None),
-        mem,
-    )
+    # Distinct sessions p2 and p3 -> passes with not-verified-by-host detail.
+    for session in ("p2", "p3"):
+        said = ("plan-reviewer", "approved", session, "ok", head, plan_hash, None)
+        episodes.add_handoff(js_repo.root, Handoff(21.0, BRANCH, 1, *said), mem)
     r_agent = contracts.role_receipts(
         contracts.evidence(js_repo.root, 1, base), _scope(js_repo, base)
     )
@@ -633,11 +723,9 @@ def test_default_base_missing_fails_closed_for_push_and_review_receipt(js_repo: 
         Handoff(10.0, BRANCH, 1, "planner", "done", "p1", "plan", head, plan_hash, None),
         mem,
     )
-    episodes.add_handoff(
-        js_repo.root,
-        Handoff(20.0, BRANCH, 1, "plan-reviewer", "approved", "p2", "ok", head, plan_hash, None),
-        mem,
-    )
+    for session in ("p2", "p3"):
+        said = ("plan-reviewer", "approved", session, "ok", head, plan_hash, None)
+        episodes.add_handoff(js_repo.root, Handoff(20.0, BRANCH, 1, *said), mem)
     gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 1, head, 30.0, fast=False, base=""))
     episodes.add_handoff(
         js_repo.root,
