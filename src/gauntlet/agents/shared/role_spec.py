@@ -42,6 +42,7 @@ GIT_READ = tuple(
 RECORD_CMDS = (
     *(("gauntlet-next", "episode", act) for act in ("add", "list")),
     ("gauntlet-next", "receipt", "record"),
+    ("gauntlet-next", "receipt", "plan-status"),
     ("gauntlet-next", "memory", "recall"),
 )
 PLAN_GATE = ("gauntlet-next", "gate", "--only", "plan")
