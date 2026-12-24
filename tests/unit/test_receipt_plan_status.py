@@ -1,10 +1,13 @@
+import io
+import sys
+from argparse import Namespace
 from pathlib import Path
 
 import pytest
 
 from gauntlet.gate.protocol import plan_sections
 from gauntlet.gate.protocol.plan import PLAN_FILE, parse
-from gauntlet.memory import episodes
+from gauntlet.memory import commands, episodes
 from tests.conftest import Repo, Result, RunCli
 from tests.hook_calls import own_home
 from tests.stories import BRANCH, plan_text, write_plan
@@ -111,3 +114,28 @@ def test_plan_status_takes_no_option(js_repo: Repo, run_cli: RunCli) -> None:
     _planned(js_repo)
 
     assert run_cli("receipt", "plan-status", "--part", "1", cwd=js_repo.root).code == 2
+
+
+def test_the_proof_reaches_a_pipe_before_the_command_returns(
+    js_repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    digest = _planned(js_repo)
+    monkeypatch.chdir(js_repo.root)
+    pipe = io.BytesIO()
+    buffered = io.TextIOWrapper(pipe, encoding="utf-8")
+    monkeypatch.setattr(sys, "stdout", buffered)
+
+    code, _ = commands.run_receipt(Namespace(action="plan-status"))
+
+    received = pipe.getvalue().decode("utf-8")
+    assert code == 1
+    assert received.startswith("FAIL plan-loop: ")
+    assert f"  planHash: {digest}\n" in received
+    assert received.endswith("  ledger: 0 addressed, 0 closed, 0 open\n")
+
+
+def test_receipt_without_an_action_is_a_usage_error(js_repo: Repo, run_cli: RunCli) -> None:
+    refused = run_cli("receipt", cwd=js_repo.root)
+
+    assert (refused.code, refused.out) == (2, "")
+    assert "the following arguments are required: action" in refused.err
