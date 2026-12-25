@@ -42,15 +42,15 @@ def test_clean_tree_tracked_local_path_failure_and_next_hint(
     python_repo: Repo, run_cli: RunCli
 ) -> None:
     _make_story(python_repo)
-    python_repo.write(".gauntlet/plan.md", "# Plan\n")
-    python_repo.git("add", "-f", ".gauntlet/plan.md")
-    python_repo.commit("Track local plan")
+    python_repo.write(".gauntlet/approvals.json", "{}\n")
+    python_repo.git("add", "-f", ".gauntlet/approvals.json")
+    python_repo.commit("Track local approvals")
 
     res = run_cli("gate", "--only", "clean-tree", cwd=python_repo.root)
     assert res.code == 1
     assert res.out == (
-        "FAIL clean-tree: local Gauntlet path is tracked by git: .gauntlet/plan.md: "
-        "run git rm --cached .gauntlet/plan.md and commit that\n"
+        "FAIL clean-tree: local Gauntlet path is tracked by git: .gauntlet/approvals.json: "
+        "run git rm --cached .gauntlet/approvals.json and commit that\n"
     )
     assert res.next_lines
     assert "git rm --cached" in res.next_lines[0]

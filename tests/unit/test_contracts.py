@@ -437,7 +437,7 @@ def test_s9_s10_review_receipt_hooks_resume_fast_and_plan_blocker(js_repo: Repo)
     )
     plan_hash = "a" * 64
     base, shas, _, _ = _setup_hooks_story(js_repo, plan_hash)
-    write_plan(js_repo, two_part)
+    write_plan(js_repo, two_part, commit=False)
     head = shas[-1]
 
     # Without a full pass -> fails; with only --fast pass -> fails.
@@ -741,3 +741,62 @@ def test_default_base_missing_fails_closed_for_push_and_review_receipt(js_repo: 
     assert pushable(js_repo.root, BRANCH, head) == []
     assert contracts.pushed_part(js_repo.root, head) is None
     assert contracts.review_receipt(contracts.evidence(js_repo.root, 1, "")).status == "fail"
+
+
+def test_hooks_mode_exempts_regular_plan_only_commits_and_rejects_non_plan_variants(
+    js_repo: Repo,
+) -> None:
+    plan_hash = "b" * 64
+    base, _shas, _, _ = _setup_hooks_story(js_repo, plan_hash)
+
+    # Regular 100644 plan-only commit is exempt from coder attribution.
+    js_repo.write(".gauntlet/plan.md", "# Plan v1\n")
+    js_repo.git("add", "--", ".gauntlet/plan.md")
+    js_repo.git("commit", "--only", "-m", "Commit plan", "--", ".gauntlet/plan.md")
+    ev_regular = replace(contracts.evidence(js_repo.root, 1, base), mode="hooks")
+    assert contracts.role_receipts(ev_regular, _scope(js_repo, base)).status == "pass"
+
+    # Executable 100755 regular plan-only commit is also exempt.
+    plan_path = js_repo.root / ".gauntlet" / "plan.md"
+    plan_path.chmod(0o755)
+    js_repo.git("add", "--", ".gauntlet/plan.md")
+    js_repo.git("commit", "--only", "-m", "Chmod plan", "--", ".gauntlet/plan.md")
+    ev_exec = replace(contracts.evidence(js_repo.root, 1, base), mode="hooks")
+    assert contracts.role_receipts(ev_exec, _scope(js_repo, base)).status == "pass"
+
+    # Empty commit is NOT exempt.
+    good_head = js_repo.head()
+    js_repo.git("commit", "--allow-empty", "-m", "Empty commit")
+    ev_empty = replace(contracts.evidence(js_repo.root, 1, base), mode="hooks")
+    assert contracts.role_receipts(ev_empty, _scope(js_repo, base)).status == "fail"
+    js_repo.git("reset", "--hard", good_head)
+
+    # Mixed plan + source commit is NOT exempt.
+    js_repo.write(".gauntlet/plan.md", "# Plan v2\n")
+    js_repo.write("src/extra.ts", "export const x = 1;\n")
+    js_repo.commit("Mixed plan and code")
+    ev_mixed = replace(contracts.evidence(js_repo.root, 1, base), mode="hooks")
+    assert contracts.role_receipts(ev_mixed, _scope(js_repo, base)).status == "fail"
+    js_repo.git("reset", "--hard", good_head)
+
+    # Deleting .gauntlet/plan.md is NOT exempt.
+    js_repo.git("rm", "--quiet", ".gauntlet/plan.md")
+    js_repo.commit("Delete plan")
+    ev_del = replace(contracts.evidence(js_repo.root, 1, base), mode="hooks")
+    assert contracts.role_receipts(ev_del, _scope(js_repo, base)).status == "fail"
+    js_repo.git("reset", "--hard", good_head)
+
+    # Symlink .gauntlet/plan.md (mode 120000) is NOT exempt.
+    plan_path.unlink()
+    plan_path.symlink_to("../README.md")
+    js_repo.git("add", "--", ".gauntlet/plan.md")
+    js_repo.git("commit", "--only", "-m", "Symlink plan", "--", ".gauntlet/plan.md")
+    ev_sym = replace(contracts.evidence(js_repo.root, 1, base), mode="hooks")
+    assert contracts.role_receipts(ev_sym, _scope(js_repo, base)).status == "fail"
+    js_repo.git("reset", "--hard", good_head)
+
+    # Rename another file to .gauntlet/plan.md is NOT exempt (--no-renames sees 2 paths).
+    js_repo.git("mv", "-f", "README.md", ".gauntlet/plan.md")
+    js_repo.commit("Rename README to plan")
+    ev_mv = replace(contracts.evidence(js_repo.root, 1, base), mode="hooks")
+    assert contracts.role_receipts(ev_mv, _scope(js_repo, base)).status == "fail"

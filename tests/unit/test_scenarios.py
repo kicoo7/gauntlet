@@ -19,7 +19,7 @@ from gauntlet.gate.testing.suite_reports import Report
 from gauntlet.memory import episodes
 from gauntlet.memory.episodes import Handoff
 from tests.conftest import Repo, Result, RunCli, check_lines, trees
-from tests.stories import BRANCH, approve, plan_text
+from tests.stories import BRANCH, approve, plan_text, write_plan
 
 RUNNER = Path(__file__).parents[1] / "fake_runner.py"
 SCENARIO_TEST = f"{shlex.quote(sys.executable)} {shlex.quote(str(RUNNER))} {{out}} {{tests}}"
@@ -67,7 +67,7 @@ def story(
     repo.write(TEST_FILE, tests)
     repo.commit("Apply the discount")
     if plan is not None:
-        repo.write(".gauntlet/plan.md", plan)
+        write_plan(repo, plan)
 
 
 def configured_on_the_base(repo: Repo, **commands: str) -> None:
@@ -475,7 +475,7 @@ def test_the_check_is_skipped_after_a_failed_command_check(js_repo: Repo, run_cl
     js_repo.story_branch()
     js_repo.write(TEST_FILE, as_comments(S1 + S2))
     js_repo.commit("Add the tests")
-    js_repo.write(".gauntlet/plan.md", WHOLE_PLAN)
+    write_plan(js_repo, WHOLE_PLAN)
     _approve_plan(js_repo, WHOLE_PLAN)
 
     result = run_cli("gate", cwd=js_repo.root)
@@ -1041,7 +1041,7 @@ def test_locked_story_sets_uv_no_sync_in_both_head_and_base_trees(
         + 'it("S1 applies the discount", () => {});\nit("S2 adds the prices", () => {});\n',
     )
     js_repo.commit("Write scenario tests before implementation")
-    js_repo.write(".gauntlet/plan.md", PLAN)
+    write_plan(js_repo, PLAN)
     locked = run_cli("lock", "tests", cwd=js_repo.root)
     assert locked.code == 0
     js_repo.write("src/cart.ts", CART)
@@ -1077,7 +1077,7 @@ def test_ast_grep_rule_tests_added_after_the_lock_stay_in_the_locked_head_tree(
         + 'it("S1 applies the discount", () => {});\nit("S2 adds the prices", () => {});\n',
     )
     js_repo.commit("Write scenario tests before implementation")
-    js_repo.write(".gauntlet/plan.md", PLAN)
+    write_plan(js_repo, PLAN)
     assert run_cli("lock", "tests", cwd=js_repo.root).code == 0
     js_repo.write("src/cart.ts", CART)
     js_repo.write(MODULE, "export const discount = (total) => total * 0.9;\n")
@@ -1119,7 +1119,7 @@ def test_locked_ast_grep_rule_tests_are_rewound_and_later_ones_are_kept(
     )
     js_repo.write(locked, "locked no-x\n")
     js_repo.commit("Write scenario tests before implementation")
-    js_repo.write(".gauntlet/plan.md", PLAN)
+    write_plan(js_repo, PLAN)
     assert run_cli("lock", "tests", cwd=js_repo.root).code == 0
     js_repo.write("src/cart.ts", CART)
     js_repo.write(MODULE, "export const discount = (total) => total * 0.9;\n")

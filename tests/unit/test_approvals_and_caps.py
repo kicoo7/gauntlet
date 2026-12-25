@@ -891,7 +891,7 @@ def test_a_plan_approved_where_an_earlier_story_started_does_not_hold_a_later_on
         js_repo.commit("Change main")
         js_repo.git("push", "origin", "main")
     js_repo.story_branch("feat/next")
-    (js_repo.root / ".gauntlet" / "plan.md").unlink()
+    assert not (js_repo.root / ".gauntlet" / "plan.md").exists()
 
     result = run(run_cli, js_repo, "gate", "--only", "plan-unchanged")
 

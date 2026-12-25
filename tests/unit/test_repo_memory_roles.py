@@ -162,13 +162,19 @@ def test_s8_seeded_repo_memory_passes_check_recalls_locks_and_stays_git_tracked(
 
     assert not git_ops.is_local_path(".gauntlet/memory/episodes.jsonl")
     assert not git_ops.is_local_path(".gauntlet/memory/lessons.md")
-    assert git_ops.is_local_path(".gauntlet/plan.md")
+    assert not git_ops.is_local_path(".gauntlet/plan.md")
+    assert git_ops.is_local_path(".gauntlet/approvals.json")
 
     git_ops.exclude_local_paths(python_repo.root)
     python_repo.write(".gauntlet/memory/episodes.jsonl", "{}\n")
     python_repo.write(".gauntlet/memory/lessons.md", "# Lessons\n")
     python_repo.write(".gauntlet/plan.md", "# Plan\n")
-    assert git_ops.try_git("check-ignore", ".gauntlet/plan.md", cwd=python_repo.root) is not None
+    python_repo.write(".gauntlet/approvals.json", "{}\n")
+    assert git_ops.try_git("check-ignore", ".gauntlet/plan.md", cwd=python_repo.root) is None
+    assert (
+        git_ops.try_git("check-ignore", ".gauntlet/approvals.json", cwd=python_repo.root)
+        is not None
+    )
     assert (
         git_ops.try_git("check-ignore", ".gauntlet/memory/episodes.jsonl", cwd=python_repo.root)
         is None

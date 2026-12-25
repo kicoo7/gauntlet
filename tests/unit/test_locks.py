@@ -308,6 +308,7 @@ def test_rewriting_a_recorded_lock_commit_out_of_history_fails_until_approved(
     sha = commit(js_repo, "Add strong scenario test", **{TEST: S1_TEST})
     assert lock(run_cli, js_repo).code == 0
     js_repo.git("reset", "--hard", "main")
+    write_plan(js_repo, PLAN)
     commit(js_repo, "Add weak scenario test", **{TEST: WEAKER})
     commit(js_repo, "Implement discount", **{MODULE: "export const discount = 1;\n"})
 

@@ -220,7 +220,9 @@ def test_plan_passes_when_git_tracks_the_plan_file(js_repo: Repo, run_cli: RunCl
 
     assert result.code == 0
     assert result.out == "PASS plan: 2 scenarios, 2 tasks in 1 part\n"
-    assert result.next_lines == ["next: the gate passed, continue to review"]
+    assert result.next_lines == [
+        "next: run gauntlet-next gate without --only, the 'plan' check alone is not the whole gate"
+    ]
 
 
 def test_a_tracked_plan_of_another_branch_skips_plan_and_plan_drift(
@@ -1096,7 +1098,9 @@ def test_s603_committed_plan_is_exempt_from_plan_drift_part_size_retro_repo_memo
     )
     ctx_now = gate_checks.context(js_repo.root, settings, base, js_repo.root)
     ev = contracts.evidence(js_repo.root, 1, base)
-    ev_hooks = contracts.Evidence(**{**ev.__dict__, "mode": "hooks"})
+    from dataclasses import replace
+
+    ev_hooks = replace(ev, mode="hooks")
     res = contracts.role_receipts(ev_hooks, Scope(ctx_now))
     assert res.status == "pass", res.detail
     assert git_ops.is_gauntlet_artifact(".gauntlet/plan.md")

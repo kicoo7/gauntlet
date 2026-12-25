@@ -113,10 +113,14 @@ def plan_text(
     )
 
 
-def write_plan(repo: Repo, text: str) -> None:
-    """Write the local plan file, which git leaves alone as in a real run."""
+def write_plan(repo: Repo, text: str, *, commit: bool = True) -> None:
+    """Write the story plan file, committing only `.gauntlet/plan.md` by default."""
     git_ops.exclude_local_paths(repo.root)
     repo.write(PLAN_FILE, text)
+    if commit:
+        repo.git("add", "--", PLAN_FILE)
+        if repo.git("status", "--porcelain", "--", PLAN_FILE).strip():
+            repo.git("commit", "--only", "--message", "Commit story plan", "--", PLAN_FILE)
 
 
 def with_loop_sections(text: str) -> str:
