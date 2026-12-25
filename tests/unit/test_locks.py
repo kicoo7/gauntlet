@@ -511,12 +511,14 @@ def test_lock_tests_needs_the_plan_of_the_branch(js_repo: Repo, run_cli: RunCli)
     assert "is the plan of the branch 'feat/other', and HEAD is on 'feat/cart'" in other.err
 
 
-def test_lock_tests_does_not_take_the_local_plan_file_for_a_product_file(
+def test_lock_tests_does_not_take_the_committed_plan_file_for_a_product_file(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     js_repo.story_branch(BRANCH)
-    commit(js_repo, "Add test", **{TEST: S1_TEST})
     js_repo.write(".gauntlet/plan.md", PLAN)
+    js_repo.git("add", "--", ".gauntlet/plan.md")
+    js_repo.git("commit", "--only", "-m", "Commit plan", "--", ".gauntlet/plan.md")
+    commit(js_repo, "Add test", **{TEST: S1_TEST})
 
     result = lock(run_cli, js_repo)
 
@@ -593,7 +595,7 @@ def test_the_lock_record_lies_in_the_git_directory_all_worktrees_share_and_keeps
     )
     (linked / "tests").mkdir()
     (linked / TEST).write_text(S2_TEST, encoding="utf-8")
-    js_repo.git("-C", str(linked), "add", TEST)
+    js_repo.git("-C", str(linked), "add", "--", TEST, ".gauntlet/plan.md")
     js_repo.git("-C", str(linked), "commit", "--message", "Add linked test")
 
     result = run_cli("lock", "tests", cwd=linked)
@@ -686,6 +688,8 @@ def test_v2_v3_repointed_branch_fails_while_merged_story_never_blocks_later_bran
     assert run_cli("gate", "--only", "plan-unchanged", cwd=js_repo.root).code == 1
     assert locked(run_cli, js_repo).code == 1
 
+    if ".gauntlet/plan.md" in js_repo.git("ls-files", ".gauntlet/plan.md"):
+        js_repo.git("checkout", "--", ".gauntlet/plan.md")
     js_repo.git("switch", "main")
     js_repo.git("merge", "--ff-only", "feat/cart-v2")
     js_repo.git("push", "origin", "main")
@@ -1316,3 +1320,30 @@ def test_s5_product_importing_unlocked_helper_keeps_head_copy(
         in result.out.splitlines()
     )
     assert trees(js_repo) == []
+
+
+def test_s603_committed_plan_is_exempt_from_lock_tests_and_scenario_tests_locked(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    # 1. Plan committed BEFORE scenario tests: lock tests and scenario-tests-locked both pass.
+    js_repo.story_branch(BRANCH)
+    js_repo.write(".gauntlet/plan.md", PLAN)
+    js_repo.git("add", "--", ".gauntlet/plan.md")
+    js_repo.git("commit", "--only", "-m", "Commit plan", "--", ".gauntlet/plan.md")
+    commit(js_repo, "Add scenario test", **{TEST: S1_TEST})
+
+    assert lock(run_cli, js_repo).code == 0
+    commit(js_repo, "Add product code", **{MODULE: "export const discount = 1;\n"})
+    res_before = locked(run_cli, js_repo)
+    assert (res_before.code, res_before.out) == (0, PASSED)
+
+    # 2. Plan committed ALONGSIDE scenario tests in the same commit: not flagged as product code.
+    js_repo.git("switch", "-c", "feat/together", "main")
+    js_repo.write(".gauntlet/plan.md", PLAN.replace("`feat/cart`", "`feat/together`"))
+    js_repo.write(TEST, S1_TEST)
+    js_repo.git("add", "--", ".gauntlet/plan.md", TEST)
+    js_repo.git("commit", "--only", "-m", "Commit plan and test", "--", ".gauntlet/plan.md", TEST)
+    commit(js_repo, "Add product code", **{MODULE: "export const discount = 1;\n"})
+
+    res_together = locked(run_cli, js_repo)
+    assert (res_together.code, res_together.out) == (0, PASSED)

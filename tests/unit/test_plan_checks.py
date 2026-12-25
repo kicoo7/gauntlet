@@ -210,31 +210,28 @@ def test_a_plan_that_names_no_branch_counts_for_the_branch_at_hand(
     assert line(run_cli, js_repo, "plan") == "PASS plan: 2 scenarios, 2 tasks in 1 part"
 
 
-def test_plan_fails_when_git_tracks_the_plan_file(js_repo: Repo, run_cli: RunCli) -> None:
-    discount_story(js_repo)
-    js_repo.git("add", "--force", ".gauntlet/plan.md")
+def test_plan_passes_when_git_tracks_the_plan_file(js_repo: Repo, run_cli: RunCli) -> None:
+    discount_story(js_repo, plan=None)
+    js_repo.write(".gauntlet/plan.md", SKILL_PLAN)
+    js_repo.git("add", "--", ".gauntlet/plan.md")
+    js_repo.git("commit", "--only", "--message", "Commit the plan", "--", ".gauntlet/plan.md")
 
     result = only(run_cli, js_repo, "plan")
 
-    assert result.code == 1
-    assert result.out == (
-        "FAIL plan: git tracks .gauntlet/plan.md, and a plan is never committed: run git rm "
-        "--cached .gauntlet/plan.md and commit that\n"
-    )
-    assert result.next_lines == [
-        "next: correct .gauntlet/plan.md as the failing 'plan' check says and ask the user to "
-        "confirm the plan, then run gauntlet-next gate again"
-    ]
+    assert result.code == 0
+    assert result.out == "PASS plan: 2 scenarios, 2 tasks in 1 part\n"
+    assert result.next_lines == ["next: the gate passed, continue to review"]
 
 
-def test_a_tracked_plan_fails_even_when_it_is_the_plan_of_another_branch(
+def test_a_tracked_plan_of_another_branch_skips_plan_and_plan_drift(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
-    discount_story(js_repo, plan=SKILL_PLAN.replace("`feat/cart`", "`feat/checkout`"))
-    js_repo.git("add", "--force", ".gauntlet/plan.md")
-    js_repo.git("commit", "--message", "Commit the plan")
+    discount_story(js_repo, plan=None)
+    js_repo.write(".gauntlet/plan.md", SKILL_PLAN.replace("`feat/cart`", "`feat/checkout`"))
+    js_repo.git("add", "--", ".gauntlet/plan.md")
+    js_repo.git("commit", "--only", "--message", "Commit the plan", "--", ".gauntlet/plan.md")
 
-    assert line(run_cli, js_repo, "plan").startswith("FAIL plan: git tracks .gauntlet/plan.md")
+    assert line(run_cli, js_repo, "plan").startswith("SKIP plan: .gauntlet/plan.md is")
     assert line(run_cli, js_repo, "plan-drift").startswith("SKIP plan-drift: .gauntlet/plan.md is")
 
 
@@ -979,3 +976,185 @@ def test_the_plan_checks_leave_the_checkout_clean(js_repo: Repo, run_cli: RunCli
     run_cli("gate", cwd=js_repo.root)
 
     assert js_repo.git("status", "--porcelain", "--untracked-files=all") == ""
+
+
+def test_s602_committed_plan_passes_plan_and_untracked_plan_validates_until_clean_tree(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.story_branch(BRANCH)
+    exclude = js_repo.root / ".git" / "info" / "exclude"
+    exclude.write_text("/.gauntlet/plan.md\n", encoding="utf-8")
+    js_repo.write(".gauntlet/plan.md", SKILL_PLAN)
+
+    # During planning before commit: plan validates structure, legacy exclude is pruned,
+    # and clean-tree fails closed until .gauntlet/plan.md is committed.
+    during_plan = only(run_cli, js_repo, "plan")
+    assert during_plan.code == 0
+    assert during_plan.out == "PASS plan: 2 scenarios, 2 tasks in 1 part\n"
+    assert "/.gauntlet/plan.md" not in exclude.read_text(encoding="utf-8").splitlines()
+
+    dirty = only(run_cli, js_repo, "clean-tree")
+    assert dirty.code == 1
+    assert ".gauntlet/plan.md" in dirty.out
+
+    js_repo.git("add", "--", ".gauntlet/plan.md")
+    js_repo.git("commit", "--only", "-m", "Commit approved plan", "--", ".gauntlet/plan.md")
+
+    after_plan = only(run_cli, js_repo, "plan")
+    after_clean = only(run_cli, js_repo, "clean-tree")
+    assert after_plan.code == 0
+    assert after_plan.out == "PASS plan: 2 scenarios, 2 tasks in 1 part\n"
+    assert after_clean.code == 0
+    assert after_clean.out == "PASS clean-tree: nothing uncommitted or untracked\n"
+
+
+def test_s603_committed_plan_is_exempt_from_plan_drift_part_size_retro_repo_memory_and_hooks(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    import hashlib
+
+    from gauntlet.agents.shared import contracts, records
+    from gauntlet.agents.shared.records import Event, Install
+    from gauntlet.core import config, git_ops
+    from gauntlet.gate import gate_checks, tiers
+    from gauntlet.gate.testing.anticheat import Scope
+    from gauntlet.memory import repo_memory, retro
+
+    js_repo.story_branch(BRANCH)
+    base = js_repo.git("merge-base", "HEAD", "origin/main").strip()
+    js_repo.write(".gauntlet/plan.md", SKILL_PLAN)
+    js_repo.git("add", "--", ".gauntlet/plan.md")
+    js_repo.git("commit", "--only", "-m", "Commit approved plan", "--", ".gauntlet/plan.md")
+
+    # Artifacts-only diff: plan-drift skips, part-size counts 0 lines, tiers classifies Tier 0.
+    assert line(run_cli, js_repo, "plan-drift") == "SKIP plan-drift: no changed file"
+    assert line(run_cli, js_repo, "part-size") == (
+        "PASS part-size: 0 changed lines in 0 non-test files, 400 allowed (maxDiffLines)"
+    )
+    settings = config.load(js_repo.root)
+    ctx_only = gate_checks.context(js_repo.root, settings, base, js_repo.root)
+    assert tiers.classify(Scope(ctx_only)) == tiers.Tier(0)
+
+    # Add scenario test commit and 1-line product commit.
+    js_repo.write(TEST, 'test("S1 — applies discount", () => {});\n')
+    t_sha = js_repo.commit("Add scenario test")
+    js_repo.write(MODULE, "export const d = 1;\n")
+    p_sha = js_repo.commit("Add discount module")
+
+    assert line(run_cli, js_repo, "plan-drift") == (
+        "PASS plan-drift: 2 changed files, each one listed by a task of part 1 or a new test file"
+    )
+    assert line(run_cli, js_repo, "part-size") == (
+        "PASS part-size: 1 changed line in 1 non-test file, 400 allowed (maxDiffLines)"
+    )
+    report = retro.analyze(js_repo.root, settings, 1)
+    assert report.facts["diff_lines"] == 1
+    compacted = repo_memory.compact(js_repo.root, branch=BRANCH, part=1)
+    assert ".gauntlet/plan.md" not in compacted.files
+    assert MODULE in compacted.files
+    (js_repo.root / ".gauntlet/memory/episodes.jsonl").unlink()
+
+    # Hooks mode: plan-only commit is exempt from coder attribution while coder commits pass.
+    plan_hash = parse(SKILL_PLAN).content_hash
+    approve(js_repo, BRANCH, planHash=plan_hash)
+    cmd = "/opt/bin/gauntlet-next guard"
+    hooks_cfg = {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": cmd}]}]
+    }
+    settings_path = js_repo.root / ".claude" / "settings.local.json"
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    settings_path.write_text(json.dumps({"hooks": hooks_cfg}), encoding="utf-8")
+    agent_path = js_repo.root / ".claude" / "agents" / "gauntlet-coder.md"
+    agent_path.parent.mkdir(parents=True, exist_ok=True)
+    agent_path.write_text("# coder\n", encoding="utf-8")
+    digest = records.hooks_digest(settings_path, cmd)
+    assert digest
+    records.write_install(
+        js_repo.root,
+        Install(
+            1.0,
+            cmd,
+            str(settings_path),
+            {str(agent_path): hashlib.sha256(agent_path.read_bytes()).hexdigest()},
+            digest,
+        ),
+    )
+    records.append(
+        js_repo.root, Event(10.0, "stop", "s", "p1", "gauntlet-planner", BRANCH, base, plan_hash)
+    )
+    for at, rid in ((20.0, "r1"), (22.0, "r2")):
+        who = (rid, "gauntlet-plan-reviewer", BRANCH, base, plan_hash)
+        records.append(
+            js_repo.root, Event(at, "receipt", "s", *who, role="plan-reviewer", verdict="approved")
+        )
+        records.append(js_repo.root, Event(at + 1.0, "stop", "s", *who))
+
+    pairs = ((t_sha, ""), (p_sha, ""))
+    records.append(
+        js_repo.root,
+        Event(30.0, "commits", "s", "c1", "gauntlet-coder", BRANCH, p_sha, commits=pairs),
+    )
+    ctx_now = gate_checks.context(js_repo.root, settings, base, js_repo.root)
+    ev = contracts.evidence(js_repo.root, 1, base)
+    ev_hooks = contracts.Evidence(**{**ev.__dict__, "mode": "hooks"})
+    res = contracts.role_receipts(ev_hooks, Scope(ctx_now))
+    assert res.status == "pass", res.detail
+    assert git_ops.is_gauntlet_artifact(".gauntlet/plan.md")
+
+
+def test_s605_stale_committed_plan_on_main_is_ignored_by_caps_and_retro(
+    js_repo: Repo,
+) -> None:
+    from gauntlet.core import caps, config
+    from gauntlet.core.errors import UsageError
+    from gauntlet.memory import retro
+
+    stale_plan = (
+        "# Plan: Old story\n\n"
+        "- **Branch:** `feat/old-story` · **Base:** `origin/main`\n\n"
+        "## 1. Problem & Goal\nOld story.\n\n"
+        + SCENARIOS
+        + tasks(
+            "### Part 1 of 2 · Old part 1 · [S1, S2]\nEstimated non-test diff: ~10 lines\n\n",
+            task("TASK-01", "[S1, S2]", TEST),
+            task("TASK-02", "[S1]", MODULE),
+            "### Part 2 of 2 · Old part 2 · [S3]\nEstimated non-test diff: ~10 lines\n\n",
+            task("TASK-03", "[S3]", "tests/checkout.test.ts"),
+            task("TASK-04", "[S3]", "src/checkout.ts"),
+        )
+    )
+    js_repo.write(".gauntlet/plan.md", stale_plan)
+    js_repo.git("add", "--", ".gauntlet/plan.md")
+    js_repo.git("commit", "--only", "-m", "Merge old story plan", "--", ".gauntlet/plan.md")
+    js_repo.git("push", "origin", "main")
+    base = js_repo.head()
+
+    js_repo.story_branch("feat/new-story")
+    js_repo.write("src/cart.ts", "".join(f"export const v{i} = {i};\n" for i in range(50)))
+    js_repo.commit("New story work without plan")
+
+    assert caps.kept_for(js_repo.root, base, "feat/new-story", None) == ("feat/new-story", 1)
+    with pytest.raises(UsageError, match="has only part 1"):
+        caps.kept_for(js_repo.root, base, "feat/new-story", 2)
+    assert caps.for_gate(js_repo.root, "feat/new-story", 2).over == ()
+
+    report = retro.analyze(js_repo.root, config.load(js_repo.root), None)
+    assert (report.branch, report.part) == ("feat/new-story", 1)
+    assert report.facts["estimate_lines"] is None
+    assert not any(a.key == "size-ratio" for a in report.anomalies)
+
+    # Also verify a stale plan starting at Part 2 does not override default part 1.
+    js_repo.git("switch", "main")
+    part2_only = stale_plan.replace(
+        "### Part 1 of 2 · Old part 1 · [S1, S2]\nEstimated non-test diff: ~10 lines\n\n"
+        + task("TASK-01", "[S1, S2]", TEST)
+        + task("TASK-02", "[S1]", MODULE),
+        "",
+    )
+    js_repo.write(".gauntlet/plan.md", part2_only)
+    js_repo.git("add", "--", ".gauntlet/plan.md")
+    js_repo.git("commit", "--only", "-m", "Merge part2-only plan", "--", ".gauntlet/plan.md")
+    js_repo.git("push", "origin", "main")
+    base2 = js_repo.head()
+    js_repo.story_branch("feat/brand-new")
+    assert caps.kept_for(js_repo.root, base2, "feat/brand-new", None) == ("feat/brand-new", 1)

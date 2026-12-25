@@ -37,7 +37,7 @@ def test_exclude_local_paths_appends_once_and_keeps_what_was_there(repo: Repo) -
 
     assert once == (
         "*.log\n/.gauntlet/qa/\nscratch\n"
-        "/.gauntlet/plan.md\n/.gauntlet/approvals.json\n/.gauntlet/review.json\n"
+        "/.gauntlet/approvals.json\n/.gauntlet/review.json\n"
         "/.gauntlet/pr.md\n"
     )
     assert exclude.read_text(encoding="utf-8") == once
@@ -52,6 +52,7 @@ def test_exclude_local_paths_creates_a_missing_exclude_file(repo: Repo) -> None:
 
     git_ops.exclude_local_paths(repo.root)
 
+    assert "/.gauntlet/plan.md" not in git_ops.LOCAL_PATHS
     assert exclude.read_text(encoding="utf-8").splitlines() == list(git_ops.LOCAL_PATHS)
 
 
@@ -59,8 +60,46 @@ def test_exclude_local_paths_leaves_committed_gauntlet_files_visible(repo: Repo)
     git_ops.exclude_local_paths(repo.root)
     repo.write(".gauntlet/setup.md", "setup\n")
     repo.write(".gauntlet/plan.md", "plan\n")
+    repo.write(".gauntlet/approvals.json", "{}\n")
 
-    assert repo.git("status", "--porcelain", "--untracked-files=all") == "?? .gauntlet/setup.md"
+    assert repo.git("status", "--porcelain", "--untracked-files=all") == (
+        "?? .gauntlet/plan.md\n?? .gauntlet/setup.md"
+    )
+
+
+def test_s602_local_paths_omits_plan_and_exclude_local_paths_prunes_legacy_plan(
+    repo: Repo,
+) -> None:
+    assert "/.gauntlet/plan.md" not in git_ops.LOCAL_PATHS
+    assert "/.gauntlet/plan.md" in git_ops.RETIRED_LOCAL_PATHS
+    assert not git_ops.is_local_path(".gauntlet/plan.md")
+    assert git_ops.is_gauntlet_artifact(".gauntlet/plan.md")
+    assert not git_ops.is_gauntlet_artifact("src/app.py")
+
+    exclude = repo.root / ".git" / "info" / "exclude"
+    exclude.write_text(
+        "*.log\n  /.gauntlet/plan.md  \n/.gauntlet/approvals.json\n",
+        encoding="utf-8",
+    )
+
+    git_ops.exclude_local_paths(repo.root)
+    lines = exclude.read_text(encoding="utf-8").splitlines()
+    assert "/.gauntlet/plan.md" not in [ln.strip() for ln in lines]
+    assert "*.log" in lines
+    for entry in git_ops.LOCAL_PATHS:
+        assert entry in lines
+
+    # Pruning the only line with empty paths leaves an empty file cleanly.
+    exclude.write_text("/.gauntlet/plan.md\n", encoding="utf-8")
+    git_ops.exclude_local_paths(repo.root, ())
+    assert exclude.read_text(encoding="utf-8") == ""
+
+    # Restoring normal excludes allows git add -- .gauntlet/plan.md without --force.
+    git_ops.exclude_local_paths(repo.root)
+    repo.write(".gauntlet/plan.md", "# Plan\n")
+    repo.git("add", "--", ".gauntlet/plan.md")
+    repo.git("commit", "--only", "-m", "Commit plan", "--", ".gauntlet/plan.md")
+    assert repo.git("status", "--porcelain", "--untracked-files=all") == ""
 
 
 def test_base_commit_is_where_head_left_the_given_ref(repo: Repo) -> None:
