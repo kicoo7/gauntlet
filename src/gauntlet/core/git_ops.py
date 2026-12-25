@@ -20,12 +20,13 @@ except ImportError:  # pragma: no cover - non-POSIX
 from gauntlet.core.errors import UsageError
 
 LOCAL_PATHS = (
-    "/.gauntlet/plan.md",
     "/.gauntlet/approvals.json",
     "/.gauntlet/review.json",
     "/.gauntlet/pr.md",
     "/.gauntlet/qa/",
 )
+RETIRED_LOCAL_PATHS = ("/.gauntlet/plan.md",)
+GAUNTLET_ARTIFACTS = frozenset({".gauntlet/plan.md"})
 SCRUBBED_GIT_ENV = (
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_COMMON_DIR",
@@ -122,20 +123,41 @@ def is_local_path(path: str) -> bool:
     return False
 
 
+def is_gauntlet_artifact(path: str) -> bool:
+    """Whether `path` is a committed Gauntlet workflow artifact exempt from product-code checks."""
+    return path in GAUNTLET_ARTIFACTS
+
+
+def _prune_retired(lines: Sequence[str]) -> list[str]:
+    return [line for line in lines if line.strip() not in RETIRED_LOCAL_PATHS]
+
+
+def _missing_excludes(kept: Sequence[str], paths: Sequence[str]) -> list[str]:
+    listed = {line.strip() for line in kept}
+    return [path for path in paths if path not in listed]
+
+
+def _updated_exclude(text: str, paths: Sequence[str]) -> str | None:
+    raw = text.splitlines()
+    kept = _prune_retired(raw)
+    missing = _missing_excludes(kept, paths)
+    if len(kept) == len(raw) and not missing:
+        return None
+    out = [*kept, *missing]
+    return "\n".join(out) + "\n" if out else ""
+
+
 def exclude_local_paths(root: Path, paths: Sequence[str] = LOCAL_PATHS) -> None:
     """List the checkout's local `.gauntlet/` paths (or `paths`) in the clone's `info/exclude`,
-    once. Call it before the first write to any of them."""
+    once, and prune retired local paths. Call it before the first write to any of them."""
     exclude = common_dir(root) / "info" / "exclude"
     try:
         text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
-        listed = {line.strip() for line in text.splitlines()}
-        missing = [path for path in paths if path not in listed]
-        if not missing:
+        updated = _updated_exclude(text, paths)
+        if updated is None:
             return
         exclude.parent.mkdir(parents=True, exist_ok=True)
-        lead = "" if not text or text.endswith("\n") else "\n"
-        with exclude.open("a", encoding="utf-8") as handle:
-            handle.write(lead + "\n".join(missing) + "\n")
+        exclude.write_text(updated, encoding="utf-8")
     except OSError as error:
         raise UsageError(
             f"{exclude} could not be updated: {error}",

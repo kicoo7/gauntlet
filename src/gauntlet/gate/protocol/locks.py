@@ -211,6 +211,12 @@ def _is_test_or_support(
     )
 
 
+def _is_product_file(settings: Config, path: str, promoted: frozenset[str] = frozenset()) -> bool:
+    return not _is_test_or_support(settings, path, promoted) and not git_ops.is_gauntlet_artifact(
+        path
+    )
+
+
 def _is_ancestor(root: Path, older: str, newer: str) -> bool:
     return git_ops.try_git("merge-base", "--is-ancestor", older, newer, cwd=root) is not None
 
@@ -222,7 +228,7 @@ def _history_product_files(
     found: set[str] = set()
     for commit in git_ops.commits_since(root, base, end):
         for path in commit.files:
-            if not _is_test_or_support(settings, path, promoted):
+            if _is_product_file(settings, path, promoted):
                 found.add(path)
     return sorted(found)
 
@@ -280,9 +286,7 @@ def _first_commits(
     }
     found: list[_First] = []
     for commit in commits:
-        product = tuple(
-            path for path in commit.files if not _is_test_or_support(settings, path, promoted)
-        )
+        product = tuple(path for path in commit.files if _is_product_file(settings, path, promoted))
         for test in _tests_in_commit(root, settings, commit, ids):
             key = (test.scenario, test.full_name)
             if key not in seen:
@@ -331,7 +335,7 @@ def _first_test_only_commits(
 ) -> list[Commit]:
     found: list[Commit] = []
     for commit in git_ops.commits_since(root, base):
-        if any(not _is_test_or_support(settings, p, promoted) for p in commit.files):
+        if any(_is_product_file(settings, p, promoted) for p in commit.files):
             break
         found.append(commit)
     return found
@@ -529,7 +533,7 @@ def _correction(
     the product files it changes too."""
     for commit in git_ops.commits_since(root, given):
         if any(path in commit.files for path in files):
-            product = (p for p in commit.files if not _is_test_or_support(settings, p, promoted))
+            product = (p for p in commit.files if _is_product_file(settings, p, promoted))
             return _Correction(commit.sha, tuple(product))
     return None
 
@@ -949,7 +953,7 @@ def _product_files(
     present, deleted = git_ops.changed_files(root, base)
     touched = sorted({*present, *deleted, *git_ops.renamed(root, base)})
     tests = [name for name in present if _is_test_file(settings, name) and (root / name).is_file()]
-    return [name for name in touched if not _is_test_or_support(settings, name, promoted)], tests
+    return [name for name in touched if _is_product_file(settings, name, promoted)], tests
 
 
 def _refused(reason: str, next_step: str) -> Verdict:

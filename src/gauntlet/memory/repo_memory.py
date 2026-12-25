@@ -185,17 +185,19 @@ def _resolve_target(root: Path, branch: str | None, part: int | None) -> tuple[s
     return _req_str(branch, "branch", "compact"), part or 1
 
 
+def _counted_file(path: str) -> bool:
+    return (
+        not git_ops.is_local_path(path)
+        and not git_ops.is_gauntlet_artifact(path)
+        and not path.startswith(".gauntlet/memory/")
+    )
+
+
 def _changed_files(root: Path) -> tuple[str, ...]:
     if (base := caps.committed(root).base) is None:
         return ()
     present, deleted = git_ops.changed_files(root, base)
-    return tuple(
-        sorted(
-            p
-            for p in (*present, *deleted)
-            if not git_ops.is_local_path(p) and not p.startswith(".gauntlet/memory/")
-        )
-    )
+    return tuple(sorted(p for p in (*present, *deleted) if _counted_file(p)))
 
 
 def _derive_outcome(items: Sequence[Entry]) -> str:
