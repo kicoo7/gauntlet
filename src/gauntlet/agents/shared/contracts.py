@@ -40,6 +40,7 @@ class Evidence:
     approved: frozenset[str] = frozenset()
     retro: RetroEntry | None = None
     retro_error: str | None = None
+    exempt_commits: frozenset[str] = frozenset()
 
 
 def _commit_dicts(root: Path, rng: str, log: str) -> tuple[dict[str, str], dict[str, str]]:
@@ -67,12 +68,41 @@ def _branch_commits(root: Path, base: str, head: str) -> tuple[tuple[str, str, s
     return tuple((sha, pids.get(sha, ""), subjs.get(sha, "")) for sha in shas)
 
 
+def _is_regular_plan_diff(out: str) -> bool:
+    parts = out.rstrip("\0").split("\0")
+    return (
+        len(parts) == 2
+        and parts[1] == ".gauntlet/plan.md"
+        and parts[0].split()[1:2] in (["100644"], ["100755"])
+    )
+
+
+def _is_plan_only_commit(root: Path, sha: str) -> bool:
+    out = git_ops.try_git(
+        "diff-tree",
+        "--root",
+        "--no-commit-id",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "--raw",
+        "-z",
+        "-r",
+        sha,
+        cwd=root,
+    )
+    return bool(out) and _is_regular_plan_diff(out)
+
+
+def _exempt_commits(root: Path, commits: Sequence[tuple[str, str, str]]) -> frozenset[str]:
+    return frozenset(sha for sha, _, _ in commits if _is_plan_only_commit(root, sha))
+
+
 def _story_ref(root: Path, part: int | None, head: str) -> tuple[str, str, int]:
     if not (cur := git_ops.current_branch(root)):
         return "", "", part or 1
-    b, p = story.key(root, part)
-    pp = pushed_part(root, head) if part is None else None
-    return b, cur, pp or p
+    b, p = story.key(root)
+    chosen = pushed_part(root, head) if part is None else part
+    return b, cur, chosen or p
 
 
 def _story_records(
@@ -119,8 +149,9 @@ def evidence(root: Path, part: int | None, base: str) -> Evidence:
     sets, cmts = tuple(records.settings_files(root)), _branch_commits(root, base, head)
     ah, items = a_cur.plan_hash or a_b.plan_hash, a_cur.items | a_b.items
     re, re_err = _load_retro(root, b, p, head)
+    exempt = _exempt_commits(root, cmts)
     return Evidence(
-        mode, b, cur, p, head, base, ah, evs, hos, gp, inst, sets, cmts, items, re, re_err
+        mode, b, cur, p, head, base, ah, evs, hos, gp, inst, sets, cmts, items, re, re_err, exempt
     )
 
 
@@ -189,11 +220,17 @@ def _coder_records(events: Sequence[Event]) -> tuple[set[str], set[str], dict[st
     return shas, pids, authors
 
 
+def _is_attributed(
+    sha: str, pid: str, ev: Evidence, coder_shas: set[str], coder_pids: set[str]
+) -> bool:
+    return sha in coder_shas or sha in ev.exempt_commits or bool(pid and pid in coder_pids)
+
+
 def _commit_items(ev: Evidence) -> list[Item]:
     coder_shas, coder_pids, authors = _coder_records(ev.events)
     items: list[Item] = []
     for sha, pid, subj in ev.commits:
-        if sha not in coder_shas and not (pid and pid in coder_pids):
+        if not _is_attributed(sha, pid, ev, coder_shas, coder_pids):
             who = authors.get(sha, "an unrecorded caller")
             text = f'commit {sha[:12]} "{subj}" was made by {who}, not by a {_CODER} subagent'
             items.append(Item(f"unattributed-commit:{sha[:12]}", text))
@@ -248,12 +285,17 @@ def _hooks_plan_check(ev: Evidence, plan_hash: str) -> tuple[list[str], str | No
     return ids, _too_few(reviewers, _PLAN_REV)
 
 
+def _coder_commit_count(ev: Evidence) -> int:
+    return sum(sha not in ev.exempt_commits for sha, _, _ in ev.commits)
+
+
 def _hooks_role_receipts(ev: Evidence, plan_hash: str, scope: Scope) -> Result:
     ids, err = _hooks_plan_check(ev, plan_hash)
     if err is not None:
         return _fail(ROLE_RECEIPTS, err)
     pid, *rids = (agent_id[:8] for agent_id in ids)
-    by, n = f"{_PLAN_REV} {' and '.join(rids)}", many(len(ev.commits), "commit")
+    by = f"{_PLAN_REV} {' and '.join(rids)}"
+    n = many(_coder_commit_count(ev), "commit")
     ok = f"plan by {_PLANNER} {pid}, reviewed by {by}, {n} by {_CODER} (hooks)"
     return anticheat.settled(ROLE_RECEIPTS, _commit_items(ev), scope, ok, "unattributed commit")
 

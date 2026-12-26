@@ -61,7 +61,7 @@ def amended_after_a_plan_change(repo: Repo, run_cli: RunCli) -> str:
     setup(repo)
     first = commit(repo, "Add the scenario test", **{TEST: S1})
     assert run_cli("lock", "tests", cwd=repo.root).code == 0
-    write_plan(repo, PLAN.replace(THEN, "    Then the total is 90 euros\n"))
+    write_plan(repo, PLAN.replace(THEN, "    Then the total is 90 euros\n"), commit=False)
     repo.write(TEST, WEAK)
     repo.git("add", "--all")
     repo.git("commit", "--amend", "--no-edit", "--quiet")

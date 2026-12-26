@@ -891,7 +891,7 @@ def test_a_plan_approved_where_an_earlier_story_started_does_not_hold_a_later_on
         js_repo.commit("Change main")
         js_repo.git("push", "origin", "main")
     js_repo.story_branch("feat/next")
-    (js_repo.root / ".gauntlet" / "plan.md").unlink()
+    assert not (js_repo.root / ".gauntlet" / "plan.md").exists()
 
     result = run(run_cli, js_repo, "gate", "--only", "plan-unchanged")
 
@@ -1022,6 +1022,8 @@ def test_s9_gate_counts_copy_branch_under_head_and_caps_counted_refuses_it(
 
     gate = run(run_cli, js_repo, "gate", "--fast", "--json")
 
+    with pytest.raises(UsageError, match="stays with|stay with"):
+        caps.kept_for(js_repo.root, base, "copy", None)
     assert caps.kept_for(js_repo.root, base, "copy", None, refuse_copy=False) == ("copy", 1)
     assert caps.for_gate(js_repo.root, "copy", None).over == ()
     assert gate.code == 1

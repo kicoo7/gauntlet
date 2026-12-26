@@ -241,13 +241,23 @@ def test_clean_tree_does_not_stop_the_other_checks(js_repo: Repo, run_cli: RunCl
     ]
 
 
-def test_the_local_plan_file_does_not_make_the_tree_dirty(js_repo: Repo, run_cli: RunCli) -> None:
+def test_untracked_plan_makes_tree_dirty_while_committed_plan_and_local_approvals_pass(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
     story(js_repo)
+    js_repo.write(".gauntlet/approvals.json", "{}\n")
     js_repo.write(".gauntlet/plan.md", "# Plan\n")
 
-    result = run_cli("gate", "--only", "clean-tree", cwd=js_repo.root)
+    dirty = run_cli("gate", "--only", "clean-tree", cwd=js_repo.root)
+    assert dirty.code == 1
+    assert ".gauntlet/plan.md" in dirty.out
+    assert ".gauntlet/approvals.json" not in dirty.out
 
-    assert result.out == "PASS clean-tree: nothing uncommitted or untracked\n"
+    js_repo.git("add", "--", ".gauntlet/plan.md")
+    js_repo.git("commit", "--only", "-m", "Commit plan", "--", ".gauntlet/plan.md")
+    clean = run_cli("gate", "--only", "clean-tree", cwd=js_repo.root)
+    assert clean.code == 0
+    assert clean.out == "PASS clean-tree: nothing uncommitted or untracked\n"
 
 
 def test_files_and_tests_are_the_changed_files_that_still_exist_each_quoted(
@@ -553,15 +563,20 @@ def test_stdin_bytes_reach_the_command_and_both_streams_come_back(tmp_path: Path
     assert ran == (0, "in\n", "err")
 
 
-def test_exclude_local_command_keeps_plan_out_of_git_status(js_repo: Repo, run_cli: RunCli) -> None:
+def test_exclude_local_command_keeps_local_files_out_of_git_status_and_leaves_plan_visible(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    exclude = js_repo.root / ".git" / "info" / "exclude"
+    exclude.write_text("/.gauntlet/plan.md\n", encoding="utf-8")
     result = run_cli("exclude-local", cwd=js_repo.root)
 
     assert result.code == 0
     assert result.next_lines == [
         "next: continue; git now keeps Gauntlet's local .gauntlet/ files out of commits"
     ]
+    js_repo.write(".gauntlet/approvals.json", "{}\n")
     js_repo.write(".gauntlet/plan.md", "# Plan\n")
-    assert js_repo.git("status", "--porcelain", "--untracked-files=all") == ""
+    assert js_repo.git("status", "--porcelain", "--untracked-files=all") == "?? .gauntlet/plan.md"
 
 
 def test_clean_tree_fails_when_a_local_gauntlet_path_is_tracked_by_git(
@@ -569,6 +584,7 @@ def test_clean_tree_fails_when_a_local_gauntlet_path_is_tracked_by_git(
 ) -> None:
     js_repo.story_branch()
     js_repo.write(".gauntlet/plan.md", "# Plan\n")
+    js_repo.write(".gauntlet/approvals.json", "{}\n")
     js_repo.write(".gauntlet/qa/recording.mp4", "bytes\n")
     js_repo.commit("Commit local gauntlet files by mistake")
 
@@ -577,8 +593,8 @@ def test_clean_tree_fails_when_a_local_gauntlet_path_is_tracked_by_git(
     assert result.code == 1
     assert result.out == (
         "FAIL clean-tree: local Gauntlet path is tracked by git: "
-        ".gauntlet/plan.md, .gauntlet/qa/recording.mp4: "
-        "run git rm --cached .gauntlet/plan.md .gauntlet/qa/recording.mp4 and commit that\n"
+        ".gauntlet/approvals.json, .gauntlet/qa/recording.mp4: "
+        "run git rm --cached .gauntlet/approvals.json .gauntlet/qa/recording.mp4 and commit that\n"
     )
     assert result.next_lines == [
         "next: remove the tracked local Gauntlet paths with git rm --cached and commit that, "
@@ -608,8 +624,8 @@ def test_tracked_local_paths_match_case_insensitively_and_readonly_exclude_is_us
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     js_repo.story_branch()
-    js_repo.write(".gauntlet/Plan.md", "# Plan\n")
-    js_repo.commit("Track mixed-case local plan")
+    js_repo.write(".gauntlet/Approvals.json", "{}\n")
+    js_repo.commit("Track mixed-case local approvals")
     assert run_cli("gate", "--only", "clean-tree", cwd=js_repo.root).code == 1
 
     exclude = js_repo.root / ".git" / "info" / "exclude"
@@ -1123,3 +1139,139 @@ def test_verdict_defaults_to_configured_when_called_without_flag() -> None:
         [Sequence[gate_checks.Result], str | None, Sequence[str], int], gate.Verdict
     ] = _GATE["_verdict"]
     assert verdict_fn((), None, (), 1) == gate.Verdict(True, "the gate passed, continue to review")
+
+
+def test_s603_artifacts_only_diff_classifies_as_tier_0(js_repo: Repo, run_cli: RunCli) -> None:
+    from gauntlet.core import config
+    from gauntlet.gate import tiers
+    from gauntlet.gate.testing.anticheat import Scope
+
+    js_repo.write(
+        ".gauntlet.json",
+        json.dumps({"lowRiskGlobs": ["docs/**"], "riskGlobs": [".gauntlet/**"]}),
+    )
+    js_repo.commit("Restrict lowRiskGlobs and flag .gauntlet/** as risky")
+    js_repo.git("push", "origin", "main")
+    js_repo.story_branch()
+    base = js_repo.git("merge-base", "HEAD", "origin/main").strip()
+    js_repo.write(".gauntlet/plan.md", "# Plan\n")
+    js_repo.git("add", "--", ".gauntlet/plan.md")
+    js_repo.git("commit", "--only", "-m", "Commit plan", "--", ".gauntlet/plan.md")
+
+    ctx = gate_checks.context(js_repo.root, config.load(js_repo.root), base, js_repo.root)
+    assert tiers.classify(Scope(ctx)) == tiers.Tier(0)
+    res = run_cli("gate", "--json", cwd=js_repo.root)
+    assert json.loads(res.out)["tier"] == {"level": 0, "files": []}
+
+    # Artifact + low-risk doc stays Tier 0; artifact + product code is Tier 1.
+    js_repo.write("docs/guide.md", "# Guide\n")
+    js_repo.commit("Add doc")
+    assert json.loads(run_cli("gate", "--json", cwd=js_repo.root).out)["tier"] == {
+        "level": 0,
+        "files": [],
+    }
+    js_repo.write(js_repo.source, "changed\n")
+    js_repo.commit("Change code")
+    assert json.loads(run_cli("gate", "--json", cwd=js_repo.root).out)["tier"] == {
+        "level": 1,
+        "files": [],
+    }
+
+
+def test_stale_merged_plan_passes_full_gate_and_rejects_part_2_on_non_gate_commands(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    from gauntlet.core import caps
+    from gauntlet.memory import gate_runs
+
+    stale_plan = (
+        "# Plan: Old story\n\n"
+        "- **Branch:** `feat/old-story` · **Base:** `origin/main`\n\n"
+        "## 1. Problem & Goal\nOld.\n\n"
+        "## 2. Gherkin Scenarios\n```gherkin\nScenario: S1 — old\n  Then ok\n"
+        "Scenario: S2 — old2\n  Then ok\n```\n\n"
+        "## 3. Tasks\n\n"
+        "### Part 1 of 2 · One · [S1]\n\n"
+        "<details>\n<summary><strong>TASK-01</strong> · [S1] · One</summary>\n\n"
+        "- **Change:** `tests/a.test.ts`\n\n</details>\n\n"
+        "### Part 2 of 2 · Two · [S2]\n\n"
+        "<details>\n<summary><strong>TASK-02</strong> · [S2] · Two</summary>\n\n"
+        "- **Change:** `tests/b.test.ts`\n\n</details>\n"
+    )
+    js_repo.write(".gauntlet/plan.md", stale_plan)
+    js_repo.git("add", "--", ".gauntlet/plan.md")
+    js_repo.git("commit", "--only", "-m", "Merge old plan", "--", ".gauntlet/plan.md")
+    js_repo.git("push", "origin", "main")
+    base = js_repo.head()
+
+    js_repo.story_branch("feat/new-story")
+    js_repo.write(js_repo.source, "changed\n")
+    js_repo.commit("Work on new story without own plan")
+
+    with pytest.raises(UsageError, match="plan of 'feat/old-story', not 'feat/new-story'"):
+        caps.kept_for(js_repo.root, base, "feat/new-story", 2)
+
+    # Full gate without --part ignores the stale plan, exits 0, and records part 1 cleanly.
+    full = run_cli("gate", cwd=js_repo.root)
+    assert full.code == 0, (full.out, full.err)
+    assert "SKIP plan: .gauntlet/plan.md is the plan of the branch" in full.out
+    assert "SKIP role-receipts: plan not approved yet" in full.out
+    recorded_pass = gate_runs.last_pass(js_repo.root, "feat/new-story", 1)
+    assert recorded_pass is not None and recorded_pass.head == js_repo.head()
+
+    # Non-gate commands MUST still exit EXIT_USAGE (2) on --part 2 without a matching plan.
+    for cmd in (
+        (
+            "receipt",
+            "record",
+            "--role",
+            "coder",
+            "--verdict",
+            "done",
+            "--session",
+            "s1",
+            "--summary",
+            "ok",
+            "--part",
+            "2",
+        ),
+        ("episode", "add", "--role", "coder", "--tried", "x", "--outcome", "pass", "--part", "2"),
+        ("retro", "--part", "2"),
+    ):
+        bad = run_cli(*cmd, cwd=js_repo.root)
+        assert bad.code == 2, (cmd, bad.out, bad.err)
+        assert "plan of 'feat/old-story', not 'feat/new-story'" in bad.err
+
+    # gate --only role-receipts / plan with --part 2 skips cleanly; for_gate falls back to part 1.
+    assert caps.for_gate(js_repo.root, "feat/new-story", 2).over == ()
+    role_res = run_cli("gate", "--only", "role-receipts", "--part", "2", cwd=js_repo.root)
+    assert role_res.code == 0
+    assert "SKIP role-receipts: plan not approved yet" in role_res.out
+    plan_res = run_cli("gate", "--only", "plan", "--part", "2", cwd=js_repo.root)
+    assert plan_res.code == 0
+    assert "SKIP plan: .gauntlet/plan.md is the plan of the branch 'feat/old-story'" in plan_res.out
+
+    # Without any plan file, receipt / episode / retro --part 2 also exit EXIT_USAGE (2).
+    js_repo.git("rm", "--quiet", ".gauntlet/plan.md")
+    js_repo.commit("Remove stale plan")
+    for cmd in (
+        (
+            "receipt",
+            "record",
+            "--role",
+            "coder",
+            "--verdict",
+            "done",
+            "--session",
+            "s1",
+            "--summary",
+            "ok",
+            "--part",
+            "2",
+        ),
+        ("episode", "add", "--role", "coder", "--tried", "x", "--outcome", "pass", "--part", "2"),
+        ("retro", "--part", "2"),
+    ):
+        bad_absent = run_cli(*cmd, cwd=js_repo.root)
+        assert bad_absent.code == 2, (cmd, bad_absent.out, bad_absent.err)
+        assert "there is no .gauntlet/plan.md, so the story has only part 1" in bad_absent.err

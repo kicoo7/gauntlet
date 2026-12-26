@@ -215,6 +215,7 @@ def test_s3_part2_never_prunes_stacked_or_unmerged_part1_locks(
     stacked_record = locked_scenarios(js_repo)
 
     js_repo.git("reset", "--hard", "origin/main")
+    write_plan(js_repo, TWO_PARTS)
     sha3 = part2_tests(js_repo)
     relocked = lock_tests(run_cli, js_repo)
     part2_product(js_repo)
@@ -237,6 +238,7 @@ def test_s3_part2_with_base_head_never_prunes_unmerged_part1_locks(
     configured(js_repo)
     sha1 = part1(js_repo, run_cli)
     js_repo.git("reset", "--hard", "origin/main")
+    write_plan(js_repo, TWO_PARTS)
     weaker = S1_TEST.replace("| discount", "| export")
     commit(js_repo, "Add a weaker S1 test", **{PART1_TEST: weaker})
 

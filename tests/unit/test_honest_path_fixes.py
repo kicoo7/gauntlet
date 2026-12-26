@@ -222,7 +222,7 @@ def test_s1172_plan_passes_before_approval_and_branch_without_plan_skips_plan_un
     assert plan_res.out.startswith("PASS plan:")
 
     js_repo.git("switch", "--create", "feat/no-plan", "origin/main")
-    (js_repo.root / ".gauntlet" / "plan.md").unlink()
+    assert not (js_repo.root / ".gauntlet" / "plan.md").exists()
     unchanged_res = run_cli("gate", "--only", plan_checks.PLAN_UNCHANGED, cwd=js_repo.root)
     assert unchanged_res.code == 0
     assert unchanged_res.out == "SKIP plan-unchanged: no .gauntlet/plan.md\n"

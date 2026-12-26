@@ -37,7 +37,7 @@ def test_exclude_local_paths_appends_once_and_keeps_what_was_there(repo: Repo) -
 
     assert once == (
         "*.log\n/.gauntlet/qa/\nscratch\n"
-        "/.gauntlet/plan.md\n/.gauntlet/approvals.json\n/.gauntlet/review.json\n"
+        "/.gauntlet/approvals.json\n/.gauntlet/review.json\n"
         "/.gauntlet/pr.md\n"
     )
     assert exclude.read_text(encoding="utf-8") == once
@@ -52,15 +52,57 @@ def test_exclude_local_paths_creates_a_missing_exclude_file(repo: Repo) -> None:
 
     git_ops.exclude_local_paths(repo.root)
 
+    import stat
+
+    assert "/.gauntlet/plan.md" not in git_ops.LOCAL_PATHS
     assert exclude.read_text(encoding="utf-8").splitlines() == list(git_ops.LOCAL_PATHS)
+    assert stat.S_IMODE(exclude.stat().st_mode) == 0o644
 
 
 def test_exclude_local_paths_leaves_committed_gauntlet_files_visible(repo: Repo) -> None:
     git_ops.exclude_local_paths(repo.root)
     repo.write(".gauntlet/setup.md", "setup\n")
     repo.write(".gauntlet/plan.md", "plan\n")
+    repo.write(".gauntlet/approvals.json", "{}\n")
 
-    assert repo.git("status", "--porcelain", "--untracked-files=all") == "?? .gauntlet/setup.md"
+    assert repo.git("status", "--porcelain", "--untracked-files=all") == (
+        "?? .gauntlet/plan.md\n?? .gauntlet/setup.md"
+    )
+
+
+def test_s602_local_paths_omits_plan_and_exclude_local_paths_prunes_legacy_plan(
+    repo: Repo,
+) -> None:
+    assert "/.gauntlet/plan.md" not in git_ops.LOCAL_PATHS
+    assert "/.gauntlet/plan.md" in git_ops.RETIRED_LOCAL_PATHS
+    assert not git_ops.is_local_path(".gauntlet/plan.md")
+    assert git_ops.is_gauntlet_artifact(".gauntlet/plan.md")
+    assert not git_ops.is_gauntlet_artifact("src/app.py")
+
+    exclude = repo.root / ".git" / "info" / "exclude"
+    exclude.write_text(
+        "*.log\n  /.gauntlet/plan.md  \n/.gauntlet/approvals.json\n",
+        encoding="utf-8",
+    )
+
+    git_ops.exclude_local_paths(repo.root)
+    lines = exclude.read_text(encoding="utf-8").splitlines()
+    assert "/.gauntlet/plan.md" not in [ln.strip() for ln in lines]
+    assert "*.log" in lines
+    for entry in git_ops.LOCAL_PATHS:
+        assert entry in lines
+
+    # Pruning the only line with empty paths leaves an empty file cleanly.
+    exclude.write_text("/.gauntlet/plan.md\n", encoding="utf-8")
+    git_ops.exclude_local_paths(repo.root, ())
+    assert exclude.read_text(encoding="utf-8") == ""
+
+    # Restoring normal excludes allows git add -- .gauntlet/plan.md without --force.
+    git_ops.exclude_local_paths(repo.root)
+    repo.write(".gauntlet/plan.md", "# Plan\n")
+    repo.git("add", "--", ".gauntlet/plan.md")
+    repo.git("commit", "--only", "-m", "Commit plan", "--", ".gauntlet/plan.md")
+    assert repo.git("status", "--porcelain", "--untracked-files=all") == ""
 
 
 def test_base_commit_is_where_head_left_the_given_ref(repo: Repo) -> None:
@@ -1347,3 +1389,85 @@ def test_copy_local_names_a_folder_it_merged_into_and_never_mixes_a_file_with_a_
     assert (tree / "full/a.txt").read_text(encoding="utf-8") == "of the commit\n"
     assert list((tree / "folder-here").iterdir()) == []
     assert (tree / "file-here").read_text(encoding="utf-8") == "of the commit\n"
+
+
+def test_exclude_local_paths_prunes_unanchored_plan_and_writes_atomically_with_lock(
+    repo: Repo,
+) -> None:
+    exclude = repo.root / ".git" / "info" / "exclude"
+    exclude.write_text(".gauntlet/plan.md\n/.gauntlet/plan.md\n*.tmp\n", encoding="utf-8")
+
+    git_ops.exclude_local_paths(repo.root)
+
+    lines = exclude.read_text(encoding="utf-8").splitlines()
+    assert ".gauntlet/plan.md" not in lines
+    assert "/.gauntlet/plan.md" not in lines
+    assert "*.tmp" in lines
+    assert (repo.root / ".git" / "info" / "exclude.lock").is_file()
+    assert not (repo.root / ".git" / "gauntlet").exists()
+
+
+def test_exclude_local_paths_preserves_mode_symlinks_and_skips_lock_when_clean(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import stat
+    from collections.abc import Generator
+    from contextlib import contextmanager
+
+    from gauntlet.core import atomic
+
+    exclude = repo.root / ".git" / "info" / "exclude"
+    exclude.write_text("/.gauntlet/plan.md\n*.log\n", encoding="utf-8")
+    exclude.chmod(0o640)
+
+    # 1. Existing file mode (0o640 != default 0o644) is preserved after pruning.
+    git_ops.exclude_local_paths(repo.root)
+    assert stat.S_IMODE(exclude.stat().st_mode) == 0o640
+
+    # 2. Unwritable .git/info succeeds when exclude is already clean (no lock file created).
+    lock_path = exclude.with_name("exclude.lock")
+    lock_path.unlink(missing_ok=True)
+    exclude.parent.chmod(0o555)
+    try:
+        git_ops.exclude_local_paths(repo.root)
+        assert not lock_path.exists()
+    finally:
+        exclude.parent.chmod(0o755)
+
+    # 3. Symlinked info/exclude stays a symlink pointing to the updated target.
+    target = tmp_path / "dotfiles-exclude"
+    target.write_text(".gauntlet/plan.md\n*.bak\n", encoding="utf-8")
+    target.chmod(0o640)
+    exclude.unlink()
+    exclude.symlink_to(target)
+    git_ops.exclude_local_paths(repo.root)
+    assert exclude.is_symlink()
+    assert exclude.resolve() == target.resolve()
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+    lines = target.read_text(encoding="utf-8").splitlines()
+    assert ".gauntlet/plan.md" not in lines
+    assert "*.bak" in lines
+    for entry in git_ops.LOCAL_PATHS:
+        assert entry in lines
+
+    # 4. Concurrent writer race: if another process updates exclude before the lock is acquired,
+    # atomic.write is not called again.
+    target.write_text("/.gauntlet/plan.md\n", encoding="utf-8")
+    writes: list[Path] = []
+    real_exclusive = atomic.exclusive
+    real_write = atomic.write
+
+    @contextmanager
+    def racing_exclusive(lock: Path) -> Generator[None]:
+        with real_exclusive(lock):
+            target.write_text("\n".join(git_ops.LOCAL_PATHS) + "\n", encoding="utf-8")
+            yield
+
+    def spy_write(path: Path, text: str) -> None:
+        writes.append(path)
+        real_write(path, text)
+
+    monkeypatch.setattr(atomic, "exclusive", racing_exclusive)
+    monkeypatch.setattr(atomic, "write", spy_write)
+    git_ops.exclude_local_paths(repo.root)
+    assert writes == []

@@ -192,16 +192,34 @@ def problems(plan: Plan, settings: Config) -> list[str]:
     ]
 
 
+def _has_plan_symlink(root: Path) -> bool:
+    return (root / ".gauntlet").is_symlink() or (root / PLAN_FILE).is_symlink()
+
+
+def _is_visible_to_git(root: Path, rel: str) -> bool:
+    return bool(git_ops.tracked(root, [rel])) or rel in git_ops.uncommitted(root)
+
+
+def _plan_file_problem(root: Path) -> str | None:
+    if _has_plan_symlink(root):
+        return f"{PLAN_FILE} must be a regular file, not a symlink"
+    if (root / PLAN_FILE).exists() and not _is_visible_to_git(root, PLAN_FILE):
+        return (
+            f"{PLAN_FILE} is ignored by git and cannot be committed: remove it from "
+            ".gitignore or .git/info/exclude"
+        )
+    return None
+
+
 def _plan(story: Story) -> Result:
-    """Git does not track the plan, it has its three sections, every scenario has an id of its
-    own, every task stands in a part and names scenarios and files, no part has more tasks
-    than `maxTasksPerPart`, the first task of a part changes test files only, every scenario is
-    served by a task, and any External Boundaries & Spike Check or Plan Review Ledger section
-    matches its grammar."""
+    """The plan is a regular non-ignored file with its three sections, every scenario has an id
+    of its own, every task stands in a part and names scenarios and files, no part has more
+    tasks than `maxTasksPerPart`, the first task of a part changes test files only, every
+    scenario is served by a task, and any External Boundaries & Spike Check or Plan Review
+    Ledger section matches its grammar."""
     context, plan = story.scope.context, story.plan
-    if git_ops.tracked(context.root, [PLAN_FILE]):
-        fix = f"run git rm --cached {PLAN_FILE} and commit that"
-        return Result(PLAN, "fail", f"git tracks {PLAN_FILE}, and a plan is never committed: {fix}")
+    if file_err := _plan_file_problem(context.root):
+        return Result(PLAN, "fail", file_err)
     if isinstance(plan, Absent):
         return Result(PLAN, "skip", plan.reason)
     found = problems(plan, context.settings)
@@ -356,6 +374,35 @@ def _covered_lock(path: str, listed: Sequence[re.Pattern[str]]) -> bool:
     )
 
 
+def _ignored_change(path: str, deleted_local: set[str]) -> bool:
+    return path in deleted_local or git_ops.is_gauntlet_artifact(path)
+
+
+def _plan_touched(scope: Scope) -> list[str]:
+    _, deleted = scope.changes
+    deleted_local = {path for path in deleted if git_ops.is_local_path(path)}
+    return sorted(
+        path for path in anticheat.states(scope) if not _ignored_change(path, deleted_local)
+    )
+
+
+def _is_non_product(path: str, is_test: Callable[[str], bool], promoted: frozenset[str]) -> bool:
+    return (
+        is_test(path)
+        or (is_test_support(path) and path not in promoted)
+        or secret_scan.lock_file(path)
+    )
+
+
+def _counted_line(
+    path: str,
+    deleted_local: set[str],
+    is_test: Callable[[str], bool],
+    promoted: frozenset[str],
+) -> bool:
+    return not _ignored_change(path, deleted_local) and not _is_non_product(path, is_test, promoted)
+
+
 def _unplanned(story: Story, tasks: Sequence[Task]) -> tuple[list[str], int]:
     """(the changed files no task lists, how many files changed). A new test or test-support
     file needs no task, and a lock file counts as listed when its sibling manifest is listed. A
@@ -370,9 +417,7 @@ def _unplanned(story: Story, tasks: Sequence[Task]) -> tuple[list[str], int]:
     context = scope.context
     is_test = matches_any(context.settings.test_globs)
     promoted = promoted_support(context)
-    _, deleted = scope.changes
-    deleted_local = {path for path in deleted if git_ops.is_local_path(path)}
-    touched = sorted(path for path in anticheat.states(scope) if path not in deleted_local)
+    touched = _plan_touched(scope)
     unlisted = [
         path
         for path in touched
@@ -424,10 +469,7 @@ def _part_size(story: Story) -> Result:
     sizes = [
         count
         for path, count in counts.items()
-        if path not in deleted_local
-        and not is_test(path)
-        and not (is_test_support(path) and path not in promoted)
-        and not secret_scan.lock_file(path)
+        if _counted_line(path, deleted_local, is_test, promoted)
     ]
     limit = context.settings.max_diff_lines
     said = (

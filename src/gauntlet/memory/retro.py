@@ -100,7 +100,7 @@ class _Story:
 
 def _counted(path: str, is_test: Callable[[str], bool]) -> bool:
     skipped = is_test(path) or is_test_support(path) or secret_scan.lock_file(path)
-    return not (skipped or git_ops.is_local_path(path))
+    return not (skipped or git_ops.is_local_path(path) or git_ops.is_gauntlet_artifact(path))
 
 
 def _diff_lines(root: Path, settings: Config) -> int:
@@ -113,9 +113,13 @@ def _diff_lines(root: Path, settings: Config) -> int:
     return sum(n for path, n in counts.items() if _counted(path, is_test))
 
 
-def _plan_text(root: Path) -> str:
+def _plan_text(root: Path, names: Sequence[str]) -> str:
     path = root / plan_file.PLAN_FILE
-    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+    if not path.is_file():
+        return ""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    named = plan_file.parse(text).branch
+    return "" if named is not None and named not in names else text
 
 
 def _agent(event: records.Event) -> tuple[str | None, str]:
@@ -196,7 +200,7 @@ def _gather(root: Path, settings: Config, branch: str, part: int) -> _Story:
         items,
         _scoped(events, _of_story(everything, names), part),
         _approved(root, names),
-        _plan_text(root),
+        _plan_text(root, names),
     )
 
 

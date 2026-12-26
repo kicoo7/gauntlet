@@ -4,6 +4,7 @@ import subprocess
 
 import pytest
 from tests.conftest import Repo, Result, RunCli
+from tests.stories import write_plan
 
 
 def gate(run_cli: RunCli, repo: Repo) -> Result:
@@ -188,7 +189,7 @@ def test_real_uv_finder_does_not_expose_unlisted_sibling_package_in_locked_tree(
         "def test_s1_unlisted() -> None:\n    assert half(10.0) == 5.0\n",
     )
     python_repo.commit("Commit locked scenario test for unlisted package")
-    python_repo.write(".gauntlet/plan.md", "```gherkin\nScenario: S1 unlisted\n```\n")
+    write_plan(python_repo, "```gherkin\nScenario: S1 unlisted\n```\n")
     assert run_cli("lock", "tests", cwd=python_repo.root).code == 0
 
     python_repo.write("discounts/__init__.py", "def half(x: float) -> float:\n    return x * 0.5\n")

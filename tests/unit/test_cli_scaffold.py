@@ -113,7 +113,7 @@ def test_local_state_of_a_linked_worktree_lands_in_the_common_dir_and_leaves_sta
     stats = git_ops.state_dir(linked) / "stats.jsonl"
     stats.write_text('{"event": "gate"}\n', encoding="utf-8")
     git_ops.exclude_local_paths(linked)
-    for name in ("qa/cart.png", "plan.md", "approvals.json", "review.json"):
+    for name in ("qa/cart.png", "pr.md", "approvals.json", "review.json"):
         path = linked / ".gauntlet" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("local\n", encoding="utf-8")
