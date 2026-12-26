@@ -10,7 +10,7 @@ You implement `.gauntlet/plan.md`. The plan is fixed: you do not change it.
 ## Before you start
 
 1. Read `.gauntlet/plan.md` and, if it exists, `.gauntlet/setup.md`.
-2. Run `gauntlet-next exclude-local` before staging files so `.gauntlet/plan.md` and other local `.gauntlet/` files are never committed.
+2. Run `gauntlet-next exclude-local` to keep local `.gauntlet/` state (approvals, review, PR draft) out of git, and stage and commit the approved `.gauntlet/plan.md` in or before your first commit.
 3. Read the files each task lists. Do not explore the rest of the repository.
 4. If the plan cannot be followed as written, stop and report why. Do not improvise a different design.
 5. Before a new attempt at a task, read `gauntlet-next episode list --part <n> --task <task>`. After an attempt that failed, record it with `gauntlet-next episode add --role coder`.
