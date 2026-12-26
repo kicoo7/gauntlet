@@ -137,34 +137,31 @@ def _kept_branch(
     return named
 
 
-def _no_plan(branch: str, part: int | None, allow_part: bool) -> tuple[str, int]:
-    if not allow_part and part not in (None, 1):
-        raise UsageError(
-            f"there is no {plan_file.PLAN_FILE}, so the story has only part 1",
-            "run the same command without --part",
-        )
-    return branch, 1
+def _branch_plan(
+    root: Path, base: str | None, branch: str, refuse_copy: bool
+) -> tuple[str, plan_file.Plan | None]:
+    path = root / plan_file.PLAN_FILE
+    if not path.is_file():
+        return branch, None
+    plan = plan_file.parse(path.read_text(encoding="utf-8", errors="replace"))
+    kept = _kept_branch(root, base, branch, plan.branch, refuse_copy)
+    return (kept, None) if plan.branch is not None and plan.branch != kept else (kept, plan)
 
 
 def kept_for(
-    root: Path,
-    base: str | None,
-    branch: str,
-    part: int | None,
-    refuse_copy: bool = True,
-    *,
-    allow_part: bool = False,
+    root: Path, base: str | None, branch: str, part: int | None, refuse_copy: bool = True
 ) -> tuple[str, int]:
     """(the branch the counts of the story are kept for, the part a command counts for), as
     `_kept_branch` tells. The part is `part` when given, else the plan's first part; a story
     without a plan has only part 1."""
-    path = root / plan_file.PLAN_FILE
-    if not path.is_file():
-        return _no_plan(branch, part, allow_part)
-    plan = plan_file.parse(path.read_text(encoding="utf-8", errors="replace"))
-    kept = _kept_branch(root, base, branch, plan.branch, refuse_copy)
-    if plan.branch is not None and plan.branch != kept:
-        return _no_plan(kept, part, allow_part)
+    kept, plan = _branch_plan(root, base, branch, refuse_copy)
+    if plan is None:
+        if part not in (None, 1):
+            raise UsageError(
+                f"there is no {plan_file.PLAN_FILE}, so the story has only part 1",
+                "run the same command without --part",
+            )
+        return kept, 1
     return kept, plan_file.select_part(plan, part)
 
 
@@ -340,7 +337,8 @@ def for_gate(root: Path, branch: str | None, part: int | None) -> GateCaps:
     # The gate checks a story without a plan whatever part it names, and counts it as part 1.
     # A copy of a story branch is refused by the plan checks, so here it counts as itself.
     source = committed(root)
-    kept, number = kept_for(root, source.base, branch, part, False, allow_part=True)
-    limit = limits(source.settings, approvals.load(root, kept), number)
+    _, plan = _branch_plan(root, source.base, branch, refuse_copy=False)
+    named = part if plan is not None else None
+    kept, number, limit, line = counted(root, branch, named, refuse_copy=False)
     reasons = over(state.clock(root, kept, number), limit, state.now())
-    return GateCaps(tuple(reasons), _notice(root, kept), limit.extensions, source.line)
+    return GateCaps(tuple(reasons), _notice(root, kept), limit.extensions, line)

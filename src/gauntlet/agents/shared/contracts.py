@@ -70,9 +70,11 @@ def _branch_commits(root: Path, base: str, head: str) -> tuple[tuple[str, str, s
 
 def _is_regular_plan_diff(out: str) -> bool:
     parts = out.rstrip("\0").split("\0")
-    if len(parts) != 2 or parts[1] != ".gauntlet/plan.md":
-        return False
-    return parts[0].split()[1:2] in (["100644"], ["100755"])
+    return (
+        len(parts) == 2
+        and parts[1] == ".gauntlet/plan.md"
+        and parts[0].split()[1:2] in (["100644"], ["100755"])
+    )
 
 
 def _is_plan_only_commit(root: Path, sha: str) -> bool:
