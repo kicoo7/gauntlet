@@ -130,19 +130,20 @@ def test_s502_detaching_passes_on_base_tag_changes_plan_hash() -> None:
 
 
 def test_s503_spacing_blank_lines_and_problem_wording_keep_plan_hash() -> None:
-    edited = (
-        TWO_PART_PLAN.replace("# Plan: Discount codes", "# Plan: Cart discounts", 1)
-        .replace(
-            "A cart has no discount codes. Add them without changing prices.",
-            "Carts lack discount codes today. Keep existing prices untouched.",
-            1,
-        )
-        .replace("  1. Write the failing tests.", "  1. Write   the   failing   tests.", 1)
-        .replace("</details>\n\n<details>", "</details>\n\n\n\n<details>", 1)
+    respaced = TWO_PART_PLAN.replace(
+        "  1. Write the failing tests.", "  1. Write   the   failing   tests.", 1
+    ).replace("</details>\n\n<details>", "</details>\n\n\n\n<details>", 1)
+    reworded = TWO_PART_PLAN.replace(
+        "A cart has no discount codes. Add them without changing prices.",
+        "Carts lack discount codes today. Keep existing prices untouched.",
+        1,
     )
+    retitled = TWO_PART_PLAN.replace("# Plan: Discount codes", "# Plan: Cart discounts", 1)
 
-    assert edited != TWO_PART_PLAN
-    assert parse(edited).content_hash == parse(TWO_PART_PLAN).content_hash
+    assert respaced != TWO_PART_PLAN
+    assert parse(respaced).content_hash == parse(TWO_PART_PLAN).content_hash
+    assert parse(reworded).content_hash != parse(TWO_PART_PLAN).content_hash
+    assert parse(retitled).content_hash != parse(TWO_PART_PLAN).content_hash
 
 
 def test_s504_editing_loop_section_after_approval_fails_plan_unchanged(

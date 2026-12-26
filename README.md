@@ -95,7 +95,7 @@ Gauntlet reads `.gauntlet.json` from the root of the repository it runs in. Ever
 
 Keys Gauntlet does not know are kept. A value of the wrong type stops the command with a message that names the key. A key named `model` or `models` is refused: a repository never pins a model.
 
-Local state such as statistics, the cached [baseline](#the-baseline), the [locks of the scenario tests](#locked-scenario-tests) and the [returns and clock of the Coder](#caps-on-the-coder) lives in `<git-common-dir>/gauntlet/`, so every worktree of a clone shares it and nothing is written into the checkout. The local files Gauntlet reads under `.gauntlet/` in a checkout, such as `.gauntlet/plan.md`, are listed in `<git-common-dir>/info/exclude`, never in `.gitignore`, so `git status` does not show them.
+Local state such as statistics, the cached [baseline](#the-baseline), the [locks of the scenario tests](#locked-scenario-tests) and the [returns and clock of the Coder](#caps-on-the-coder) lives in `<git-common-dir>/gauntlet/`, so every worktree of a clone shares it and nothing is written into the checkout. The local files Gauntlet reads under `.gauntlet/` in a checkout, such as `.gauntlet/approvals.json`, `.gauntlet/review.json` and `.gauntlet/pr.md`, are listed in `<git-common-dir>/info/exclude`, never in `.gitignore`, so `git status` does not show them (while `.gauntlet/plan.md` is committed with the story branch).
 
 Throwaway trees live outside the repository, in `<cache>/gauntlet/trees/<repo-key>/<name>`. `<cache>` is `$XDG_CACHE_HOME` when it is set to an absolute path, else `~/.cache`, and `<repo-key>` is the first 12 characters of the SHA-256 of the clone's git directory path. They are not kept inside `.git`, because test runners such as Jest skip every file below a `.git` folder. A tool that looks in the folders above its working folder (for a configuration file, or for a `node_modules` that `depDirs` does not name) does not find the repository's own from inside a tree.
 
@@ -328,7 +328,7 @@ In `--json`, `tier.files` lists every risky file, and is empty below tier 2. The
 
 ### The plan checks
 
-A story is planned in `.gauntlet/plan.md`, a local file that is never committed. Next to its problem, scenarios and tasks, the plan holds two loop sections, the record of how it was checked: `External Boundaries & Spike Check` is the one line `None — internal repo only` or names the spike that proved each boundary, and `Plan Review Ledger` answers every reviewer finding. The hash the user approves covers both. Earlier versions hashed the plan another way, so a plan approved before this version must be approved again, with a proven [plan loop](#episodes-and-receipts). The plan checks hold the branch to that plan:
+A story is planned in `.gauntlet/plan.md`, which stays untracked during planning and is committed to the story branch once approved. Next to its problem, scenarios and tasks, the plan holds two loop sections, the record of how it was checked: `External Boundaries & Spike Check` is the one line `None — internal repo only` or names the spike that proved each boundary, and `Plan Review Ledger` answers every reviewer finding. The whole-file Hash v3 the user approves covers the entire plan (title, branch header, Problem, Scenarios, Tasks, loop sections and any extra headings). Earlier versions hashed only parts of the plan, so a plan approved before this version must be approved again, with a proven [plan loop](#episodes-and-receipts). The plan checks hold the branch to that plan:
 
 ````markdown
 # Plan: Discount codes
@@ -385,15 +385,15 @@ What the gate reads of it:
 
 | Check | Fails when | Approval id |
 |---|---|---|
-| `plan` | Git tracks `.gauntlet/plan.md`. A section is missing. A scenario has no id, or two share one. A task stands above the first part header, names no scenario id, names a scenario id the plan does not have, or names no file to change. Two tasks share an id or two parts a number. A part has no task or more tasks than `maxTasksPerPart`. The first task of a part changes a file that is no test file. A scenario is served by no task. A loop section is malformed | none |
-| `plan-unchanged` | The plan is not approved yet, or its scenarios, tasks or loop sections differ from the plan the user approved | none |
+| `plan` | `.gauntlet/plan.md` is a symlink or git-ignored while untracked. A section is missing. A scenario has no id, or two share one. A task stands above the first part header, names no scenario id, names a scenario id the plan does not have, or names no file to change. Two tasks share an id or two parts a number. A part has no task or more tasks than `maxTasksPerPart`. The first task of a part changes a file that is no test file. A scenario is served by no task. A loop section is malformed | none |
+| `plan-unchanged` | The plan is not approved yet, or its whole-file Hash v3 differs from the plan the user approved | none |
 | `plan-drift` | The branch changes a file that is no test file and that no task of the part lists, or a test file of the base commit that no task of the part lists | `plan-drift:<path>` |
 | `part-size` | The lines added and removed in the changed files that are no test, test-support or lock files are more than `maxDiffLines` | `part-size` |
 
 What the checks read:
 
 - `plan` checks every part, whatever part the run names. The first task of a part writes the scenario tests, so every file it lists must match `testGlobs`. A plan whose tasks change nothing but files that match `lowRiskGlobs` has no test to write and is let off that rule.
-- `plan-unchanged` compares a hash with `planHash` in the approvals file. The hash covers each line of the Scenarios, Tasks and two loop sections and of every gherkin block, with each run of whitespace as one space and blank lines left out, plus the scenarios, parts and tasks the gate reads from them. So the Problem text, blank lines and spacing may change and nothing else. The check fails with `plan not approved yet` until the record of the branch holds a `planHash`, which `gauntlet-next approve plan` writes.
+- `plan-unchanged` compares the whole-file Hash v3 of `.gauntlet/plan.md` with `planHash` in the approvals file. The hash covers every non-empty line in `.gauntlet/plan.md` (with UTF-8 BOM stripped and each run of whitespace normalized to one space, blank lines left out) plus the parsed branch, scenarios, parts, tasks, sections and loop sections. So only blank lines and intra-line spacing may change without re-approval; any semantic edit to the title, branch, Problem prose, extra headings, scenarios, tasks or loop sections fails `plan-unchanged`. The check fails with `plan not approved yet` until the record of the branch holds a `planHash`, which `gauntlet-next approve plan` writes.
 - `plan-drift` looks at the tasks of one part, and at every task of a plan with one part. A test file that is new on the branch is always allowed, so tests can be added freely. A deleted file and the old name of a renamed file count as changed. It is skipped on a branch that changes no file.
 - `part-size` counts the whole change of the branch against its base commit, uncommitted and untracked work included. A renamed file counts with the lines that differ, a deleted file with every line it had, a binary file with none.
 

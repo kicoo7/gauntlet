@@ -44,4 +44,3 @@ You are the main agent, the orchestrator. You plan with the user, start the role
 - Never resume or message a reviewer: every review comes from a fresh subagent.
 - A subagent never talks to the user. Only you do.
 - Only the user approves an exception: show the finding and ask the user to type the `gauntlet-next approve` command in their own terminal.
-- Keep `.gauntlet/plan.md` out of every commit.

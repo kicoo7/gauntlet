@@ -464,9 +464,9 @@ def test_the_branch_is_the_first_one_the_plan_names_in_backticks(
 
 def test_the_hash_ignores_the_problem_text_the_title_and_how_whitespace_runs() -> None:
     reworded = LONG_PLAN.replace("A cart has no discount codes.", "Carts lack discount codes!")
-    retitled = reworded.replace("# Plan: Discount codes", "# Plan: Codes")
+    retitled = LONG_PLAN.replace("# Plan: Discount codes", "# Plan: Codes")
     respaced = (
-        retitled.replace("</details>\n", "</details>\n\n\n")
+        LONG_PLAN.replace("</details>\n", "</details>\n\n\n")
         .replace("  Scenario:", "\tScenario:   ")
         .replace("  1. ", "   1.   ")
     )
@@ -474,6 +474,8 @@ def test_the_hash_ignores_the_problem_text_the_title_and_how_whitespace_runs() -
     assert reworded != LONG_PLAN
     assert len(parse(LONG_PLAN).content_hash) == 64
     assert parse(respaced).content_hash == parse(LONG_PLAN).content_hash
+    assert parse(reworded).content_hash != parse(LONG_PLAN).content_hash
+    assert parse(retitled).content_hash != parse(LONG_PLAN).content_hash
 
 
 @pytest.mark.parametrize(
@@ -648,7 +650,8 @@ def test_hash_v2_changes_when_boundary_or_ledger_text_changes() -> None:
 def test_hash_v2_matches_sorted_canonical_json_payload() -> None:
     text = (
         "# Plan: Canonical\n\n"
-        "## 1. Problem & Goal\nIgnored.\n\n"
+        "- **Branch:** `feat/canonical`\n\n"
+        "## 1. Problem & Goal\nIncluded.\n\n"
         "## 2. Gherkin Scenarios\n"
         "```gherkin\nScenario: S1 — works\n```\n\n"
         "## 3. Tasks\n"
@@ -657,6 +660,10 @@ def test_hash_v2_matches_sorted_canonical_json_payload() -> None:
     )
     found = parse(text)
     expected_lines = [
+        "# Plan: Canonical",
+        "- **Branch:** `feat/canonical`",
+        "## 1. Problem & Goal",
+        "Included.",
         "## 2. Gherkin Scenarios",
         "```gherkin",
         "Scenario: S1 — works",
@@ -668,9 +675,10 @@ def test_hash_v2_matches_sorted_canonical_json_payload() -> None:
         "</details>",
     ]
     payload = {
-        "v": 2,
+        "v": 3,
         "lines": expected_lines,
         "plan": {
+            "branch": found.branch,
             "scenarios": [astuple(item) for item in found.scenarios],
             "parts": [astuple(item) for item in found.parts],
             "tasks": [astuple(item) for item in found.tasks],
@@ -718,3 +726,182 @@ def test_hash_v2_changes_when_ledger_lines_move_into_gherkin_fence_under_notes()
     assert "ledger" not in forged.sections
     assert forged.ledger == ()
     assert forged.content_hash != orig.content_hash
+
+
+def test_s600_whole_file_hash_v3_changes_on_semantic_edits_and_handles_bom(
+    tmp_path: Path,
+) -> None:
+    base = parse(LONG_PLAN)
+    title_edit = LONG_PLAN.replace("# Plan: Discount codes", "# Plan: Promo codes", 1)
+    branch_edit = LONG_PLAN.replace("`feat/discount-codes`", "`feat/promo-codes`", 1)
+    problem_edit = LONG_PLAN.replace("A cart has no discount codes.", "Carts need promo codes.", 1)
+    extra_heading = LONG_PLAN + "\n## Safety Requirements\nNever drop cart items.\n"
+    extra_heading_edit = extra_heading.replace("Never drop", "Always keep", 1)
+
+    for variant in (title_edit, branch_edit, problem_edit, extra_heading, extra_heading_edit):
+        assert parse(variant).content_hash != base.content_hash
+    assert parse(extra_heading_edit).content_hash != parse(extra_heading).content_hash
+
+    respaced = (
+        LONG_PLAN.replace(
+            "A cart has no discount codes.", "A   cart\thas  no  discount codes.  ", 1
+        )
+        .replace("  1. Write failing", "\t1.   Write   failing", 1)
+        .replace("</details>\n", "</details>\n\n\n")
+    )
+    assert parse(respaced).content_hash == base.content_hash
+
+    bom_direct = parse("\ufeff" + LONG_PLAN)
+    assert bom_direct == base
+    bom_heading = "\ufeff## 1. Problem & Goal\nText.\n"
+    assert parse(bom_heading).sections == {"problem"}
+    assert parse(bom_heading).content_hash == parse(bom_heading[1:]).content_hash
+
+    (tmp_path / ".gauntlet").mkdir()
+    (tmp_path / PLAN_FILE).write_bytes(b"\xef\xbb\xbf" + LONG_PLAN.encode("utf-8"))
+    from_disk = read(tmp_path, "feat/discount-codes")
+    assert from_disk == base
+
+
+def _structural_signature(text: str) -> tuple[object, ...]:
+    found = parse(text)
+    normalized_lines = tuple(
+        norm
+        for line in text.removeprefix("\ufeff").splitlines()
+        if (norm := " ".join(line.split()))
+    )
+    return (
+        found.branch,
+        found.sections,
+        found.scenarios,
+        found.parts,
+        found.tasks,
+        found.boundaries,
+        found.ledger,
+        normalized_lines,
+    )
+
+
+def test_s601_metamorphic_injectivity_across_adversarial_plan_mutations() -> None:
+    rich_base = (
+        LONG_PLAN
+        + "\n## External Boundaries & Spike Check\n"
+        + "| Trigger | Boundary | Spike |\n"
+        + "|---|---|---|\n"
+        + "| 1 | Hook schema | `probe-hook` |\n"
+        + "\n## Plan Review Ledger\n"
+        + "| ID | Reviewer | Issue | Status | Resolution |\n"
+        + "|---|---|---|---|---|\n"
+        + "| R1-1 | reviewer-1 | Gap | ADDRESSED | Fixed |\n"
+        + "\n## Notes\nInitial note.\n"
+    )
+    variants: list[tuple[str, str]] = [
+        ("base", rich_base),
+        ("title", rich_base.replace("# Plan: Discount codes", "# Plan: Checkout codes", 1)),
+        ("branch", rich_base.replace("`feat/discount-codes`", "`feat/checkout-codes`", 1)),
+        (
+            "branch_space_a",
+            rich_base.replace("`feat/discount-codes`", "`feat/discount codes`", 1),
+        ),
+        (
+            "branch_space_b",
+            rich_base.replace("`feat/discount-codes`", "`feat/discount  codes`", 1),
+        ),
+        ("problem_prose", rich_base.replace("Prices stay as they are.", "Keep prices intact.", 1)),
+        ("problem_split", rich_base.replace("Add them to", "Add them\nto", 1)),
+        ("notes_prose", rich_base.replace("Initial note.", "Revised note.", 1)),
+        ("extra_section", rich_base + "\n## Rollout\nShip behind flag.\n"),
+        (
+            "indent_problem",
+            rich_base.replace("## 1. Problem & Goal", " ## 1. Problem & Goal", 1),
+        ),
+        (
+            "indent_boundaries",
+            rich_base.replace(
+                "## External Boundaries & Spike Check",
+                " ## External Boundaries & Spike Check",
+                1,
+            ),
+        ),
+        (
+            "indent_ledger",
+            rich_base.replace("## Plan Review Ledger", " ## Plan Review Ledger", 1),
+        ),
+        ("indent_part2", rich_base.replace("### Part 2", " ### Part 2", 1)),
+        (
+            "join_details_part2",
+            rich_base.replace("</details>\n\n### Part 2", "</details> ### Part 2", 1),
+        ),
+        (
+            "join_read_change",
+            rich_base.replace(
+                "- **Read Directories / Reference Files:** `src/api/routes/orders.ts`, "
+                "`tests/acceptance/`\n- **Modify / Create Files:**",
+                "- **Read Directories / Reference Files:** `src/api/routes/orders.ts`, "
+                "`tests/acceptance/` - **Modify / Create Files:**",
+                1,
+            ),
+        ),
+        (
+            "detach_passes_on_base",
+            rich_base.replace(
+                "  @passes-on-base\n  Scenario: S3", "  @passes-on-base\n\n  Scenario: S3", 1
+            ),
+        ),
+        (
+            "scenario_inner_space",
+            rich_base.replace("S1 — applies discount", "S1 — applies  discount", 1),
+        ),
+        ("scenario_step", rich_base.replace("Then the total is 90", "Then the total is 85", 1)),
+        ("fence_language", rich_base.replace("```gherkin", "```text", 1)),
+        (
+            "empty_fence_problem",
+            rich_base.replace("Prices stay as they are.", "Prices stay.\n```\n```", 1),
+        ),
+        (
+            "ledger_in_gherkin_fence",
+            rich_base.replace(
+                "\n## Plan Review Ledger\n",
+                "\n## Notes\n```gherkin\n## Plan Review Ledger\n",
+                1,
+            )
+            + "```\n",
+        ),
+        (
+            "boundary_none",
+            rich_base.replace(
+                "| Trigger | Boundary | Spike |\n|---|---|---|\n| 1 | Hook schema | `probe-hook` |",
+                "None — internal repo only",
+                1,
+            ),
+        ),
+        ("boundary_edit", rich_base.replace("`probe-hook`", "`probe-other`", 1)),
+        ("ledger_edit", rich_base.replace("ADDRESSED | Fixed", "CLOSED | Verified", 1)),
+        (
+            "task_title_space",
+            rich_base.replace("Commit failing checkout test", "Commit  failing checkout test", 1),
+        ),
+        (
+            "part_title_space",
+            rich_base.replace("Discount codes at checkout", "Discount  codes at checkout", 1),
+        ),
+        ("task_change_file", rich_base.replace("`src/api/routes/cart.ts`", "`src/api/cart.ts`", 1)),
+    ]
+
+    parsed_variants = [(name, parse(body), _structural_signature(body)) for name, body in variants]
+    same_lines_diff_struct = 0
+    same_struct_diff_lines = 0
+
+    for i, (name_a, plan_a, sig_a) in enumerate(parsed_variants):
+        for name_b, plan_b, sig_b in parsed_variants[i + 1 :]:
+            if sig_a != sig_b:
+                assert plan_a.content_hash != plan_b.content_hash, (
+                    f"Hash collision between {name_a} and {name_b}"
+                )
+            if sig_a[-1] == sig_b[-1] and sig_a[:-1] != sig_b[:-1]:
+                same_lines_diff_struct += 1
+            if sig_a[:-1] == sig_b[:-1] and sig_a[-1] != sig_b[-1]:
+                same_struct_diff_lines += 1
+
+    assert same_lines_diff_struct >= 5
+    assert same_struct_diff_lines >= 5
