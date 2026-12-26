@@ -516,15 +516,14 @@ def test_plan_unchanged_passes_while_only_the_problem_text_and_the_layout_change
     discount_story(js_repo)
     approve(js_repo, planHash=parse(SKILL_PLAN).content_hash)
     as_approved = only(run_cli, js_repo, "plan-unchanged")
-    reworded = SKILL_PLAN.replace("A cart has no discount.", "Carts cannot take a discount yet.")
-    write_plan(
-        js_repo,
-        reworded.replace("</details>\n", "</details>\n\n\n")
+    respaced = (
+        SKILL_PLAN.replace("</details>\n", "</details>\n\n\n")
         .replace("  1. ", "   1.   ")
-        .replace("# Plan: Discount codes", "# Plan"),
+        .replace("A cart has no discount.", "A   cart   has   no   discount.")
     )
+    write_plan(js_repo, respaced)
 
-    assert reworded != SKILL_PLAN
+    assert respaced != SKILL_PLAN
     assert (as_approved.code, as_approved.out) == (
         0,
         "PASS plan-unchanged: the scenarios and tasks are as the user approved\n",
@@ -1217,3 +1216,31 @@ def test_plan_fails_closed_when_gauntlet_parent_directory_is_a_symlink(
     result = only(run_cli, js_repo, "plan")
     assert result.code == 1
     assert ".gauntlet/plan.md must be a regular file, not a symlink" in result.out
+
+
+def test_s604_post_approval_problem_or_extra_heading_edit_fails_plan_unchanged(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    discount_story(js_repo)
+    approve(js_repo, planHash=parse(SKILL_PLAN).content_hash)
+    assert only(run_cli, js_repo, "plan-unchanged").code == 0
+
+    problem_edited = SKILL_PLAN.replace(
+        "A cart has no discount.", "Carts cannot apply promo codes yet.", 1
+    )
+    write_plan(js_repo, problem_edited)
+    problem_result = only(run_cli, js_repo, "plan-unchanged")
+    assert problem_result.code == 1
+    assert problem_result.out.startswith("FAIL plan-unchanged:")
+
+    extra_heading = SKILL_PLAN + "\n## Safety Requirements\nNever drop cart items.\n"
+    write_plan(js_repo, extra_heading)
+    heading_result = only(run_cli, js_repo, "plan-unchanged")
+    assert heading_result.code == 1
+    assert heading_result.out.startswith("FAIL plan-unchanged:")
+
+    title_edited = SKILL_PLAN.replace("# Plan: Discount codes", "# Plan: Promo codes", 1)
+    write_plan(js_repo, title_edited)
+    title_result = only(run_cli, js_repo, "plan-unchanged")
+    assert title_result.code == 1
+    assert title_result.out.startswith("FAIL plan-unchanged:")
