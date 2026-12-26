@@ -1162,3 +1162,43 @@ def test_s605_stale_committed_plan_on_main_is_ignored_by_caps_and_retro(
     base2 = js_repo.head()
     js_repo.story_branch("feat/brand-new")
     assert caps.kept_for(js_repo.root, base2, "feat/brand-new", None) == ("feat/brand-new", 1)
+
+
+def test_plan_fails_closed_when_plan_file_is_git_ignored_until_tracked(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    js_repo.story_branch(BRANCH)
+    js_repo.write(".gitignore", ".gauntlet/\n")
+    js_repo.commit("Ignore .gauntlet directory")
+
+    # Missing plan file while .gauntlet/ is ignored still skips cleanly.
+    absent = only(run_cli, js_repo, "plan")
+    assert (absent.code, absent.out) == (0, "SKIP plan: no .gauntlet/plan.md\n")
+
+    # Untracked git-ignored plan fails closed.
+    js_repo.write(".gauntlet/plan.md", SKILL_PLAN)
+    ignored = only(run_cli, js_repo, "plan")
+    assert ignored.code == 1
+    assert "ignored by git" in ignored.out
+
+    # Once force-tracked and committed, plan passes.
+    js_repo.git("add", "--force", "--", ".gauntlet/plan.md")
+    js_repo.git("commit", "--only", "-m", "Commit plan", "--", ".gauntlet/plan.md")
+    tracked = only(run_cli, js_repo, "plan")
+    assert tracked.code == 0
+    assert tracked.out == "PASS plan: 2 scenarios, 2 tasks in 1 part\n"
+
+
+def test_plan_fails_closed_when_plan_file_is_a_symlink(js_repo: Repo, run_cli: RunCli) -> None:
+    js_repo.story_branch(BRANCH)
+    js_repo.write("docs/real-plan.md", SKILL_PLAN)
+    js_repo.commit("Add plan target")
+    plan_path = js_repo.root / ".gauntlet" / "plan.md"
+    plan_path.parent.mkdir(parents=True, exist_ok=True)
+    plan_path.symlink_to("../docs/real-plan.md")
+    js_repo.git("add", "--", ".gauntlet/plan.md")
+    js_repo.git("commit", "--only", "-m", "Commit symlink plan", "--", ".gauntlet/plan.md")
+
+    result = only(run_cli, js_repo, "plan")
+    assert result.code == 1
+    assert ".gauntlet/plan.md must be a regular file, not a symlink" in result.out

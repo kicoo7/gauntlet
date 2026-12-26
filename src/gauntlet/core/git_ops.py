@@ -17,6 +17,7 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX
     fcntl = None  # type: ignore[assignment]
 
+from gauntlet.core import atomic
 from gauntlet.core.errors import UsageError
 
 LOCAL_PATHS = (
@@ -25,7 +26,7 @@ LOCAL_PATHS = (
     "/.gauntlet/pr.md",
     "/.gauntlet/qa/",
 )
-RETIRED_LOCAL_PATHS = ("/.gauntlet/plan.md",)
+RETIRED_LOCAL_PATHS = ("/.gauntlet/plan.md", ".gauntlet/plan.md")
 GAUNTLET_ARTIFACTS = frozenset({".gauntlet/plan.md"})
 SCRUBBED_GIT_ENV = (
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -147,17 +148,23 @@ def _updated_exclude(text: str, paths: Sequence[str]) -> str | None:
     return "\n".join(out) + "\n" if out else ""
 
 
+def _ensure_writable(path: Path) -> None:
+    if path.exists() and not os.access(path, os.W_OK):
+        raise PermissionError(path)
+
+
 def exclude_local_paths(root: Path, paths: Sequence[str] = LOCAL_PATHS) -> None:
     """List the checkout's local `.gauntlet/` paths (or `paths`) in the clone's `info/exclude`,
     once, and prune retired local paths. Call it before the first write to any of them."""
     exclude = common_dir(root) / "info" / "exclude"
     try:
-        text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
-        updated = _updated_exclude(text, paths)
-        if updated is None:
-            return
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        exclude.write_text(updated, encoding="utf-8")
+        with atomic.exclusive(exclude.with_name("exclude.lock")):
+            text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+            updated = _updated_exclude(text, paths)
+            if updated is None:
+                return
+            _ensure_writable(exclude)
+            atomic.write(exclude, updated)
     except OSError as error:
         raise UsageError(
             f"{exclude} could not be updated: {error}",

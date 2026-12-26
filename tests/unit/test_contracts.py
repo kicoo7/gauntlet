@@ -754,7 +754,9 @@ def test_hooks_mode_exempts_regular_plan_only_commits_and_rejects_non_plan_varia
     js_repo.git("add", "--", ".gauntlet/plan.md")
     js_repo.git("commit", "--only", "-m", "Commit plan", "--", ".gauntlet/plan.md")
     ev_regular = replace(contracts.evidence(js_repo.root, 1, base), mode="hooks")
-    assert contracts.role_receipts(ev_regular, _scope(js_repo, base)).status == "pass"
+    res_regular = contracts.role_receipts(ev_regular, _scope(js_repo, base))
+    assert res_regular.status == "pass"
+    assert "2 commits by gauntlet-coder (hooks)" in res_regular.detail
 
     # Executable 100755 regular plan-only commit is also exempt.
     plan_path = js_repo.root / ".gauntlet" / "plan.md"
@@ -800,3 +802,67 @@ def test_hooks_mode_exempts_regular_plan_only_commits_and_rejects_non_plan_varia
     js_repo.commit("Rename README to plan")
     ev_mv = replace(contracts.evidence(js_repo.root, 1, base), mode="hooks")
     assert contracts.role_receipts(ev_mv, _scope(js_repo, base)).status == "fail"
+
+
+def test_hooks_plan_only_commit_does_not_exempt_ignored_submodule_change(js_repo: Repo) -> None:
+    plan_hash = "c" * 64
+    base, _shas, _, _ = _setup_hooks_story(js_repo, plan_hash)
+    sub_sha1 = js_repo.head()
+
+    # Seed a submodule gitlink with ignore = all in .gitmodules (attributed to coder).
+    js_repo.write(
+        ".gitmodules", '[submodule "sub"]\n\tpath = sub\n\turl = https://x.test/s\n\tignore = all\n'
+    )
+    js_repo.git("add", "--", ".gitmodules")
+    js_repo.git("update-index", "--add", "--cacheinfo", f"160000,{sub_sha1},sub")
+    js_repo.git("commit", "-m", "Add ignored submodule")
+    seed_sha = js_repo.head()
+    records.append(
+        js_repo.root,
+        Event(
+            31.0,
+            "commits",
+            "s",
+            "c1",
+            "gauntlet-coder",
+            BRANCH,
+            seed_sha,
+            commits=((seed_sha, ""),),
+        ),
+    )
+
+    # Unattributed commit touching .gauntlet/plan.md AND bumping the ignore=all submodule.
+    js_repo.write(".gauntlet/plan.md", "# Plan\n")
+    js_repo.git("add", "--", ".gauntlet/plan.md")
+    js_repo.git("update-index", "--cacheinfo", f"160000,{base},sub")
+    js_repo.git("commit", "-m", "Plan plus hidden submodule bump")
+
+    ev = replace(contracts.evidence(js_repo.root, 1, base), mode="hooks")
+    res = contracts.role_receipts(ev, _scope(js_repo, base))
+    assert res.status == "fail"
+    assert "unattributed-commit:" in res.detail
+
+
+def test_before_push_and_evidence_handle_stale_merged_plan_on_main(js_repo: Repo) -> None:
+    stale_plan = plan_text(
+        "  Scenario: S1 — old\n    Then ok\n",
+        ["tests/a.test.ts"],
+        ["src/cart.ts"],
+        branch="feat/old-story",
+    )
+    js_repo.write(".gauntlet/plan.md", stale_plan)
+    js_repo.git("add", "--", ".gauntlet/plan.md")
+    js_repo.git("commit", "--only", "-m", "Merge old plan", "--", ".gauntlet/plan.md")
+    js_repo.git("push", "origin", "main")
+    base = js_repo.head()
+
+    js_repo.story_branch("feat/new-story")
+    js_repo.write("src/cart.ts", "export const v = 2;\n")
+    head = js_repo.commit("Work on new story")
+    gate_runs.record_pass(js_repo.root, GateRun("feat/new-story", 2, head, 10.0, False, base=base))
+
+    assert contracts.pushed_part(js_repo.root, head) == 2
+    ev = contracts.evidence(js_repo.root, 2, base)
+    assert (ev.branch, ev.part) == ("feat/new-story", 2)
+    err = contracts.before_push(js_repo.root)
+    assert err == "plan not approved yet"

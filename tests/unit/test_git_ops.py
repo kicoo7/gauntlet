@@ -1386,3 +1386,19 @@ def test_copy_local_names_a_folder_it_merged_into_and_never_mixes_a_file_with_a_
     assert (tree / "full/a.txt").read_text(encoding="utf-8") == "of the commit\n"
     assert list((tree / "folder-here").iterdir()) == []
     assert (tree / "file-here").read_text(encoding="utf-8") == "of the commit\n"
+
+
+def test_exclude_local_paths_prunes_unanchored_plan_and_writes_atomically_with_lock(
+    repo: Repo,
+) -> None:
+    exclude = repo.root / ".git" / "info" / "exclude"
+    exclude.write_text(".gauntlet/plan.md\n/.gauntlet/plan.md\n*.tmp\n", encoding="utf-8")
+
+    git_ops.exclude_local_paths(repo.root)
+
+    lines = exclude.read_text(encoding="utf-8").splitlines()
+    assert ".gauntlet/plan.md" not in lines
+    assert "/.gauntlet/plan.md" not in lines
+    assert "*.tmp" in lines
+    assert (repo.root / ".git" / "info" / "exclude.lock").is_file()
+    assert not (repo.root / ".git" / "gauntlet").exists()

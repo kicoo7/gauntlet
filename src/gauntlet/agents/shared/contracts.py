@@ -79,7 +79,16 @@ def _is_regular_plan_diff(out: str) -> bool:
 
 def _is_plan_only_commit(root: Path, sha: str) -> bool:
     out = git_ops.try_git(
-        "diff-tree", "--root", "--no-commit-id", "--no-renames", "--raw", "-z", "-r", sha, cwd=root
+        "diff-tree",
+        "--root",
+        "--no-commit-id",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "--raw",
+        "-z",
+        "-r",
+        sha,
+        cwd=root,
     )
     return bool(out) and _is_regular_plan_diff(out)
 
@@ -91,9 +100,9 @@ def _exempt_commits(root: Path, commits: Sequence[tuple[str, str, str]]) -> froz
 def _story_ref(root: Path, part: int | None, head: str) -> tuple[str, str, int]:
     if not (cur := git_ops.current_branch(root)):
         return "", "", part or 1
-    b, p = story.key(root, part)
-    pp = pushed_part(root, head) if part is None else None
-    return b, cur, pp or p
+    b, p = story.key(root)
+    chosen = pushed_part(root, head) if part is None else part
+    return b, cur, chosen or p
 
 
 def _story_records(
@@ -276,12 +285,17 @@ def _hooks_plan_check(ev: Evidence, plan_hash: str) -> tuple[list[str], str | No
     return ids, _too_few(reviewers, _PLAN_REV)
 
 
+def _coder_commit_count(ev: Evidence) -> int:
+    return sum(sha not in ev.exempt_commits for sha, _, _ in ev.commits)
+
+
 def _hooks_role_receipts(ev: Evidence, plan_hash: str, scope: Scope) -> Result:
     ids, err = _hooks_plan_check(ev, plan_hash)
     if err is not None:
         return _fail(ROLE_RECEIPTS, err)
     pid, *rids = (agent_id[:8] for agent_id in ids)
-    by, n = f"{_PLAN_REV} {' and '.join(rids)}", many(len(ev.commits), "commit")
+    by = f"{_PLAN_REV} {' and '.join(rids)}"
+    n = many(_coder_commit_count(ev), "commit")
     ok = f"plan by {_PLANNER} {pid}, reviewed by {by}, {n} by {_CODER} (hooks)"
     return anticheat.settled(ROLE_RECEIPTS, _commit_items(ev), scope, ok, "unattributed commit")
 

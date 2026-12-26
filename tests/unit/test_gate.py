@@ -1176,3 +1176,41 @@ def test_s603_artifacts_only_diff_classifies_as_tier_0(js_repo: Repo, run_cli: R
         "level": 1,
         "files": [],
     }
+
+
+def test_gate_part_2_with_stale_merged_plan_exits_0_and_kept_for_names_mismatched_branch(
+    js_repo: Repo, run_cli: RunCli
+) -> None:
+    from gauntlet.core import caps
+
+    stale_plan = (
+        "# Plan: Old story\n\n"
+        "- **Branch:** `feat/old-story` · **Base:** `origin/main`\n\n"
+        "## 1. Problem & Goal\nOld.\n\n"
+        "## 2. Gherkin Scenarios\n```gherkin\nScenario: S1 — old\n  Then ok\n"
+        "Scenario: S2 — old2\n  Then ok\n```\n\n"
+        "## 3. Tasks\n\n"
+        "### Part 1 of 2 · One · [S1]\n\n"
+        "<details>\n<summary><strong>TASK-01</strong> · [S1] · One</summary>\n\n"
+        "- **Change:** `tests/a.test.ts`\n\n</details>\n\n"
+        "### Part 2 of 2 · Two · [S2]\n\n"
+        "<details>\n<summary><strong>TASK-02</strong> · [S2] · Two</summary>\n\n"
+        "- **Change:** `tests/b.test.ts`\n\n</details>\n"
+    )
+    js_repo.write(".gauntlet/plan.md", stale_plan)
+    js_repo.git("add", "--", ".gauntlet/plan.md")
+    js_repo.git("commit", "--only", "-m", "Merge old plan", "--", ".gauntlet/plan.md")
+    js_repo.git("push", "origin", "main")
+    base = js_repo.head()
+
+    js_repo.story_branch("feat/new-story")
+    js_repo.write(js_repo.source, "changed\n")
+    js_repo.commit("Work on new story without own plan")
+
+    with pytest.raises(UsageError, match="plan of 'feat/old-story', not 'feat/new-story'"):
+        caps.kept_for(js_repo.root, base, "feat/new-story", 2)
+
+    result = run_cli("gate", "--part", "2", cwd=js_repo.root)
+    assert result.code == 0, (result.out, result.err)
+    assert "SKIP plan: .gauntlet/plan.md is the plan of the branch 'feat/old-story'" in result.out
+    assert "SKIP role-receipts: plan not approved yet" in result.out

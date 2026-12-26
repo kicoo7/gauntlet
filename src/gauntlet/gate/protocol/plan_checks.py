@@ -192,12 +192,34 @@ def problems(plan: Plan, settings: Config) -> list[str]:
     ]
 
 
+def _is_ignored_untracked(root: Path, rel: str) -> bool:
+    return (
+        not git_ops.tracked(root, [rel])
+        and git_ops.try_git("check-ignore", "-q", rel, cwd=root) is not None
+    )
+
+
+def _plan_file_problem(root: Path) -> str | None:
+    path = root / PLAN_FILE
+    if path.is_symlink():
+        return f"{PLAN_FILE} must be a regular file, not a symlink"
+    if path.exists() and _is_ignored_untracked(root, PLAN_FILE):
+        return (
+            f"{PLAN_FILE} is ignored by git and cannot be committed: remove it from "
+            ".gitignore or .git/info/exclude"
+        )
+    return None
+
+
 def _plan(story: Story) -> Result:
-    """The plan has its three sections, every scenario has an id of its own, every task stands
-    in a part and names scenarios and files, no part has more tasks than `maxTasksPerPart`, the
-    first task of a part changes test files only, every scenario is served by a task, and any
-    External Boundaries & Spike Check or Plan Review Ledger section matches its grammar."""
+    """The plan is a regular non-ignored file with its three sections, every scenario has an id
+    of its own, every task stands in a part and names scenarios and files, no part has more
+    tasks than `maxTasksPerPart`, the first task of a part changes test files only, every
+    scenario is served by a task, and any External Boundaries & Spike Check or Plan Review
+    Ledger section matches its grammar."""
     context, plan = story.scope.context, story.plan
+    if file_err := _plan_file_problem(context.root):
+        return Result(PLAN, "fail", file_err)
     if isinstance(plan, Absent):
         return Result(PLAN, "skip", plan.reason)
     found = problems(plan, context.settings)
