@@ -1178,10 +1178,11 @@ def test_s603_artifacts_only_diff_classifies_as_tier_0(js_repo: Repo, run_cli: R
     }
 
 
-def test_gate_part_2_with_stale_merged_plan_exits_0_and_kept_for_names_mismatched_branch(
+def test_stale_merged_plan_passes_full_gate_and_rejects_part_2_on_non_gate_commands(
     js_repo: Repo, run_cli: RunCli
 ) -> None:
     from gauntlet.core import caps
+    from gauntlet.memory import gate_runs
 
     stale_plan = (
         "# Plan: Old story\n\n"
@@ -1209,6 +1210,14 @@ def test_gate_part_2_with_stale_merged_plan_exits_0_and_kept_for_names_mismatche
 
     with pytest.raises(UsageError, match="plan of 'feat/old-story', not 'feat/new-story'"):
         caps.kept_for(js_repo.root, base, "feat/new-story", 2)
+
+    # Full gate without --part ignores the stale plan, exits 0, and records part 1 cleanly.
+    full = run_cli("gate", cwd=js_repo.root)
+    assert full.code == 0, (full.out, full.err)
+    assert "SKIP plan: .gauntlet/plan.md is the plan of the branch" in full.out
+    assert "SKIP role-receipts: plan not approved yet" in full.out
+    recorded_pass = gate_runs.last_pass(js_repo.root, "feat/new-story", 1)
+    assert recorded_pass is not None and recorded_pass.head == js_repo.head()
 
     # Non-gate commands MUST still exit EXIT_USAGE (2) on --part 2 without a matching plan.
     for cmd in (

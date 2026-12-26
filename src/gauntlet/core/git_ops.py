@@ -161,10 +161,9 @@ def _ensure_writable(path: Path) -> None:
 def _write_exclude(exclude: Path, updated: str) -> None:
     target = exclude.resolve()
     _ensure_writable(target)
-    prev_mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else None
+    mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o644
     atomic.write(target, updated)
-    if prev_mode is not None:
-        os.chmod(target, prev_mode)
+    os.chmod(target, mode)
 
 
 def exclude_local_paths(root: Path, paths: Sequence[str] = LOCAL_PATHS) -> None:
