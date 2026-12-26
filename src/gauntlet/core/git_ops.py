@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -148,9 +149,22 @@ def _updated_exclude(text: str, paths: Sequence[str]) -> str | None:
     return "\n".join(out) + "\n" if out else ""
 
 
+def _read_exclude(path: Path) -> str:
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
 def _ensure_writable(path: Path) -> None:
     if path.exists() and not os.access(path, os.W_OK):
         raise PermissionError(path)
+
+
+def _write_exclude(exclude: Path, updated: str) -> None:
+    target = exclude.resolve()
+    _ensure_writable(target)
+    prev_mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else None
+    atomic.write(target, updated)
+    if prev_mode is not None:
+        os.chmod(target, prev_mode)
 
 
 def exclude_local_paths(root: Path, paths: Sequence[str] = LOCAL_PATHS) -> None:
@@ -158,13 +172,11 @@ def exclude_local_paths(root: Path, paths: Sequence[str] = LOCAL_PATHS) -> None:
     once, and prune retired local paths. Call it before the first write to any of them."""
     exclude = common_dir(root) / "info" / "exclude"
     try:
+        if _updated_exclude(_read_exclude(exclude), paths) is None:
+            return
         with atomic.exclusive(exclude.with_name("exclude.lock")):
-            text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
-            updated = _updated_exclude(text, paths)
-            if updated is None:
-                return
-            _ensure_writable(exclude)
-            atomic.write(exclude, updated)
+            if (updated := _updated_exclude(_read_exclude(exclude), paths)) is not None:
+                _write_exclude(exclude, updated)
     except OSError as error:
         raise UsageError(
             f"{exclude} could not be updated: {error}",

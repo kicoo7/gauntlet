@@ -151,9 +151,9 @@ def _branch_plan(
 
 
 def _missing_plan_part(
-    kept: str, part: int | None, other_branch: str | None, refuse_copy: bool
+    kept: str, part: int | None, other_branch: str | None, fallback_part_one: bool
 ) -> tuple[str, int]:
-    if not refuse_copy or part in (None, 1):
+    if fallback_part_one or part in (None, 1):
         return kept, 1
     why = (
         f"{plan_file.PLAN_FILE} is the plan of '{other_branch}', not '{kept}'"
@@ -164,14 +164,20 @@ def _missing_plan_part(
 
 
 def kept_for(
-    root: Path, base: str | None, branch: str, part: int | None, refuse_copy: bool = True
+    root: Path,
+    base: str | None,
+    branch: str,
+    part: int | None,
+    refuse_copy: bool = True,
+    *,
+    fallback_part_one: bool = False,
 ) -> tuple[str, int]:
     """(the branch the counts of the story are kept for, the part a command counts for), as
     `_kept_branch` tells. The part is `part` when given, else the plan's first part; a story
     without a plan has only part 1."""
     kept, plan, other = _branch_plan(root, base, branch, refuse_copy)
     if plan is None:
-        return _missing_plan_part(kept, part, other, refuse_copy)
+        return _missing_plan_part(kept, part, other, fallback_part_one)
     return kept, plan_file.select_part(plan, part)
 
 
@@ -346,6 +352,8 @@ def for_gate(root: Path, branch: str | None, part: int | None) -> GateCaps:
         return GateCaps(source=committed(root).line)
     # The gate checks a story without a plan whatever part it names, and counts it as part 1.
     # A copy of a story branch is refused by the plan checks, so here it counts as itself.
-    kept, number, limit, source = counted(root, branch, part, refuse_copy=False)
+    source = committed(root)
+    kept, number = kept_for(root, source.base, branch, part, False, fallback_part_one=True)
+    limit = limits(source.settings, approvals.load(root, kept), number)
     reasons = over(state.clock(root, kept, number), limit, state.now())
-    return GateCaps(tuple(reasons), _notice(root, kept), limit.extensions, source)
+    return GateCaps(tuple(reasons), _notice(root, kept), limit.extensions, source.line)

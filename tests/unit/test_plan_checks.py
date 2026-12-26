@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -1198,6 +1199,20 @@ def test_plan_fails_closed_when_plan_file_is_a_symlink(js_repo: Repo, run_cli: R
     plan_path.symlink_to("../docs/real-plan.md")
     js_repo.git("add", "--", ".gauntlet/plan.md")
     js_repo.git("commit", "--only", "-m", "Commit symlink plan", "--", ".gauntlet/plan.md")
+
+    result = only(run_cli, js_repo, "plan")
+    assert result.code == 1
+    assert ".gauntlet/plan.md must be a regular file, not a symlink" in result.out
+
+
+def test_plan_fails_closed_when_gauntlet_parent_directory_is_a_symlink(
+    js_repo: Repo, run_cli: RunCli, tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside-gauntlet"
+    outside.mkdir()
+    (outside / "plan.md").write_text(SKILL_PLAN, encoding="utf-8")
+    js_repo.story_branch(BRANCH)
+    (js_repo.root / ".gauntlet").symlink_to(outside)
 
     result = only(run_cli, js_repo, "plan")
     assert result.code == 1

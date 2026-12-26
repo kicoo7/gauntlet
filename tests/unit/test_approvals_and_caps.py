@@ -1022,6 +1022,8 @@ def test_s9_gate_counts_copy_branch_under_head_and_caps_counted_refuses_it(
 
     gate = run(run_cli, js_repo, "gate", "--fast", "--json")
 
+    with pytest.raises(UsageError, match="stays with|stay with"):
+        caps.kept_for(js_repo.root, base, "copy", None)
     assert caps.kept_for(js_repo.root, base, "copy", None, refuse_copy=False) == ("copy", 1)
     assert caps.for_gate(js_repo.root, "copy", None).over == ()
     assert gate.code == 1

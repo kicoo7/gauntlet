@@ -1402,3 +1402,69 @@ def test_exclude_local_paths_prunes_unanchored_plan_and_writes_atomically_with_l
     assert "*.tmp" in lines
     assert (repo.root / ".git" / "info" / "exclude.lock").is_file()
     assert not (repo.root / ".git" / "gauntlet").exists()
+
+
+def test_exclude_local_paths_preserves_mode_symlinks_and_skips_lock_when_clean(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import stat
+    from collections.abc import Generator
+    from contextlib import contextmanager
+
+    from gauntlet.core import atomic
+
+    exclude = repo.root / ".git" / "info" / "exclude"
+    exclude.write_text("/.gauntlet/plan.md\n*.log\n", encoding="utf-8")
+    exclude.chmod(0o644)
+
+    # 1. Mode 0o644 is preserved after pruning.
+    git_ops.exclude_local_paths(repo.root)
+    assert stat.S_IMODE(exclude.stat().st_mode) == 0o644
+
+    # 2. Unwritable .git/info succeeds when exclude is already clean (no lock file created).
+    lock_path = exclude.with_name("exclude.lock")
+    lock_path.unlink(missing_ok=True)
+    exclude.parent.chmod(0o555)
+    try:
+        git_ops.exclude_local_paths(repo.root)
+        assert not lock_path.exists()
+    finally:
+        exclude.parent.chmod(0o755)
+
+    # 3. Symlinked info/exclude stays a symlink pointing to the updated target.
+    target = tmp_path / "dotfiles-exclude"
+    target.write_text(".gauntlet/plan.md\n*.bak\n", encoding="utf-8")
+    target.chmod(0o644)
+    exclude.unlink()
+    exclude.symlink_to(target)
+    git_ops.exclude_local_paths(repo.root)
+    assert exclude.is_symlink()
+    assert exclude.resolve() == target.resolve()
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+    lines = target.read_text(encoding="utf-8").splitlines()
+    assert ".gauntlet/plan.md" not in lines
+    assert "*.bak" in lines
+    for entry in git_ops.LOCAL_PATHS:
+        assert entry in lines
+
+    # 4. Concurrent writer race: if another process updates exclude before the lock is acquired,
+    # atomic.write is not called again.
+    target.write_text("/.gauntlet/plan.md\n", encoding="utf-8")
+    writes: list[Path] = []
+    real_exclusive = atomic.exclusive
+    real_write = atomic.write
+
+    @contextmanager
+    def racing_exclusive(lock: Path) -> Generator[None]:
+        with real_exclusive(lock):
+            target.write_text("\n".join(git_ops.LOCAL_PATHS) + "\n", encoding="utf-8")
+            yield
+
+    def spy_write(path: Path, text: str) -> None:
+        writes.append(path)
+        real_write(path, text)
+
+    monkeypatch.setattr(atomic, "exclusive", racing_exclusive)
+    monkeypatch.setattr(atomic, "write", spy_write)
+    git_ops.exclude_local_paths(repo.root)
+    assert writes == []

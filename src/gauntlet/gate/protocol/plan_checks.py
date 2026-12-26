@@ -192,18 +192,18 @@ def problems(plan: Plan, settings: Config) -> list[str]:
     ]
 
 
-def _is_ignored_untracked(root: Path, rel: str) -> bool:
-    return (
-        not git_ops.tracked(root, [rel])
-        and git_ops.try_git("check-ignore", "-q", rel, cwd=root) is not None
-    )
+def _has_plan_symlink(root: Path) -> bool:
+    return (root / ".gauntlet").is_symlink() or (root / PLAN_FILE).is_symlink()
+
+
+def _is_visible_to_git(root: Path, rel: str) -> bool:
+    return bool(git_ops.tracked(root, [rel])) or rel in git_ops.uncommitted(root)
 
 
 def _plan_file_problem(root: Path) -> str | None:
-    path = root / PLAN_FILE
-    if path.is_symlink():
+    if _has_plan_symlink(root):
         return f"{PLAN_FILE} must be a regular file, not a symlink"
-    if path.exists() and _is_ignored_untracked(root, PLAN_FILE):
+    if (root / PLAN_FILE).exists() and not _is_visible_to_git(root, PLAN_FILE):
         return (
             f"{PLAN_FILE} is ignored by git and cannot be committed: remove it from "
             ".gitignore or .git/info/exclude"

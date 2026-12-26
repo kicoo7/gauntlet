@@ -1210,7 +1210,59 @@ def test_gate_part_2_with_stale_merged_plan_exits_0_and_kept_for_names_mismatche
     with pytest.raises(UsageError, match="plan of 'feat/old-story', not 'feat/new-story'"):
         caps.kept_for(js_repo.root, base, "feat/new-story", 2)
 
-    result = run_cli("gate", "--part", "2", cwd=js_repo.root)
-    assert result.code == 0, (result.out, result.err)
-    assert "SKIP plan: .gauntlet/plan.md is the plan of the branch 'feat/old-story'" in result.out
-    assert "SKIP role-receipts: plan not approved yet" in result.out
+    # Non-gate commands MUST still exit EXIT_USAGE (2) on --part 2 without a matching plan.
+    for cmd in (
+        (
+            "receipt",
+            "record",
+            "--role",
+            "coder",
+            "--verdict",
+            "done",
+            "--session",
+            "s1",
+            "--summary",
+            "ok",
+            "--part",
+            "2",
+        ),
+        ("episode", "add", "--role", "coder", "--tried", "x", "--outcome", "pass", "--part", "2"),
+        ("retro", "--part", "2"),
+    ):
+        bad = run_cli(*cmd, cwd=js_repo.root)
+        assert bad.code == 2, (cmd, bad.out, bad.err)
+        assert "plan of 'feat/old-story', not 'feat/new-story'" in bad.err
+
+    # gate --only role-receipts / plan with --part 2 skips cleanly; for_gate falls back to part 1.
+    assert caps.for_gate(js_repo.root, "feat/new-story", 2).over == ()
+    role_res = run_cli("gate", "--only", "role-receipts", "--part", "2", cwd=js_repo.root)
+    assert role_res.code == 0
+    assert "SKIP role-receipts: plan not approved yet" in role_res.out
+    plan_res = run_cli("gate", "--only", "plan", "--part", "2", cwd=js_repo.root)
+    assert plan_res.code == 0
+    assert "SKIP plan: .gauntlet/plan.md is the plan of the branch 'feat/old-story'" in plan_res.out
+
+    # Without any plan file, receipt / episode / retro --part 2 also exit EXIT_USAGE (2).
+    js_repo.git("rm", "--quiet", ".gauntlet/plan.md")
+    js_repo.commit("Remove stale plan")
+    for cmd in (
+        (
+            "receipt",
+            "record",
+            "--role",
+            "coder",
+            "--verdict",
+            "done",
+            "--session",
+            "s1",
+            "--summary",
+            "ok",
+            "--part",
+            "2",
+        ),
+        ("episode", "add", "--role", "coder", "--tried", "x", "--outcome", "pass", "--part", "2"),
+        ("retro", "--part", "2"),
+    ):
+        bad_absent = run_cli(*cmd, cwd=js_repo.root)
+        assert bad_absent.code == 2, (cmd, bad_absent.out, bad_absent.err)
+        assert "there is no .gauntlet/plan.md, so the story has only part 1" in bad_absent.err
