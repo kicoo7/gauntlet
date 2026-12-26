@@ -1,6 +1,5 @@
-"""The story plan in `.gauntlet/plan.md`, a local file that is never committed: its branch, its
-Problem, Scenarios and Tasks sections, the scenarios in its fenced gherkin blocks and the tasks
-of each part."""
+"""The story plan in `.gauntlet/plan.md`: its branch, its Problem, Scenarios and Tasks
+sections, the scenarios in its fenced gherkin blocks and the tasks of each part."""
 
 import hashlib
 import json
@@ -28,7 +27,6 @@ _STARTS = (
     ("external boundaries", "boundaries"),
     ("plan review ledger", "ledger"),
 )
-_HASHED = ("scenarios", "tasks", "boundaries", "ledger")
 _PART = re.compile(r"^#{3,6}\s*Part\s+(\d+)\b(?:\s*of\s+\d+)?(.*)$", re.IGNORECASE)
 _TASK = re.compile(
     r"<summary>\s*<strong>\s*(TASK-\d+)\s*</strong>(.*?)(?:</summary>.*)?$", re.IGNORECASE
@@ -80,8 +78,8 @@ class Task:
 @dataclass(frozen=True)
 class Plan:
     """A story plan. `branch` is the branch its header names, `sections` holds which of
-    `SECTIONS` it has, and `content_hash` covers its scenarios and its Tasks section, so the
-    Problem text can be reworded without changing it."""
+    `SECTIONS` it has, and `content_hash` is whole-file structural hash v3 over every
+    normalized non-empty line and parsed structure."""
 
     branch: str | None
     sections: frozenset[str]
@@ -236,16 +234,13 @@ def _section_body(lines: Sequence[tuple[str, str, str]], name: str) -> tuple[str
     return tuple(norm for line in raw[1:] if (norm := _normalize(line)))
 
 
-def _hashed_lines(lines: Sequence[tuple[str, str, str]]) -> list[str]:
-    return [
-        norm
-        for section, where, line in lines
-        if (section in _HASHED or where == "gherkin") and (norm := _normalize(line))
-    ]
+def _whole_lines(text: str) -> list[str]:
+    return [norm for line in text.splitlines() if (norm := _normalize(line))]
 
 
 def _hash(
     lines: Sequence[str],
+    branch: str | None,
     sections: frozenset[str],
     parsed: tuple[Sequence[Scenario], Sequence[Part], Sequence[Task]],
     loops: tuple[Sequence[str], Sequence[str]],
@@ -253,9 +248,10 @@ def _hash(
     found, parts, tasks = parsed
     boundaries, ledger = loops
     payload = {
-        "v": 2,
+        "v": 3,
         "lines": list(lines),
         "plan": {
+            "branch": branch,
             "scenarios": [astuple(item) for item in found],
             "parts": [astuple(item) for item in parts],
             "tasks": [astuple(item) for item in tasks],
@@ -271,24 +267,26 @@ def _hash(
 
 def parse(text: str) -> Plan:
     """The plan the text holds. Tasks and part headers are read in the Tasks section only, and
-    scenarios in every gherkin block. `content_hash` is hash v2 over the normalized hashed lines
-    and parsed structure."""
-    lines = list(_sectioned(text))
-    branch = _BRANCH.search(text)
+    scenarios in every gherkin block. `content_hash` is whole-file structural hash v3 over every
+    normalized non-empty line and parsed structure."""
+    clean = text.removeprefix("\ufeff")
+    lines = list(_sectioned(clean))
+    branch_match = _BRANCH.search(clean)
+    branch = branch_match[1].strip() if branch_match else None
     sections = frozenset(section for section, _, _ in lines if section)
-    found = tuple(scenarios(text))
+    found = tuple(scenarios(clean))
     parts, tasks = _parts_and_tasks(
         line for section, where, line in lines if section == "tasks" and where == "prose"
     )
     boundaries, ledger = _section_body(lines, "boundaries"), _section_body(lines, "ledger")
     return Plan(
-        branch=branch[1].strip() if branch else None,
+        branch=branch,
         sections=sections,
         scenarios=found,
         parts=parts,
         tasks=tasks,
         content_hash=_hash(
-            _hashed_lines(lines), sections, (found, parts, tasks), (boundaries, ledger)
+            _whole_lines(clean), branch, sections, (found, parts, tasks), (boundaries, ledger)
         ),
         boundaries=boundaries,
         ledger=ledger,
@@ -302,7 +300,7 @@ def read(root: Path, branch: str | None) -> Plan | Absent:
     path = root / PLAN_FILE
     if not path.is_file():
         return Absent(f"no {PLAN_FILE}")
-    found = parse(path.read_text(encoding="utf-8", errors="replace"))
+    found = parse(path.read_text(encoding="utf-8-sig", errors="replace"))
     if found.branch is None or found.branch == branch:
         return found
     here = f"'{branch}'" if branch else "no branch"
