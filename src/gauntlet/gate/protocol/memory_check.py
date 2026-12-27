@@ -42,10 +42,7 @@ def _folder_problems(folder: Path) -> list[str]:
     return problems
 
 
-def _disk_unexpected(root: Path) -> list[str]:
-    folder = root / MEMORY_DIR
-    if not os.path.lexists(folder):
-        return []
+def _disk_unexpected(folder: Path) -> list[str]:
     if not folder.is_dir():
         return [f"{MEMORY_DIR} must be a directory"]
     return _folder_problems(folder)
@@ -79,7 +76,8 @@ def _schema_errors(root: Path) -> tuple[list[str], list[CompactedEpisode]]:
 def _hard_errors(root: Path) -> tuple[list[str], list[CompactedEpisode]]:
     if symlinks := _symlink_errors(root):
         return symlinks, []
-    if unexpected := _disk_unexpected(root):
+    folder = root / MEMORY_DIR
+    if os.path.lexists(folder) and (unexpected := _disk_unexpected(folder)):
         return unexpected, []
     return _schema_errors(root)
 
