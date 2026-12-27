@@ -37,7 +37,7 @@ def _folder_problems(folder: Path) -> list[str]:
         rel = f"{MEMORY_PREFIX}{entry.name}"
         if rel not in ALLOWED:
             problems.append(f"unexpected path under {MEMORY_PREFIX}: {rel}")
-        elif entry.is_dir():
+        elif not entry.is_file():
             problems.append(f"{rel} must be a regular file")
     return problems
 
@@ -53,13 +53,12 @@ def _duplicate_episode_keys(rows: Sequence[CompactedEpisode]) -> list[str]:
     return [f"{b} part {p}" for (b, p), count in sorted(counts.items()) if count > 1]
 
 
-def _parse_episodes(text: str, where: str) -> list[CompactedEpisode]:
-    rows: list[CompactedEpisode] = []
-    for idx, line in enumerate(text.splitlines(), 1):
-        if line.strip():
-            raw = cast(object, json.loads(line))
-            rows.append(CompactedEpisode.from_dict(raw, f"{where}:{idx}"))
-    return rows
+def _parse_episode_line(line: str) -> CompactedEpisode | None:
+    try:
+        raw = cast(object, json.loads(line))
+        return CompactedEpisode.from_dict(raw, f"base:{EPISODES}")
+    except (ValueError, UsageError):
+        return None
 
 
 def _schema_errors(root: Path) -> tuple[list[str], list[CompactedEpisode]]:
@@ -83,7 +82,7 @@ def _hard_errors(root: Path) -> tuple[list[str], list[CompactedEpisode]]:
 
 
 def _non_empty(text: str) -> list[str]:
-    return [line for line in text.splitlines() if line.strip()]
+    return [line.rstrip() for line in text.splitlines() if line.strip()]
 
 
 def _is_subsequence(needles: Sequence[str], haystack: Sequence[str]) -> bool:
@@ -119,10 +118,7 @@ def _lessons_items(base_text: str | None, head_text: str | None) -> list[Item]:
 def _base_episodes(base_text: str | None) -> list[CompactedEpisode]:
     if base_text is None:
         return []
-    try:
-        return _parse_episodes(base_text, f"base:{EPISODES}")
-    except (ValueError, UsageError):
-        return []
+    return [ep for line in base_text.splitlines() if (ep := _parse_episode_line(line)) is not None]
 
 
 def _strip_current(
@@ -188,10 +184,7 @@ def _episodes_items(
 
 
 def _has_memory(root: Path, scope: Scope) -> bool:
-    if os.path.lexists(root / MEMORY_DIR):
-        return True
-    present, deleted = scope.changes
-    return any(_is_memory_path(p) for p in (*present, *deleted))
+    return os.path.lexists(root / MEMORY_DIR) or any(map(_is_memory_path, scope.base_files))
 
 
 def _read_optional(path: Path) -> str | None:

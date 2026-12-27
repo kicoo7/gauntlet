@@ -181,3 +181,81 @@ def test_memory_check_handles_deleted_memory_directory(js_repo: Repo, tmp_path: 
     assert f"[memory-edit:{LESSONS}]" in res.detail
     waived = memory_check.check(_scope(js_repo, tmp_path), "feat/cart", 1, waive_edits=True)
     assert waived.status == "pass"
+
+
+def test_memory_check_catches_git_mv_rename_of_memory_folder_and_single_file(
+    js_repo: Repo, tmp_path: Path
+) -> None:
+    publish(js_repo, {LESSONS: BASE_LESSONS, EPISODES: _ep("feat/prior", 1) + "\n"})
+    js_repo.story_branch("feat/cart")
+    (js_repo.root / "tests" / "fixtures").mkdir(parents=True, exist_ok=True)
+    js_repo.git("mv", ".gauntlet/memory", "tests/fixtures/memory")
+    js_repo.commit("Rename memory directory away")
+
+    res = memory_check.check(_scope(js_repo, tmp_path / "both"), "feat/cart", 1)
+    assert res.status == "fail"
+    assert f"[memory-edit:{LESSONS}]" in res.detail
+    assert f"[memory-edit:{EPISODES}]" in res.detail
+    waived = memory_check.check(
+        _scope(js_repo, tmp_path / "both-waive"), "feat/cart", 1, waive_edits=True
+    )
+    assert waived.status == "pass"
+
+
+def test_memory_check_catches_git_mv_rename_of_lessons_only_base(
+    js_repo: Repo, tmp_path: Path
+) -> None:
+    publish(js_repo, {LESSONS: BASE_LESSONS})
+    js_repo.story_branch("feat/cart")
+    (js_repo.root / "tests" / "fixtures").mkdir(parents=True, exist_ok=True)
+    js_repo.git("mv", LESSONS, "tests/fixtures/lessons.md")
+    js_repo.commit("Rename only lessons.md away")
+
+    res = memory_check.check(_scope(js_repo, tmp_path / "one"), "feat/cart", 1)
+    assert res.status == "fail"
+    assert f"[memory-edit:{LESSONS}]" in res.detail
+    waived = memory_check.check(
+        _scope(js_repo, tmp_path / "one-waive"), "feat/cart", 1, waive_edits=True
+    )
+    assert waived.status == "pass"
+
+
+def test_memory_check_preserves_valid_base_rows_when_base_has_a_junk_line(
+    js_repo: Repo, tmp_path: Path
+) -> None:
+    publish(js_repo, {EPISODES: _ep("feat/prior", 1) + "\nnot-valid-json\n"})
+    story(js_repo, {EPISODES: ""})
+
+    wiped = memory_check.check(_scope(js_repo, tmp_path / "wiped"), "feat/cart", 1)
+    assert wiped.status == "fail"
+    assert f"[memory-edit:{EPISODES}]" in wiped.detail
+
+    js_repo.write(EPISODES, _ep("feat/prior", 1) + "\n")
+    cleaned = memory_check.check(_scope(js_repo, tmp_path / "cleaned"), "feat/cart", 1)
+    assert cleaned.status == "pass"
+
+
+def test_memory_check_allows_appending_after_base_line_with_trailing_spaces(
+    js_repo: Repo, tmp_path: Path
+) -> None:
+    spaced_base = "# Lessons\n\n## [PITFALL] Traps\n- Keep CRAP low.   \n"
+    publish(js_repo, {LESSONS: spaced_base})
+    story(js_repo, {LESSONS: spaced_base + "- New bullet.\n"})
+
+    res = memory_check.check(_scope(js_repo, tmp_path / "spaced"), "feat/cart", 1)
+    assert res.status == "pass"
+
+
+def test_memory_check_rejects_fifo_without_hanging(js_repo: Repo, tmp_path: Path) -> None:
+    import os
+
+    publish(js_repo, {LESSONS: BASE_LESSONS})
+    story(js_repo, {"src/cart.ts": "export const y = 1;\n"})
+    (js_repo.root / LESSONS).unlink()
+    os.mkfifo(js_repo.root / LESSONS)
+    try:
+        res = memory_check.check(_scope(js_repo, tmp_path / "fifo"), "feat/cart", 1)
+        assert res.status == "fail"
+        assert "must be a regular file" in res.detail
+    finally:
+        (js_repo.root / LESSONS).unlink()
