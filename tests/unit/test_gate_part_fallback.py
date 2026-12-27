@@ -34,15 +34,29 @@ Feature: Old story
 
 ## 3. Tasks
 
-### Part 1 · First [S1]
+### Part 1 of 2 · First · [S1]
 
-- **TASK-01** [S1] — Old test 1
-  - **Change:** `src/cart.test.ts`
+<details>
+<summary><strong>TASK-01</strong> · [S1] · Old test 1</summary>
 
-### Part 2 · Second [S2]
+- **Read:** `src/cart.ts`
+- **Change:** `src/cart.test.ts`
+- **Steps:**
+  1. Old test 1.
 
-- **TASK-02** [S2] — Old test 2
-  - **Change:** `src/cart.test.ts`
+</details>
+
+### Part 2 of 2 · Second · [S2]
+
+<details>
+<summary><strong>TASK-02</strong> · [S2] · Old test 2</summary>
+
+- **Read:** `src/cart.ts`
+- **Change:** `src/cart.test.ts`
+- **Steps:**
+  1. Old test 2.
+
+</details>
 """
 
 

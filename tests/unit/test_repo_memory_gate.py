@@ -56,7 +56,7 @@ BASE_EPISODES = (
 TWO_PART_PLAN = """\
 # Story: Memory Guard
 
-**Branch:** `feat/story`
+**Branch:** `feat/cart`
 
 ## 1. Problem & Goal
 
@@ -78,19 +78,49 @@ Feature: Memory guard
 
 ## 3. Tasks
 
-### Part 1 · Core [S1]
+### Part 1 of 2 · Core · [S1]
 
-- **TASK-01** [S1] — Write scenario tests
-  - **Change:** `src/cart.test.ts`
-- **TASK-02** [S1] — Update cart
-  - **Change:** `src/cart.ts`
+<details>
+<summary><strong>TASK-01</strong> · [S1] · Write scenario tests</summary>
 
-### Part 2 · Follow-up [S2]
+- **Read:** `src/cart.ts`
+- **Change:** `src/cart.test.ts`
+- **Steps:**
+  1. Write the failing tests.
 
-- **TASK-03** [S2] — Write part 2 test
-  - **Change:** `src/cart.test.ts`
-- **TASK-04** [S2] — Follow-up edit
-  - **Change:** `src/cart.ts`
+</details>
+
+<details>
+<summary><strong>TASK-02</strong> · [S1] · Update cart</summary>
+
+- **Read:** `src/cart.test.ts`
+- **Change:** `src/cart.ts`
+- **Steps:**
+  1. Make the tests pass.
+
+</details>
+
+### Part 2 of 2 · Follow-up · [S2]
+
+<details>
+<summary><strong>TASK-03</strong> · [S2] · Write part 2 test</summary>
+
+- **Read:** `src/cart.ts`
+- **Change:** `src/cart.test.ts`
+- **Steps:**
+  1. Write part 2 test.
+
+</details>
+
+<details>
+<summary><strong>TASK-04</strong> · [S2] · Follow-up edit</summary>
+
+- **Read:** `src/cart.test.ts`
+- **Change:** `src/cart.ts`
+- **Steps:**
+  1. Make part 2 pass.
+
+</details>
 """
 
 
@@ -102,13 +132,13 @@ def test_s606_memory_files_unblocked_across_gate_checks_retro_and_tiers(
     js_repo: Repo, run_cli: RunCli, tmp_path: Path
 ) -> None:
     _seed_memory(js_repo)
-    js_repo.story_branch("feat/story")
+    js_repo.story_branch("feat/cart")
     base = git_ops.base_commit(js_repo.root, "main")
 
     # Commit plan + memory-only updates first: Tier 0!
     write_plan(js_repo, TWO_PART_PLAN)
     js_repo.write(LESSONS_PATH, BASE_LESSONS + "- New pitfall bullet.\n")
-    js_repo.write(EPISODES_PATH, BASE_EPISODES + _episode_line("feat/story", 1) + "\n")
+    js_repo.write(EPISODES_PATH, BASE_EPISODES + _episode_line("feat/cart", 1) + "\n")
     js_repo.commit("Update repo memory")
 
     settings = config.load(js_repo.root)
@@ -241,21 +271,21 @@ def test_s608_repo_memory_allows_section_append_and_current_episode_upsert(
 ) -> None:
     seed_ep = (
         BASE_EPISODES
-        + _episode_line("feat/story", 1, lessons=["initial-note"])
+        + _episode_line("feat/cart", 1, lessons=["initial-note"])
         + "\n"
         + _episode_line("feat/prior-c", 1, lessons=["prior-c"])
         + "\n"
     )
     _seed_memory(js_repo, BASE_LESSONS, seed_ep)
 
-    # Append a bullet inside an existing tagged section AND update current (feat/story, 1) in place.
+    # Append a bullet inside an existing tagged section AND update current (feat/cart, 1) in place.
     updated_lessons = BASE_LESSONS.replace(
         "- Keep function complexity under CRAP 6.\n",
         "- Keep function complexity under CRAP 6.\n- Append-only memory preserves base bullets.\n",
     )
     updated_episodes = (
         BASE_EPISODES
-        + _episode_line("feat/story", 1, lessons=["updated-in-place"])
+        + _episode_line("feat/cart", 1, lessons=["updated-in-place"])
         + "\n"
         + _episode_line("feat/prior-c", 1, lessons=["prior-c"])
         + "\n"
@@ -268,7 +298,7 @@ def test_s608_repo_memory_allows_section_append_and_current_episode_upsert(
     assert "PASS repo-memory:" in res_inplace.out
 
     # Appending a brand-new row for part 2 (valid in the 2-part plan) also passes.
-    js_repo.write(EPISODES_PATH, updated_episodes + _episode_line("feat/story", 2) + "\n")
+    js_repo.write(EPISODES_PATH, seed_ep + _episode_line("feat/cart", 2) + "\n")
     res_append = only(run_cli, js_repo, "repo-memory", "--part", "2")
     assert res_append.code == 0, res_append.out
     assert "PASS repo-memory:" in res_append.out
@@ -360,7 +390,7 @@ def test_s609_repo_memory_blocks_deletes_reorders_heading_hijack_and_forged_epis
 
     # 8. Appending a row for a part number outside the plan (plan has parts 1, 2; part 3 invalid)
     # fails.
-    js_repo.write(EPISODES_PATH, BASE_EPISODES + _episode_line("feat/story", 3) + "\n")
+    js_repo.write(EPISODES_PATH, BASE_EPISODES + _episode_line("feat/cart", 3) + "\n")
     res_part = only(run_cli, js_repo, "repo-memory")
     assert res_part.code == 1, res_part.out
     assert f"[memory-edit:{EPISODES_PATH}]" in res_part.out
