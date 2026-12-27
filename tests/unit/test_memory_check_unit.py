@@ -166,3 +166,18 @@ def test_memory_check_handles_blank_lines_in_base_episodes(js_repo: Repo, tmp_pa
     story(js_repo, {EPISODES: _ep("feat/prior", 1) + "\n" + _ep("feat/story", 1) + "\n"})
     res_blank = memory_check.check(_scope(js_repo, tmp_path), "feat/story", 1)
     assert res_blank.status == "pass"
+
+
+def test_memory_check_handles_deleted_memory_directory(js_repo: Repo, tmp_path: Path) -> None:
+    import shutil
+
+    publish(js_repo, {LESSONS: BASE_LESSONS})
+    story(js_repo, {"src/cart.ts": "export const x = 2;\n"})
+    shutil.rmtree(js_repo.root / ".gauntlet" / "memory")
+    js_repo.commit("Delete entire memory directory")
+    assert not (js_repo.root / ".gauntlet" / "memory").exists()
+    res = memory_check.check(_scope(js_repo, tmp_path), "feat/cart", 1)
+    assert res.status == "fail"
+    assert f"[memory-edit:{LESSONS}]" in res.detail
+    waived = memory_check.check(_scope(js_repo, tmp_path), "feat/cart", 1, waive_edits=True)
+    assert waived.status == "pass"

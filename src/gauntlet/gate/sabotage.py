@@ -556,18 +556,16 @@ def _sandboxed(tree: Path) -> Generator[None]:
         _restore_snap(tree, snap)
 
 
-def _has_symlink_component(tree: Path, rel: str) -> bool:
+def _reject_symlink_component(tree: Path, rel: str) -> None:
     cur = tree
     for part in PurePosixPath(rel).parts:
         cur = cur / part
         if cur.is_symlink():
-            return True
-    return False
+            raise UsageError(f"sabotage refuses to write through symlink: {rel}")
 
 
 def _write_in(tree: Path, rel: str, text: str) -> None:
-    if _has_symlink_component(tree, rel):
-        raise UsageError(f"sabotage refuses to write through symlink: {rel}")
+    _reject_symlink_component(tree, rel)
     path = tree / rel
     _record_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
