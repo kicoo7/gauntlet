@@ -13,7 +13,7 @@ from typing import cast
 
 from gauntlet.gate.gate_checks import glob_pattern
 
-GAUNTLET = (".gauntlet.json", ".gauntlet/setup.md", ".gauntlet/memory/**")
+GAUNTLET = (".gauntlet.json", ".gauntlet/setup.md")
 CI = (
     ".github/workflows/**",
     ".github/actions/**",
