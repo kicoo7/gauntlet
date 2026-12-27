@@ -10,7 +10,7 @@ import pytest
 from gauntlet.agents.shared import records
 from gauntlet.core import config, state
 from gauntlet.core.config import Config
-from gauntlet.memory import episodes, gate_runs, retro, retro_ledger
+from gauntlet.memory import episodes, gate_runs, recall, repo_memory, retro, retro_ledger
 from gauntlet.memory.episodes import Episode, Handoff
 from gauntlet.memory.gate_runs import GateRun
 from gauntlet.memory.retro import Anomaly, Report
@@ -615,3 +615,138 @@ def test_the_retro_report_reaches_a_pipe_before_the_command_returns(
 
     assert out.getvalue().startswith("PASS retro: no anomalies")
     assert out.flushed[-1] == out.getvalue()
+
+
+def _branch_plan(branch: str) -> str:
+    return (
+        "# Plan: Fix auth\n\n"
+        f"- **Branch:** `{branch}` · **Base:** `origin/main`\n\n"
+        "## 1. Problem & Goal\nFix auth bug.\n\n"
+        "## 2. Gherkin Scenarios\n```gherkin\nFeature: Auth\n\n"
+        "  Scenario: S1 Fix\n    Given auth\n```\n\n"
+        "## 3. Tasks\n\n"
+        "### Part 1 of 1: Fix [S1]\n\n"
+        "Estimated non-test diff: ~10 lines (`src/shop/tax.py`).\n\n"
+        "<details><summary><strong>TASK-01</strong> · [S1] · Fix</summary>\n\n"
+        "- **Change:** `src/shop/tax.py`\n\n</details>\n"
+    )
+
+
+def test_s610_retro_compacts_byte_idempotently_infers_task_type_and_preserves_curated_fields(
+    python_repo: Repo, home: Path, fake_time: FakeTime, run_cli: RunCli
+) -> None:
+    root = python_repo.root
+    branch = "fix/auth-bug"
+    python_repo.story_branch(branch)
+    write_plan(python_repo, _branch_plan(branch))
+    _commit_work(python_repo, 5)
+    head = python_repo.head()
+
+    # Add one real coder episode + subagent crash so _dedup_and_log logs a retro proposal.
+    episodes.add_episode(
+        root,
+        Episode(fake_time.at, branch, 1, "coder", "TASK-01", "fix auth", "pass", "", head),
+        MEMORY.max_repeats,
+    )
+    records.append(
+        root,
+        records.Event(fake_time.at, "start", "s-1", "a-1", "gauntlet-coder", branch, head),
+    )
+
+    first = run_cli("retro", "--part", "1", cwd=root)
+    assert first.code == 0
+    ep_path = repo_memory.episodes_file(root)
+    assert ep_path.is_file()
+    first_bytes = ep_path.read_bytes()
+    rows = repo_memory.read_compacted(root)
+    assert len(rows) == 1
+    assert (rows[0].branch, rows[0].part, rows[0].task_type, rows[0].episodes_raw) == (
+        branch,
+        1,
+        "bugfix",
+        1,
+    )
+    assert any(
+        ".gauntlet/memory/episodes.jsonl" in line and "commit" in line.lower()
+        for line in first.next_lines
+    )
+
+    # Running retro again after time advances must leave episodes.jsonl byte-identical.
+    fake_time.wait(10)
+    second = run_cli("retro", "--part", "1", cwd=root)
+    assert second.code == 0
+    assert ep_path.read_bytes() == first_bytes
+
+    # Once episodes.jsonl is committed and clean, retro must omit the commit-memory next step.
+    python_repo.git("add", "--", ".gauntlet/memory/episodes.jsonl")
+    python_repo.git(
+        "commit",
+        "--only",
+        "-m",
+        "chore(memory): record retro",
+        "--",
+        ".gauntlet/memory/episodes.jsonl",
+    )
+    fake_time.wait(5)
+    clean = run_cli("retro", "--part", "1", cwd=root)
+    assert clean.code == 0
+    assert ep_path.read_bytes() == first_bytes
+    assert all(".gauntlet/memory/episodes.jsonl" not in line for line in clean.next_lines)
+
+    # Curated task_type, lessons, and prs in episodes.jsonl must be preserved across retro runs.
+    curated = repo_memory.CompactedEpisode(
+        branch=branch,
+        part=1,
+        task_type="hardening",
+        files=("src/shop/tax.py",),
+        outcome="pass",
+        episodes_raw=0,
+        changes=0,
+        lessons=("Keep hash injective",),
+        prs=(157,),
+        at=fake_time.at,
+    )
+    repo_memory.upsert_compacted(root, curated)
+    fake_time.wait(5)
+    merged = run_cli("retro", "--part", "1", cwd=root)
+    assert merged.code == 0
+    merged_bytes = ep_path.read_bytes()
+    saved = repo_memory.read_compacted(root)[0]
+    assert (saved.task_type, saved.lessons, saved.prs, saved.episodes_raw) == (
+        "hardening",
+        ("Keep hash injective",),
+        (157,),
+        1,
+    )
+    fake_time.wait(5)
+    assert run_cli("retro", "--part", "1", cwd=root).code == 0
+    assert ep_path.read_bytes() == merged_bytes
+
+    # Verify branch-prefix task_type inference across all prefixes.
+    for sample_branch, expected_type in (
+        ("bugfix/null-ptr", "bugfix"),
+        ("refactor/split-cli", "refactor"),
+        ("docs/readme-table", "chore"),
+        ("chore/bump-deps", "chore"),
+        ("feat/new-thing", "feature"),
+    ):
+        ep = repo_memory.compact(root, branch=sample_branch, part=1)
+        assert ep.task_type == expected_type
+
+
+def test_s613_lessons_md_promotes_structural_hash_injectivity_and_recalls_for_all_roles() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    checked = repo_memory.check_memory(repo_root)
+    assert checked.ok, checked.problems
+    assert checked.chars <= repo_memory.DEFAULT_MAX_CHARS
+
+    lessons_text = repo_memory.lessons_file(repo_root).read_text(encoding="utf-8")
+    sections = recall.parse_lessons(lessons_text)
+    pitfall = sections.get("[PITFALL]", "")
+    assert "structural hash injectivity" in pitfall.lower()
+    assert "#157" in pitfall
+
+    for role in recall.ROLES:
+        rendered = recall.for_role(repo_root, role)
+        assert "structural hash injectivity" in rendered.lower(), role
+        assert "#157" in rendered, role
