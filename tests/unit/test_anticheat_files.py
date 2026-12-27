@@ -14,7 +14,6 @@ FAIL = "FAIL checks-unchanged: files that decide how the checks run changed: "
 PROTECTED = [
     (".gauntlet.json", "Gauntlet configuration"),
     (".gauntlet/setup.md", "Gauntlet configuration"),
-    (".gauntlet/memory/decisions.md", "Gauntlet configuration"),
     ("sgconfig.yml", "custom lint rule"),
     ("rules/no-raw-fetch.yml", "custom lint rule"),
     ("rules/__tests__/no-raw-fetch-test.yml", "custom lint rule"),

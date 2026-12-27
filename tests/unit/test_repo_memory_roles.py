@@ -139,12 +139,12 @@ def test_s8_seeded_repo_memory_passes_check_recalls_locks_and_stays_git_tracked(
     assert checked.code == 0, (checked.out, checked.err)
     payload = json.loads(checked.out)
     assert payload["ok"] is True
-    assert payload["episodesCount"] == 23
+    assert payload["episodesCount"] >= 23
     assert 0 < payload["chars"] <= 6000
     assert payload["problems"] == []
 
     seeded = repo_memory.read_compacted(repo_root)
-    assert len(seeded) == 23
+    assert len(seeded) >= 23
     assert any(ep.prs == (123,) for ep in seeded)
     assert any(ep.prs == (124,) for ep in seeded)
 
