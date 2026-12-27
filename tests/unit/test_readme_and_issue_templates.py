@@ -210,7 +210,7 @@ def _assert_all_in(haystack: str, needles: tuple[str, ...]) -> None:
 
 
 def _assert_s1_gate_section(gate_sec: str) -> None:
-    assert len(gate.CHECKS) == 30
+    assert len(gate.CHECKS) == 31
     _assert_all_in(gate_sec, tuple(f"| `{name}` |" for name in gate.CHECKS))
     assert "seven checks from `secrets`" not in gate_sec.lower()
     assert re.search(r"\b(8|eight)\b.*anti-cheat", gate_sec, re.IGNORECASE)
@@ -294,6 +294,7 @@ def test_s2_readme_documents_secret_formats_approvable_kinds_and_approval_prefix
         ("unlock-test:S1", "unlock-test:"),
         ("unattributed-commit:0123456789ab", "unattributed-commit:"),
         ("part-size", "part-size"),
+        ("memory-edit:.gauntlet/memory/lessons.md", "memory-edit:"),
         ("branch-name", "branch-name"),
     )
     for sample_id, prefix in approval_samples:

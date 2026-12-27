@@ -28,7 +28,9 @@ LOCAL_PATHS = (
     "/.gauntlet/qa/",
 )
 RETIRED_LOCAL_PATHS = ("/.gauntlet/plan.md", ".gauntlet/plan.md")
-GAUNTLET_ARTIFACTS = frozenset({".gauntlet/plan.md"})
+GAUNTLET_ARTIFACTS = frozenset(
+    {".gauntlet/plan.md", ".gauntlet/memory/episodes.jsonl", ".gauntlet/memory/lessons.md"}
+)
 SCRUBBED_GIT_ENV = (
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_COMMON_DIR",

@@ -21,8 +21,6 @@ RULES = ("rules",)
     [
         (".gauntlet.json", "Gauntlet configuration"),
         (".gauntlet/setup.md", "Gauntlet configuration"),
-        (".gauntlet/memory/decisions.md", "Gauntlet configuration"),
-        (".gauntlet/memory/deep/note.md", "Gauntlet configuration"),
         ("sgconfig.yml", "custom lint rule"),
         ("rules/no-raw-fetch.yml", "custom lint rule"),
         ("rules/__tests__/no-raw-fetch-test.yml", "custom lint rule"),
@@ -108,6 +106,8 @@ def test_a_file_that_decides_how_the_checks_run_has_a_kind(path: str, expected: 
         "pyproject.toml",
         "src/__snapshots__/cart.test.ts.snap",
         ".gauntlet/plan.md",
+        ".gauntlet/memory/episodes.jsonl",
+        ".gauntlet/memory/lessons.md",
         ".gauntlet.json.bak",
         "docs/.gauntlet.json",
         "rules.md",

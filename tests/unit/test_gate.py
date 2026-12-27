@@ -41,6 +41,7 @@ PLAN_CHECKS = [
         f"SKIP {name}: no .gauntlet/plan.md"
         for name in ("plan", "plan-unchanged", "plan-drift", "part-size", "scenario-tests-locked")
     ),
+    "SKIP repo-memory: no repo memory files",
     "SKIP role-receipts: plan not approved yet",
 ]
 CONVENTIONS = [
@@ -401,7 +402,7 @@ def test_only_refuses_an_unknown_check(js_repo: Repo, run_cli: RunCli) -> None:
     assert (
         "clean-tree, secrets, no-skip-only, no-suppressions, checks-unchanged, protected-files, "
         "test-count, assertions-kept, test-isolation, plan, plan-unchanged, plan-drift, "
-        "part-size, scenario-tests-locked, role-receipts, branch-name, commit-format, "
+        "part-size, scenario-tests-locked, repo-memory, role-receipts, branch-name, commit-format, "
         "pr-template, lint, rules, types, deps, deps-audit, test, coverage, crap, scenarios, "
         "mutation, unit-repeat, bench, review-quotes, review-receipt"
     ) in result.err.replace("'", "")
@@ -428,6 +429,7 @@ def test_json_prints_one_object_and_keeps_the_next_line_on_stderr(
         "plan",
         "plan-drift",
         "part-size",
+        "repo-memory",
     }
     assert payload == {
         "ok": False,

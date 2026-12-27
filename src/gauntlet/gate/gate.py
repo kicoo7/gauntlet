@@ -18,7 +18,7 @@ from gauntlet.core.config import Config
 from gauntlet.gate import baseline, gate_checks, harden, sabotage, tiers
 from gauntlet.gate.baseline import Baseline
 from gauntlet.gate.gate_checks import Context, Result
-from gauntlet.gate.protocol import locks, plan_checks, review_quotes
+from gauntlet.gate.protocol import locks, memory_check, plan_checks, review_quotes
 from gauntlet.gate.protocol import plan as plan_file
 from gauntlet.gate.protocol.plan import Absent, Plan
 from gauntlet.gate.protocol.plan_checks import Story
@@ -35,6 +35,7 @@ CHECKS = (
     "clean-tree",
     *anticheat.NAMES,
     *_PLAN,
+    memory_check.NAME,
     contracts.ROLE_RECEIPTS,
     *conventions.NAMES,
     LINT,
@@ -100,6 +101,13 @@ def _lint(name: str, run: _Run) -> Result:
     return gate_checks.command(context, name, context.settings.commands.lint)
 
 
+def _memory(name: str, run: _Run) -> Result:
+    plan = run.story.plan
+    part = plan_file.select_part(plan, run.story.part) if isinstance(plan, Plan) else 1
+    valid = plan_file.part_numbers(plan) if isinstance(plan, Plan) else (part,)
+    return memory_check.check(run.story.scope, run.story.branch, part, valid)
+
+
 def _role_receipts(name: str, run: _Run) -> Result:
     ctx = run.story.scope.context
     return contracts.role_receipts(
@@ -121,6 +129,7 @@ _RUNNERS: tuple[tuple[tuple[str, ...], Callable[[str, _Run], Result]], ...] = (
     (anticheat.NAMES, lambda name, run: anticheat.check(name, run.story.scope)),
     (plan_checks.NAMES, lambda name, run: plan_checks.check(name, run.story)),
     ((locks.NAME,), lambda name, run: locks.check(run.story)),
+    ((memory_check.NAME,), _memory),
     ((contracts.ROLE_RECEIPTS,), _role_receipts),
     ((contracts.REVIEW_RECEIPT,), _review_receipt),
     ((review_quotes.NAME,), lambda name, run: review_quotes.check(run.story.scope)),
@@ -257,7 +266,7 @@ _UNDO = "undo what the failing '{name}' check names"
 _ASK = f"{_UNDO}, or stop and ask the user to approve it"
 _FIXES = {
     "clean-tree": "commit, stash, or remove the files the failing '{name}' check names",
-    **dict.fromkeys((*anticheat.NAMES, *_PLAN, quality.DEPS_AUDIT), _ASK),
+    **dict.fromkeys((*anticheat.NAMES, *_PLAN, memory_check.NAME, quality.DEPS_AUDIT), _ASK),
     conventions.BRANCH_NAME: (
         "stop and ask the user to approve the branch name the failing '{name}' check names, or "
         "to have it renamed, which needs the plan approved again"
@@ -462,7 +471,7 @@ def _planned(root: Path, branch: str | None, part: int | None) -> tuple[Plan | A
     plan = plan_file.read(root, branch)
     if isinstance(plan, Plan):
         return plan, plan_file.select_part(plan, part)
-    return plan, part or 1
+    return plan, 1
 
 
 def _tier(scope: Scope, options: Options) -> Tier | None:
@@ -691,7 +700,5 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
     else:
         _show_end(shown)
     v = _verdict(done, options.only, shown.stop, part, _has_configured_command(settings))
-    gate_runs.maybe_record(
-        root, options.only, options.part, options.fast, v.ok, duration_s, timings, base
-    )
+    gate_runs.maybe_record(root, options.only, part, options.fast, v.ok, duration_s, timings, base)
     return v

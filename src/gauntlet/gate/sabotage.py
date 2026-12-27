@@ -33,8 +33,8 @@ from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
 from gauntlet.gate import ast_engine, gate_checks, manifests
 from gauntlet.gate.gate_checks import Context, Result, matches_any
+from gauntlet.gate.protocol import memory_check, plan_checks
 from gauntlet.gate.protocol import plan as plan_file
-from gauntlet.gate.protocol import plan_checks
 from gauntlet.gate.protocol.plan_checks import Story
 from gauntlet.gate.static import linters, suppressions
 from gauntlet.gate.testing import anticheat, mutation_check, mutation_trees, unit_repeat
@@ -50,6 +50,7 @@ CORE_CHECKS: tuple[str, ...] = (
     "plan",
     "plan-drift",
     "part-size",
+    memory_check.NAME,
 )
 NOT_COVERED: tuple[str, ...] = (
     "protected-files",
@@ -555,7 +556,16 @@ def _sandboxed(tree: Path) -> Generator[None]:
         _restore_snap(tree, snap)
 
 
+def _reject_symlink_component(tree: Path, rel: str) -> None:
+    cur = tree
+    for part in PurePosixPath(rel).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise UsageError(f"sabotage refuses to write through symlink: {rel}")
+
+
 def _write_in(tree: Path, rel: str, text: str) -> None:
+    _reject_symlink_component(tree, rel)
     path = tree / rel
     _record_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -653,6 +663,12 @@ def _probe_plan_drift(
     )
     story = _probe_story(tree, settings, base, scratch, plan_md)
     return plan_checks.check("plan-drift", story)
+
+
+def _probe_repo_memory(tree: Path, settings: Config, base: str, scratch: Path) -> Result:
+    _write_in(tree, ".gauntlet/memory/_gauntlet_sabotage_invalid.py", "x = 1\n")
+    scope = Scope(_probe_context(tree, settings, base, scratch), frozenset(), None)
+    return memory_check.check(scope, None, 1)
 
 
 def _probe_part_size(
@@ -966,6 +982,7 @@ def _run_core_probes(
         ("plan", lambda: _probe_plan(tree, settings, base, scratch)),
         ("plan-drift", lambda: _probe_plan_drift(tree, settings, base, scratch, layout)),
         ("part-size", lambda: _probe_part_size(tree, settings, base, scratch, layout)),
+        (memory_check.NAME, lambda: _probe_repo_memory(tree, settings, base, scratch)),
     )
     _reset_tree(tree, base, settings)
     proved: list[str] = []
