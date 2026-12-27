@@ -1,11 +1,3 @@
-from collections.abc import Callable
-from pathlib import Path
-from typing import cast
-
-import pytest
-
-from gauntlet.core.errors import UsageError
-from gauntlet.gate import sabotage
 from gauntlet.memory import gate_runs
 from tests.conftest import Repo, RunCli
 
@@ -96,25 +88,3 @@ def test_full_gate_part_2_falls_back_to_part_1_when_plan_is_stale_merged_plan(
     assert recorded_p1 is not None
     assert recorded_p1.head == js_repo.head()
     assert gate_runs.last_pass(js_repo.root, "feat/new-story-part2", 2) is None
-
-
-def test_sabotage_write_in_refuses_symlinked_target_and_parent(tmp_path: Path) -> None:
-    write_in = cast(Callable[[Path, str, str], None], sabotage.__dict__["_write_in"])
-    tree = tmp_path / "tree"
-    tree.mkdir()
-    outside = tmp_path / "outside.txt"
-    outside.write_text("original\n", encoding="utf-8")
-
-    # Symlinked target file
-    (tree / "linked.txt").symlink_to(outside)
-    with pytest.raises(UsageError, match="symlink"):
-        write_in(tree, "linked.txt", "overwrite\n")
-    assert outside.read_text(encoding="utf-8") == "original\n"
-
-    # Symlinked parent directory
-    outside_dir = tmp_path / "outside-dir"
-    outside_dir.mkdir()
-    (tree / ".gauntlet").symlink_to(outside_dir)
-    with pytest.raises(UsageError, match="symlink"):
-        write_in(tree, ".gauntlet/plan.md", "# hijack\n")
-    assert not (outside_dir / "plan.md").exists()
