@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Self, cast
 
 from gauntlet.core import atomic, git_ops, state
-from gauntlet.memory import story
+from gauntlet.memory import repo_memory, story
 from gauntlet.memory.episodes import bad, req_num, req_obj, req_part, req_str
 
 RUNS_FILE, LOCK_FILE = "gate-runs.json", "gate-runs.lock"
@@ -93,19 +93,36 @@ def _read(path: Path) -> dict[str, dict[str, GateRun]]:
     }
 
 
-def _keeps_full(prev: GateRun | None, run: GateRun) -> bool:
-    return bool(prev and prev.head == run.head and not prev.fast and run.fast)
+def _keeps_full(root: Path, prev: GateRun, run: GateRun) -> bool:
+    if prev.head == run.head:
+        return run.fast
+    return prev.base == run.base and repo_memory.is_episodes_tail(root, prev.head, run.head)
+
+
+def _write(path: Path, data: dict[str, dict[str, GateRun]]) -> None:
+    out = {b: {p: r.to_dict() for p, r in sorted(ps.items())} for b, ps in data.items()}
+    atomic.write(path, json.dumps(out, indent=2) + "\n")
+
+
+def _reset_part(runs: dict[str, GateRun], run: GateRun) -> None:
+    for k in [k for k in runs if k.startswith(f"{run.part}:")]:
+        del runs[k]
+    runs[str(run.part)] = run
 
 
 def record_pass(root: Path, run: GateRun) -> None:
     path = git_ops.state_dir(root) / RUNS_FILE
     with atomic.exclusive(path.with_name(LOCK_FILE)):
         data = _read(path)
-        if _keeps_full(data.get(run.branch, {}).get(str(run.part)), run):
+        runs = data.setdefault(run.branch, {})
+        prev = runs.get(str(run.part))
+        if prev is not None and not prev.fast and _keeps_full(root, prev, run):
+            if not run.fast:
+                runs[f"{run.part}:{run.head}"] = run
+                _write(path, data)
             return
-        data.setdefault(run.branch, {})[str(run.part)] = run
-        out = {b: {p: r.to_dict() for p, r in sorted(ps.items())} for b, ps in data.items()}
-        atomic.write(path, json.dumps(out, indent=2) + "\n")
+        _reset_part(runs, run)
+        _write(path, data)
 
 
 def maybe_record(
@@ -140,3 +157,8 @@ def last_pass(root: Path, branch: str, part: int) -> GateRun | None:
 def passes(root: Path, branch: str) -> list[GateRun]:
     ps = _read(git_ops.state_dir(root) / RUNS_FILE).get(branch, {})
     return sorted(ps.values(), key=lambda r: r.part)
+
+
+def part_passes(root: Path, b: str, p: int) -> list[GateRun]:
+    rs = (r for r in passes(root, b) if r.part == p) if b else ()
+    return sorted(rs, key=lambda r: r.at, reverse=True)

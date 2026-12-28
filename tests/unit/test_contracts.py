@@ -18,7 +18,7 @@ from gauntlet.memory import episodes, gate_runs, retro_ledger, story
 from gauntlet.memory.episodes import Handoff
 from gauntlet.memory.gate_runs import GateRun
 from gauntlet.memory.retro_ledger import RetroEntry
-from tests.conftest import Repo
+from tests.conftest import FakeTime, Repo
 from tests.stories import BRANCH, approve, plan_text, publish, write_plan
 
 COMMAND = "/opt/bin/gauntlet-next guard"
@@ -866,3 +866,164 @@ def test_before_push_and_evidence_handle_stale_merged_plan_on_main(js_repo: Repo
     assert (ev.branch, ev.part) == ("feat/new-story", 2)
     err = contracts.before_push(js_repo.root)
     assert err == "plan not approved yet"
+
+
+def _ep_row(branch: str = BRANCH, part: int = 1, lessons: tuple[str, ...] = ()) -> str:
+    row = {
+        "v": 1,
+        "branch": branch,
+        "part": part,
+        "task_type": "feature",
+        "files": ["src/tax.ts", "src/fee.ts"],
+        "outcome": "pass",
+        "episodes_raw": 1,
+        "changes": 0,
+        "lessons": list(lessons),
+        "prs": [],
+    }
+    return json.dumps(row, sort_keys=True) + "\n"
+
+
+def test_s611_verified_episodes_only_tail_commit_walks_back_and_fails_closed(
+    js_repo: Repo, fake_time: FakeTime
+) -> None:
+    plan_hash = "d" * 64
+    base, shas, _, _ = _setup_hooks_story(js_repo, plan_hash)
+    h1 = shas[-1]
+    pass_at = fake_time.at - 30.0
+    h1_pass = GateRun(BRANCH, 1, h1, pass_at, fast=False, base=base)
+    gate_runs.record_pass(js_repo.root, h1_pass)
+    records.append(
+        js_repo.root,
+        Event(pass_at + 5.0, "start", "s", "cr1", "gauntlet-code-reviewer", BRANCH, h1),
+    )
+    records.append(
+        js_repo.root,
+        Event(
+            pass_at + 10.0,
+            "receipt",
+            "s",
+            "cr1",
+            "gauntlet-code-reviewer",
+            BRANCH,
+            h1,
+            role="code-reviewer",
+            verdict="approved",
+        ),
+    )
+    records.append(
+        js_repo.root,
+        Event(pass_at + 15.0, "stop", "s", "cr1", "gauntlet-code-reviewer", BRANCH, h1),
+    )
+    retro_ledger.record(
+        js_repo.root, RetroEntry(pass_at + 20.0, BRANCH, 1, h1, 10.0, 0, 0, 0, 0, 0, 2)
+    )
+
+    # Existing H1 flow with dirty .gauntlet/memory/episodes.jsonl still passes.
+    js_repo.write(".gauntlet/memory/episodes.jsonl", _ep_row())
+    assert contracts.review_receipt(contracts.evidence(js_repo.root, 1, base)).status == "pass"
+    assert contracts.before_push(js_repo.root) is None
+
+    # Commit H2 touching ONLY regular file .gauntlet/memory/episodes.jsonl.
+    js_repo.git("add", "--", ".gauntlet/memory/episodes.jsonl")
+    js_repo.git(
+        "commit",
+        "--only",
+        "-m",
+        "chore(memory): record retro",
+        "--",
+        ".gauntlet/memory/episodes.jsonl",
+    )
+    h2 = js_repo.head()
+
+    # Re-running gate (full or --fast) at H2 preserves H1's full pass.
+    gate_runs.record_pass(
+        js_repo.root, GateRun(BRANCH, 1, h2, pass_at + 25.0, fast=True, base=base)
+    )
+    gate_runs.record_pass(
+        js_repo.root, GateRun(BRANCH, 1, h2, pass_at + 26.0, fast=False, base=base)
+    )
+    assert gate_runs.last_pass(js_repo.root, BRANCH, 1) == h1_pass
+
+    # pushed_part, role_receipts (hooks), review_receipt, and before_push walk back to H1.
+    assert contracts.pushed_part(js_repo.root, h2) == 1
+    ev_h2 = contracts.evidence(js_repo.root, 1, base)
+    assert contracts.role_receipts(ev_h2, _scope(js_repo, base)).status == "pass"
+    assert contracts.review_receipt(ev_h2).status == "pass"
+    assert contracts.before_push(js_repo.root) is None
+
+    # Dirty .gauntlet/memory/episodes.jsonl on H2 fails closed.
+    js_repo.write(".gauntlet/memory/episodes.jsonl", _ep_row(lessons=("uncommitted edit",)))
+    assert contracts.pushed_part(js_repo.root, h2) is None
+    assert contracts.review_receipt(contracts.evidence(js_repo.root, 1, base)).status == "fail"
+    assert contracts.before_push(js_repo.root) is not None
+    js_repo.git("checkout", "--", ".gauntlet/memory/episodes.jsonl")
+
+    # H2 touching lessons.md fails closed.
+    js_repo.git("reset", "--hard", h1)
+    js_repo.write(".gauntlet/memory/lessons.md", "# Lessons\n")
+    h_lessons = js_repo.commit("Touch lessons")
+    assert contracts.pushed_part(js_repo.root, h_lessons) is None
+    ev_l = contracts.evidence(js_repo.root, 1, base)
+    assert contracts.role_receipts(ev_l, _scope(js_repo, base)).status == "fail"
+    assert contracts.review_receipt(ev_l).status == "fail"
+    assert contracts.before_push(js_repo.root) is not None
+
+    # H2 touching episodes.jsonl + another file fails closed.
+    js_repo.git("reset", "--hard", h1)
+    js_repo.write(".gauntlet/memory/episodes.jsonl", _ep_row())
+    js_repo.write("src/sneak.ts", "export const sneak = 1;\n")
+    h_mixed = js_repo.commit("Mixed episodes and code")
+    assert contracts.pushed_part(js_repo.root, h_mixed) is None
+    ev_m = contracts.evidence(js_repo.root, 1, base)
+    assert contracts.role_receipts(ev_m, _scope(js_repo, base)).status == "fail"
+    assert contracts.review_receipt(ev_m).status == "fail"
+    assert contracts.before_push(js_repo.root) is not None
+
+    # H2 failing repo-memory (forged row for another branch) fails closed.
+    js_repo.git("reset", "--hard", h1)
+    js_repo.write(".gauntlet/memory/episodes.jsonl", _ep_row(branch="feat/other"))
+    h_bad_mem = js_repo.commit("Forged episode row")
+    assert contracts.pushed_part(js_repo.root, h_bad_mem) is None
+    ev_bm = contracts.evidence(js_repo.root, 1, base)
+    assert contracts.role_receipts(ev_bm, _scope(js_repo, base)).status == "fail"
+    assert contracts.review_receipt(ev_bm).status == "fail"
+    assert contracts.before_push(js_repo.root) is not None
+
+    # H2 leaking a secret in episodes.jsonl fails closed.
+    js_repo.git("reset", "--hard", h1)
+    leaked = "ghp_" + "A" * 36
+    js_repo.write(".gauntlet/memory/episodes.jsonl", _ep_row(lessons=(f"token {leaked}",)))
+    h_secret = js_repo.commit("Leaked secret in episodes")
+    assert contracts.pushed_part(js_repo.root, h_secret) is None
+    ev_sec = contracts.evidence(js_repo.root, 1, base)
+    assert contracts.role_receipts(ev_sec, _scope(js_repo, base)).status == "fail"
+    assert contracts.review_receipt(ev_sec).status == "fail"
+    assert contracts.before_push(js_repo.root) is not None
+
+    # H2 committing a symlink episodes.jsonl (mode 120000) fails closed.
+    js_repo.git("reset", "--hard", h1)
+    ep_file = js_repo.root / ".gauntlet" / "memory" / "episodes.jsonl"
+    ep_file.parent.mkdir(parents=True, exist_ok=True)
+    ep_file.symlink_to("../../README.md")
+    js_repo.git("add", "--", ".gauntlet/memory/episodes.jsonl")
+    js_repo.git(
+        "commit", "--only", "-m", "Symlink episodes", "--", ".gauntlet/memory/episodes.jsonl"
+    )
+    h_sym = js_repo.head()
+    assert contracts.pushed_part(js_repo.root, h_sym) is None
+    ev_sym = contracts.evidence(js_repo.root, 1, base)
+    assert contracts.role_receipts(ev_sym, _scope(js_repo, base)).status == "fail"
+    assert contracts.review_receipt(ev_sym).status == "fail"
+    assert contracts.before_push(js_repo.root) is not None
+
+    # H2 renaming another file to episodes.jsonl fails closed (--no-renames sees 2 paths).
+    js_repo.git("reset", "--hard", h1)
+    ep_file.parent.mkdir(parents=True, exist_ok=True)
+    js_repo.git("mv", "README.md", ".gauntlet/memory/episodes.jsonl")
+    h_mv = js_repo.commit("Rename README to episodes")
+    assert contracts.pushed_part(js_repo.root, h_mv) is None
+    ev_mv = contracts.evidence(js_repo.root, 1, base)
+    assert contracts.role_receipts(ev_mv, _scope(js_repo, base)).status == "fail"
+    assert contracts.review_receipt(ev_mv).status == "fail"
+    assert contracts.before_push(js_repo.root) is not None

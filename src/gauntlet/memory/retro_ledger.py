@@ -45,10 +45,9 @@ def _seconds(o: Mapping[str, object], w: str) -> float:
     return v
 
 
-def _names(o: Mapping[str, object], w: str) -> tuple[str, ...]:
-    v = o.get("anomalies")
+def _str_list(v: object, k: str, w: str) -> tuple[str, ...]:
     if not isinstance(v, list) or not all(isinstance(x, str) for x in cast(list[object], v)):
-        raise bad(w, "field 'anomalies' must be a list of strings")
+        raise bad(w, f"field '{k}' must be a list of strings")
     return tuple(cast(list[str], v))
 
 
@@ -68,6 +67,7 @@ class RetroEntry:
     escaped_bugs: int
     diff_lines: int
     anomalies: tuple[str, ...] = ()
+    unmeasured: tuple[str, ...] = ()
 
     def metrics(self) -> dict[str, float]:
         counts = (self.attempts, self.tokens, self.denials, self.failures)
@@ -77,7 +77,9 @@ class RetroEntry:
     def to_dict(self) -> dict[str, object]:
         where = {"v": 1, "at": self.at, "branch": self.branch, "part": self.part, "head": self.head}
         counts = {name: self.metrics()[key] for key, name in _COUNTS}
-        return {**where, "durationS": self.duration_s, **counts, "anomalies": list(self.anomalies)}
+        extra = {"unmeasured": list(self.unmeasured)} if self.unmeasured else {}
+        base = {**where, "durationS": self.duration_s, **counts}
+        return {**base, "anomalies": list(self.anomalies), **extra}
 
     @classmethod
     def from_dict(cls, value: object, w: str) -> Self:
@@ -85,13 +87,20 @@ class RetroEntry:
         where = (req_num(o, "at", w), req_str(o, "branch", w), req_part(o, "part", w))
         counts = {key: _count(o, name, w) for key, name in _COUNTS}
         head, seconds = req_str(o, "head", w), _seconds(o, w)
-        return cls(*where, head, seconds, anomalies=_names(o, w), **counts)
+        return cls(
+            *where,
+            head,
+            seconds,
+            anomalies=_str_list(o.get("anomalies"), "anomalies", w),
+            unmeasured=_str_list(o["unmeasured"], "unmeasured", w) if "unmeasured" in o else (),
+            **counts,
+        )
 
 
 class TrendLine(NamedTuple):
-    current: float
-    mean: float
-    delta: float
+    current: float | None
+    mean: float | None
+    delta: float | None
 
 
 @dataclass(frozen=True)
@@ -144,18 +153,29 @@ def _latest(current: RetroEntry, history: Sequence[RetroEntry]) -> list[RetroEnt
     return list(found.values())
 
 
+def _prior_mean(latest: Sequence[RetroEntry], key: str) -> float | None:
+    priors = [e.metrics()[key] for e in latest if key not in e.unmeasured]
+    return fmean(priors) if priors else None
+
+
+def _trend_line(
+    e: RetroEntry, now: Mapping[str, float], xs: Sequence[RetroEntry], k: str
+) -> TrendLine:
+    cur, mean = (None if k in e.unmeasured else now[k]), _prior_mean(xs, k)
+    return TrendLine(cur, mean, None if cur is None or mean is None else cur - mean)
+
+
 def trend(current: RetroEntry, history: Sequence[RetroEntry]) -> Trend:
     """Compare with the latest row of every story part other than the current one."""
     latest = _latest(current, history)
     if not latest:
         return Trend(0)
     now = current.metrics()
-    means = {k: fmean(e.metrics()[k] for e in latest) for k in METRICS}
-    return Trend(len(latest), {k: TrendLine(now[k], means[k], now[k] - means[k]) for k in METRICS})
+    return Trend(len(latest), {k: _trend_line(current, now, latest, k) for k in METRICS})
 
 
-def _num(value: float, sign: str = "") -> str:
-    return f"{value:{sign}.1f}".removesuffix(".0")
+def _num(value: float | None, sign: str = "") -> str:
+    return "n/a" if value is None else f"{value:{sign}.1f}".removesuffix(".0")
 
 
 def lines(found: Trend) -> list[str]:

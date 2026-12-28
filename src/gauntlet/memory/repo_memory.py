@@ -6,14 +6,14 @@ import json
 import math
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Self, cast
 
 from gauntlet.core import atomic, caps, git_ops, state
 from gauntlet.core.errors import UsageError
 from gauntlet.memory import episodes, story
-from gauntlet.memory.episodes import Entry, Handoff, bad, req_obj
+from gauntlet.memory.episodes import Entry, Episode, Handoff, bad, req_obj
 
 MEMORY_REL = Path(".gauntlet", "memory")
 EPISODES_FILE, LESSONS_FILE, LOCK_FILE = "episodes.jsonl", "lessons.md", "repo-memory.lock"
@@ -150,13 +150,33 @@ def _parse_line(line: str, w: str) -> CompactedEpisode:
     return CompactedEpisode.from_dict(raw, w)
 
 
+def parse_compacted(text: str, w: str) -> list[CompactedEpisode]:
+    return [_parse_line(ln, f"{w}:{i}") for i, ln in enumerate(text.splitlines(), 1) if ln.strip()]
+
+
 def read_compacted(root: Path) -> list[CompactedEpisode]:
     path = episodes_file(root)
     text, err = _try_read(path)
     if err is not None:
         raise bad(str(path), err)
-    lines = (text or "").splitlines()
-    return [_parse_line(ln, f"{path}:{i}") for i, ln in enumerate(lines, 1) if ln.strip()]
+    return parse_compacted(text or "", str(path))
+
+
+_KINDS = {
+    "fix": "bugfix",
+    "bugfix": "bugfix",
+    "refactor": "refactor",
+    "docs": "chore",
+    "chore": "chore",
+}
+
+
+def infer_task_type(b: str) -> str:
+    return _KINDS.get(b.partition("/")[0], "feature") if "/" in b else "feature"
+
+
+def _find_existing(xs: Sequence[CompactedEpisode], b: str, p: int) -> CompactedEpisode | None:
+    return next((x for x in xs if (x.branch, x.part) == (b, p)), None)
 
 
 def _replace_or_append(
@@ -171,10 +191,13 @@ def _replace_or_append(
 
 def upsert_compacted(root: Path, episode: CompactedEpisode) -> CompactedEpisode:
     with atomic.exclusive(git_ops.state_dir(root) / LOCK_FILE):
-        kept = _replace_or_append(read_compacted(root), episode)
+        items = read_compacted(root)
+        prev = _find_existing(items, episode.branch, episode.part)
+        saved = prev if prev and replace(prev, at=None) == replace(episode, at=None) else episode
+        kept = _replace_or_append(items, saved)
         text = "".join(json.dumps(ep.to_dict(), sort_keys=True) + "\n" for ep in kept)
         atomic.write(episodes_file(root), text)
-    return episode
+    return saved
 
 
 def _resolve_target(root: Path, branch: str | None, part: int | None) -> tuple[str, int]:
@@ -207,10 +230,66 @@ def _derive_outcome(items: Sequence[Entry]) -> str:
     return "pass" if (v := handoffs[-1].verdict) in ("approved", "done") else v
 
 
-def _raw_stats(root: Path, branch: str, part: int) -> tuple[int, int, str]:
-    raw = [x for x in episodes.read_all(root) if (x.branch, x.part) == (branch, part)]
+def _story_entries(root: Path, b: str, p: int) -> list[Entry]:
+    skip = ("orchestrator", "retro")
+    return [
+        x
+        for x in episodes.read_all(root)
+        if (x.branch, x.part) == (b, p)
+        and not (isinstance(x, Episode) and (x.role, x.task) == skip)
+    ]
+
+
+def _raw_stats(root: Path, b: str, p: int) -> tuple[int, int, str]:
+    raw = _story_entries(root, b, p)
     changes = sum(isinstance(x, Handoff) and x.verdict == "changes" for x in episodes.verified(raw))
     return len(raw), changes, _derive_outcome(raw)
+
+
+def _pick_task_type(prev: CompactedEpisode | None, b: str, tt: str | None) -> str:
+    return (prev.task_type if prev else infer_task_type(b)) if tt is None else tt
+
+
+def _pick_curated(
+    prev: CompactedEpisode | None, ls: Sequence[str], ps: Sequence[int]
+) -> tuple[tuple[str, ...], tuple[int, ...]]:
+    lt, pt = tuple(ls), tuple(ps)
+    return (lt, pt) if prev is None else (lt or prev.lessons, pt or prev.prs)
+
+
+_EP_DIFF = ("diff-tree", "--root", "--no-commit-id", "--no-renames", "--ignore-submodules=none")
+_EP_MODES = (["100644"], ["100755"])
+_EP_PATH = ".gauntlet/memory/episodes.jsonl"
+
+
+def _is_ep_diff(out: str) -> bool:
+    p = out.rstrip("\0").split("\0")
+    return len(p) == 2 and p[1] == _EP_PATH and p[0].split()[1:2] in _EP_MODES
+
+
+def episodes_parent(root: Path, sha: str) -> str | None:
+    out = git_ops.try_git(*_EP_DIFF, "--raw", "-z", "-r", sha, cwd=root)
+    if not out or not _is_ep_diff(out):
+        return None
+    ps = (git_ops.try_git("rev-list", "--parents", "-n", "1", sha, cwd=root) or "").split()[1:]
+    return ps[0] if len(ps) == 1 else None
+
+
+def is_episodes_tail(root: Path, older: str, newer: str) -> bool:
+    cur = newer
+    while cur != older and (parent := episodes_parent(root, cur)) is not None:
+        cur = parent
+    return cur == older
+
+
+def tail_chain(root: Path, base: str, head: str) -> tuple[str, ...]:
+    if not head:
+        return ()
+    cur, chain = head, [head]
+    while base and cur != base and (parent := episodes_parent(root, cur)) is not None:
+        cur = parent
+        chain.append(cur)
+    return tuple(chain)
 
 
 def compact(
@@ -218,19 +297,21 @@ def compact(
     *,
     branch: str | None = None,
     part: int | None = None,
-    task_type: str = "feature",
+    task_type: str | None = None,
     outcome: str | None = None,
     files: Sequence[str] | None = None,
     lessons: Sequence[str] = (),
     prs: Sequence[int] = (),
+    merge_existing: bool = False,
 ) -> CompactedEpisode:
     b, p = _resolve_target(root, branch, part)
+    prev = _find_existing(read_compacted(root), b, p) if merge_existing else None
     raw_n, changes, derived = _raw_stats(root, b, p)
     fs = _changed_files(root) if files is None else tuple(files)
     oc = derived if outcome is None else outcome
-    ep = CompactedEpisode(
-        b, p, task_type, fs, oc, raw_n, changes, tuple(lessons), tuple(prs), state.now()
-    )
+    tt = _pick_task_type(prev, b, task_type)
+    ls, ps = _pick_curated(prev, lessons, prs)
+    ep = CompactedEpisode(b, p, tt, fs, oc, raw_n, changes, ls, ps, state.now())
     return upsert_compacted(root, ep)
 
 

@@ -129,9 +129,9 @@ def test_s8_retro_ledger_records_idempotently_and_computes_trends(
     assert _keys(root)[-1] == (BRANCH, 2, newer)
     assert second["trend"]["priorParts"] == 3
     assert second["trend"]["metrics"]["tokens"] == {
-        "current": 0,
+        "current": None,
         "priorMean": 50_000 / 3,
-        "delta": -50_000 / 3,
+        "delta": None,
     }
     assert _rows(root)[:3] == seeded
 
@@ -238,3 +238,60 @@ def test_trend_numbers_keep_one_decimal_only_when_needed() -> None:
     assert retro_ledger.lines(retro_ledger.Trend(3, {"tokens": line}))[1] == (
         "  tokens: 7 vs mean 6.7 (+0.3)"
     )
+
+
+def test_s612_retro_unmeasured_columns_display_na_without_statistics_error(
+    python_repo: Repo, home: Path, fake_time: FakeTime, run_cli: RunCli
+) -> None:
+    # Backward-compatible parsing when "unmeasured" is omitted.
+    legacy = _prior("feat/legacy", "1" * 40, 60.0, 100, 10)
+    parsed_legacy = RetroEntry.from_dict(legacy, "w")
+    assert parsed_legacy.unmeasured == ()
+
+    # Round-trip with explicit unmeasured columns and all-unmeasured trend computation.
+    unmeasured_cols = ("duration_s", "tokens", "denials", "failures")
+    prior_unmeasured = RetroEntry(
+        1.0, "feat/prior", 1, "2" * 40, 0.0, 0, 0, 0, 0, 0, 5, (), unmeasured_cols
+    )
+    assert RetroEntry.from_dict(prior_unmeasured.to_dict(), "w") == prior_unmeasured
+
+    current_unmeasured = RetroEntry(
+        2.0, BRANCH, 1, "3" * 40, 0.0, 0, 0, 0, 0, 0, 8, (), unmeasured_cols
+    )
+    found_trend = retro_ledger.trend(current_unmeasured, [prior_unmeasured])
+    for col in unmeasured_cols:
+        assert found_trend.metrics[col] == retro_ledger.TrendLine(None, None, None)
+    assert found_trend.metrics["attempts"] == retro_ledger.TrendLine(0, 0.0, 0.0)
+    rendered_lines = retro_ledger.lines(found_trend)
+    for col in unmeasured_cols:
+        assert f"  {col}: n/a vs mean n/a (n/a)" in rendered_lines
+    assert "  attempts: 0 vs mean 0 (+0)" in rendered_lines
+
+    # End-to-end CLI in agent mode: no clock, 0 token_counts, 0 hook events, 0 attempts.
+    root = python_repo.root
+    python_repo.story_branch(BRANCH)
+    write_plan(python_repo, PLAN)
+    python_repo.write("src/shop/tax.py", "RATE = 1\n")
+    python_repo.commit("Add tax")
+    retro_ledger.record(root, prior_unmeasured)
+
+    cli_text = run_cli("retro", "--part", "1", cwd=root)
+    assert cli_text.code == 0
+    for col in unmeasured_cols:
+        assert f"  {col}: n/a vs mean n/a (n/a)" in cli_text.out
+    assert "  attempts: 0 vs mean 0 (+0)" in cli_text.out
+
+    saved = retro_ledger.entries(root)[-1]
+    assert set(saved.unmeasured) == set(unmeasured_cols)
+    assert "attempts" not in saved.unmeasured
+
+    cli_json = run_cli("retro", "--part", "1", "--json", cwd=root)
+    assert cli_json.code == 0
+    payload = json.loads(cli_json.out)
+    for col in unmeasured_cols:
+        assert payload["trend"]["metrics"][col] == {
+            "current": None,
+            "priorMean": None,
+            "delta": None,
+        }
+    assert payload["trend"]["metrics"]["attempts"]["current"] == 0
