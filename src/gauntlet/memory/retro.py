@@ -17,7 +17,7 @@ from itertools import chain, compress
 from pathlib import Path
 from typing import NamedTuple, TypeGuard
 
-from gauntlet.agents.shared import records, roles
+from gauntlet.agents.shared import plan_loop, records, roles
 from gauntlet.core import approvals, caps, config, git_ops, state
 from gauntlet.core.config import Config
 from gauntlet.core.errors import EXIT_OK
@@ -43,6 +43,8 @@ _PART = re.compile(r"^#{3,6}\s*Part\s+(\d+)\b", re.IGNORECASE)
 _ESTIMATE = re.compile(r"Estimated non-test diff:\s*~\s*(\d+)\s*lines", re.IGNORECASE)
 ISSUE_NEXT = "ask the user whether to open a GitHub issue with gh issue create"
 DONE_NEXT = "go on with the delivery; retro has no new issue to propose"
+EPISODES_REL = ".gauntlet/memory/episodes.jsonl"
+MEMORY_NEXT = "commit .gauntlet/memory/episodes.jsonl before pushing"
 CANDIDATES_NEXT = (
     "show the lint-rule candidates to the user and ask which, if any, they approve; "
     "edit no linter config or rule file without that approval"
@@ -78,6 +80,7 @@ class Report:
     candidates: tuple[lint_candidates.Candidate, ...] = ()
     candidate_notes: tuple[str, ...] = ()
     churn_alerts: tuple[repo_memory.ChurnAlert, ...] = ()
+    unmeasured: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -96,6 +99,7 @@ class _Story:
     events: tuple[records.Event, ...]
     approved: approvals.Approvals
     plan_text: str
+    receipts_mode: str = "agent"
 
 
 def _counted(path: str, is_test: Callable[[str], bool]) -> bool:
@@ -201,6 +205,7 @@ def _gather(root: Path, settings: Config, branch: str, part: int) -> _Story:
         _scoped(events, _of_story(everything, names), part),
         _approved(root, names),
         _plan_text(root, names),
+        plan_loop.receipts_mode(root),
     )
 
 
@@ -484,6 +489,20 @@ _CHECKS: tuple[Callable[[_Story], _Found], ...] = (
 )
 
 
+def _clock_unmeasured(clock: state.Clock) -> tuple[str, ...]:
+    missing: list[str] = []
+    if clock.seconds == 0 and not clock.running:
+        missing.append("duration_s")
+    if clock.token_counts == 0:
+        missing.append("tokens")
+    return tuple(missing)
+
+
+def _unmeasured(s: _Story) -> tuple[str, ...]:
+    hooks = ("denials", "failures") if s.receipts_mode == "agent" and not s.events else ()
+    return (*_clock_unmeasured(s.clock), *hooks)
+
+
 def analyze(root: Path, settings: Config, part: int | None = None) -> Report:
     """The retrospective of the part (the plan's first part when None) of HEAD's story."""
     branch, number = story.key(root, part)
@@ -494,7 +513,7 @@ def analyze(root: Path, settings: Config, part: int | None = None) -> Report:
     anomalies = tuple(a for _, al in found for a in al)
     candidates, notes = lint_candidates.rank(root, settings, episodes.read_all(root))
     alerts = repo_memory.churn_alerts_for(root)
-    return Report(branch, number, head, facts, anomalies, candidates, notes, alerts)
+    return Report(branch, number, head, facts, anomalies, candidates, notes, alerts, _unmeasured(s))
 
 
 def signature(anomaly: Anomaly) -> str:
@@ -577,7 +596,7 @@ def _entry(report: Report) -> retro_ledger.RetroEntry:
     keys = tuple(a.key for a in report.anomalies)
     seconds = _number(report.facts, "working_s")
     return retro_ledger.RetroEntry(
-        *where, seconds, *counts, n("escaped_bugs"), n("diff_lines"), keys
+        *where, seconds, *counts, n("escaped_bugs"), n("diff_lines"), keys, report.unmeasured
     )
 
 
@@ -652,11 +671,20 @@ def _json(
     )
 
 
-def _next(issue: Issue | None, report: Report) -> str:
-    """What the orchestrator does next. Lint-rule candidates go to the user, never to a config."""
+def _episodes_dirty(root: Path) -> bool:
+    return EPISODES_REL in git_ops.uncommitted(root)
+
+
+def _base_next(issue: Issue | None, report: Report) -> str:
     if not report.candidates:
         return ISSUE_NEXT if issue else DONE_NEXT
     return f"{ISSUE_NEXT}; {CANDIDATES_NEXT}" if issue else CANDIDATES_NEXT
+
+
+def _next(issue: Issue | None, report: Report, memory_dirty: bool = False) -> str:
+    """What the orchestrator does next. Lint-rule candidates go to the user, never to a config."""
+    base = _base_next(issue, report)
+    return f"{base}; {MEMORY_NEXT}" if memory_dirty else base
 
 
 def run(args: Namespace) -> tuple[int, str]:
@@ -670,7 +698,8 @@ def run(args: Namespace) -> tuple[int, str]:
     trend = retro_ledger.trend(entry, retro_ledger.entries(root))
     retro_ledger.record(root, entry)
     new = _dedup_and_log(root, report, settings.memory.max_repeats)
+    repo_memory.compact(root, branch=report.branch, part=report.part, merge_existing=True)
     issue = format_issue(report, new, trend) if new else None
     out = _json(report, trend, new, issue) if args.json else _text(report, trend, issue)
     print(out, flush=True)
-    return EXIT_OK, _next(issue, report)
+    return EXIT_OK, _next(issue, report, _episodes_dirty(root))

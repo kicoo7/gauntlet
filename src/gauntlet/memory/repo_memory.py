@@ -6,14 +6,14 @@ import json
 import math
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Self, cast
 
 from gauntlet.core import atomic, caps, git_ops, state
 from gauntlet.core.errors import UsageError
 from gauntlet.memory import episodes, story
-from gauntlet.memory.episodes import Entry, Handoff, bad, req_obj
+from gauntlet.memory.episodes import Entry, Episode, Handoff, bad, req_obj
 
 MEMORY_REL = Path(".gauntlet", "memory")
 EPISODES_FILE, LESSONS_FILE, LOCK_FILE = "episodes.jsonl", "lessons.md", "repo-memory.lock"
@@ -159,6 +159,32 @@ def read_compacted(root: Path) -> list[CompactedEpisode]:
     return [_parse_line(ln, f"{path}:{i}") for i, ln in enumerate(lines, 1) if ln.strip()]
 
 
+_BRANCH_TYPES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("fix/", "bugfix/"), "bugfix"),
+    (("refactor/",), "refactor"),
+    (("docs/", "chore/"), "chore"),
+)
+
+
+def infer_task_type(branch: str) -> str:
+    for prefixes, kind in _BRANCH_TYPES:
+        if branch.startswith(prefixes):
+            return kind
+    return "feature"
+
+
+def _find_existing(
+    items: Sequence[CompactedEpisode], branch: str, part: int
+) -> CompactedEpisode | None:
+    return next((x for x in items if (x.branch, x.part) == (branch, part)), None)
+
+
+def _stabilize_at(prev: CompactedEpisode | None, ep: CompactedEpisode) -> CompactedEpisode:
+    if prev is not None and replace(prev, at=None) == replace(ep, at=None):
+        return prev
+    return ep
+
+
 def _replace_or_append(
     items: Sequence[CompactedEpisode], ep: CompactedEpisode
 ) -> list[CompactedEpisode]:
@@ -171,10 +197,12 @@ def _replace_or_append(
 
 def upsert_compacted(root: Path, episode: CompactedEpisode) -> CompactedEpisode:
     with atomic.exclusive(git_ops.state_dir(root) / LOCK_FILE):
-        kept = _replace_or_append(read_compacted(root), episode)
+        items = read_compacted(root)
+        saved = _stabilize_at(_find_existing(items, episode.branch, episode.part), episode)
+        kept = _replace_or_append(items, saved)
         text = "".join(json.dumps(ep.to_dict(), sort_keys=True) + "\n" for ep in kept)
         atomic.write(episodes_file(root), text)
-    return episode
+    return saved
 
 
 def _resolve_target(root: Path, branch: str | None, part: int | None) -> tuple[str, int]:
@@ -207,10 +235,36 @@ def _derive_outcome(items: Sequence[Entry]) -> str:
     return "pass" if (v := handoffs[-1].verdict) in ("approved", "done") else v
 
 
+def _is_retro_proposal(entry: Entry) -> bool:
+    return isinstance(entry, Episode) and (entry.role, entry.task) == ("orchestrator", "retro")
+
+
+def _story_entries(root: Path, branch: str, part: int) -> list[Entry]:
+    return [
+        x
+        for x in episodes.read_all(root)
+        if (x.branch, x.part) == (branch, part) and not _is_retro_proposal(x)
+    ]
+
+
 def _raw_stats(root: Path, branch: str, part: int) -> tuple[int, int, str]:
-    raw = [x for x in episodes.read_all(root) if (x.branch, x.part) == (branch, part)]
+    raw = _story_entries(root, branch, part)
     changes = sum(isinstance(x, Handoff) and x.verdict == "changes" for x in episodes.verified(raw))
     return len(raw), changes, _derive_outcome(raw)
+
+
+def _pick_task_type(prev: CompactedEpisode | None, branch: str, task_type: str | None) -> str:
+    if task_type is not None:
+        return task_type
+    return prev.task_type if prev is not None else infer_task_type(branch)
+
+
+def _pick_curated(
+    prev: CompactedEpisode | None, lessons: Sequence[str], prs: Sequence[int]
+) -> tuple[tuple[str, ...], tuple[int, ...]]:
+    if prev is None:
+        return tuple(lessons), tuple(prs)
+    return tuple(lessons) or prev.lessons, tuple(prs) or prev.prs
 
 
 def compact(
@@ -218,19 +272,21 @@ def compact(
     *,
     branch: str | None = None,
     part: int | None = None,
-    task_type: str = "feature",
+    task_type: str | None = None,
     outcome: str | None = None,
     files: Sequence[str] | None = None,
     lessons: Sequence[str] = (),
     prs: Sequence[int] = (),
+    merge_existing: bool = False,
 ) -> CompactedEpisode:
     b, p = _resolve_target(root, branch, part)
+    prev = _find_existing(read_compacted(root), b, p) if merge_existing else None
     raw_n, changes, derived = _raw_stats(root, b, p)
     fs = _changed_files(root) if files is None else tuple(files)
     oc = derived if outcome is None else outcome
-    ep = CompactedEpisode(
-        b, p, task_type, fs, oc, raw_n, changes, tuple(lessons), tuple(prs), state.now()
-    )
+    tt = _pick_task_type(prev, b, task_type)
+    ls, ps = _pick_curated(prev, lessons, prs)
+    ep = CompactedEpisode(b, p, tt, fs, oc, raw_n, changes, ls, ps, state.now())
     return upsert_compacted(root, ep)
 
 

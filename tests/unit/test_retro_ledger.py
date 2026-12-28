@@ -129,9 +129,9 @@ def test_s8_retro_ledger_records_idempotently_and_computes_trends(
     assert _keys(root)[-1] == (BRANCH, 2, newer)
     assert second["trend"]["priorParts"] == 3
     assert second["trend"]["metrics"]["tokens"] == {
-        "current": 0,
+        "current": None,
         "priorMean": 50_000 / 3,
-        "delta": -50_000 / 3,
+        "delta": None,
     }
     assert _rows(root)[:3] == seeded
 

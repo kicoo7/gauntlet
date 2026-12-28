@@ -401,9 +401,7 @@ def test_s9_retro_cli_drafts_issue_asking_user_and_deduplicates_episodes(
     assert "the Coder used 1200000 tokens, more than coderTokenCap 1000000" in first.out
     assert "run the tax tests — pytest exit 1" in first.out
     assert head[:12] in first.out
-    assert first.next_lines == [
-        "next: ask the user whether to open a GitHub issue with gh issue create"
-    ]
+    assert first.next_lines == [f"next: {retro.ISSUE_NEXT}; {retro.MEMORY_NEXT}"]
     logged = _retro_signatures(root)
     assert len(logged) == 3
     assert all(len(ep.tried) <= episodes.MAX_FIELD for ep in logged)
@@ -423,7 +421,7 @@ def test_s9_retro_cli_drafts_issue_asking_user_and_deduplicates_episodes(
     assert {a["key"] for a in found["anomalies"]} == {"repetition", "token-cap", "tokens-per-line"}
     assert all(len(a["signature"]) <= episodes.MAX_FIELD for a in found["anomalies"])
     assert "3 times" in next(a["message"] for a in found["anomalies"] if a["key"] == "repetition")
-    assert second.next_lines == ["next: go on with the delivery; retro has no new issue to propose"]
+    assert second.next_lines == [f"next: {retro.DONE_NEXT}; {retro.MEMORY_NEXT}"]
     assert len(_retro_signatures(root)) == 3
     assert not marker.exists()
 
@@ -439,9 +437,7 @@ def test_s9_retro_cli_drafts_issue_asking_user_and_deduplicates_episodes(
     assert other.code == 0
     assert "title: Harness retro: timebox on feat/other part 1" in other.out
     assert "coderTokenCap" in other.out
-    assert other.next_lines == [
-        "next: ask the user whether to open a GitHub issue with gh issue create"
-    ]
+    assert other.next_lines == [f"next: {retro.ISSUE_NEXT}; {retro.MEMORY_NEXT}"]
     logged = _retro_signatures(root)
     assert len(logged) == 4
     assert [ep.branch for ep in logged].count(OTHER) == 1
@@ -539,7 +535,7 @@ def test_clean_part_passes_and_proposes_no_issue(
     assert text.out.splitlines()[0] == "PASS retro: no anomalies"
     assert "trend: no prior story parts in retro.jsonl yet" in text.out
     assert "issue" not in text.out
-    assert text.next_lines == ["next: go on with the delivery; retro has no new issue to propose"]
+    assert text.next_lines == [f"next: {retro.DONE_NEXT}; {retro.MEMORY_NEXT}"]
     assert (found["branch"], found["part"], found["head"]) == (BRANCH, 1, head)
     assert found["anomalies"] == [] and found["newAnomalies"] == []
     assert found["issue"] is None
@@ -573,7 +569,7 @@ def test_one_run_proposes_each_signature_once(
     assert "every anomaly was proposed before by a retro of this repository" in again.out
     assert "title:" not in again.out
     assert "metric 10 subagent-crash: coder a-1 started and never stopped" in again.out
-    assert again.next_lines == ["next: go on with the delivery; retro has no new issue to propose"]
+    assert again.next_lines == [f"next: {retro.DONE_NEXT}; {retro.MEMORY_NEXT}"]
     assert len(_retro_signatures(root)) == 1
 
 
