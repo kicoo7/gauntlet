@@ -118,10 +118,12 @@ def _tail_base(root: Path, base: str, head: str) -> str:
 
 
 def _tail_chain(root: Path, code_head: str, head: str) -> tuple[str, ...]:
+    if not head:
+        return ()
     if not code_head or code_head == head:
-        return (head,) if head else ()
+        return (head,)
     out = git_ops.try_git("rev-list", f"{code_head}..{head}", cwd=root) or ""
-    return (*[ln for ln in out.splitlines() if ln], code_head)
+    return (*out.splitlines(), code_head)
 
 
 def _curated(
@@ -137,9 +139,7 @@ def _curated(
 
 def _curated_error(root: Path, anchor: str, branch: str, part: int) -> str | None:
     head_rows = repo_memory.read_compacted(root)
-    if not any((r.branch, r.part) == (branch, part) for r in head_rows):
-        return None
-    raw = git_ops.try_git("show", f"{anchor}:{memory_check.EPISODES}", cwd=root) or ""
+    raw = git_ops.try_git("show", f"{anchor}:{memory_check.EPISODES}", cwd=root)
     prev_rows = repo_memory.parse_compacted(raw, anchor) if raw else []
     if _curated(head_rows, branch, part) != _curated(prev_rows, branch, part):
         return "episodes-only tail commit altered curated lessons, prs, or task_type"
