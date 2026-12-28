@@ -94,31 +94,21 @@ def _read(path: Path) -> dict[str, dict[str, GateRun]]:
 
 
 _EPISODES_PATH = ".gauntlet/memory/episodes.jsonl"
-_FILE_MODES = (["100644"], ["100755"])
+_DIFF_OPTS = ("diff-tree", "-r", "--no-renames", "--ignore-submodules=none", "--raw", "-z")
 
 
 def _is_regular_episodes_diff(out: str) -> bool:
     parts = out.rstrip("\0").split("\0")
-    return len(parts) == 2 and parts[1] == _EPISODES_PATH and parts[0].split()[1:2] in _FILE_MODES
+    return (
+        len(parts) == 2
+        and parts[1] == _EPISODES_PATH
+        and parts[0].split()[1:2] in (["100644"], ["100755"])
+    )
 
 
 def _is_episodes_tail_advance(root: Path, older: str, newer: str) -> bool:
     is_anc = git_ops.try_git("merge-base", "--is-ancestor", older, newer, cwd=root) is not None
-    out = (
-        git_ops.try_git(
-            "diff-tree",
-            "-r",
-            "--no-renames",
-            "--ignore-submodules=none",
-            "--raw",
-            "-z",
-            older,
-            newer,
-            cwd=root,
-        )
-        if is_anc
-        else None
-    )
+    out = git_ops.try_git(*_DIFF_OPTS, older, newer, cwd=root) if is_anc else None
     return bool(out) and _is_regular_episodes_diff(out)
 
 

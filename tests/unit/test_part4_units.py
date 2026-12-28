@@ -318,3 +318,58 @@ def test_contracts_agent_mode_multi_tail_merge_and_base_stop(
     h_merge = js_repo.head()
     assert contracts.pushed_part(js_repo.root, h_merge) is None
     assert contracts.review_receipt(replace(ev_h3, gate_pass=None)).status == "fail"
+
+
+def test_gate_runs_rejects_symlink_rename_and_empty_tail_commits(js_repo: Repo) -> None:
+    js_repo.story_branch(BRANCH)
+    base = js_repo.git("merge-base", "HEAD", "origin/main").strip()
+    js_repo.write("src/tax.ts", "export const tax = 1;\n")
+    h1 = js_repo.commit("Add tax")
+    h1_pass = GateRun(BRANCH, 1, h1, 100.0, fast=False, base=base)
+
+    # Symlink episodes.jsonl (mode 120000) overwrites H1 pass.
+    gate_runs.record_pass(js_repo.root, h1_pass)
+    ep_file = js_repo.root / ".gauntlet" / "memory" / "episodes.jsonl"
+    ep_file.parent.mkdir(parents=True, exist_ok=True)
+    ep_file.symlink_to("../../README.md")
+    js_repo.git("add", "--", ".gauntlet/memory/episodes.jsonl")
+    js_repo.git(
+        "commit", "--only", "-m", "Symlink episodes", "--", ".gauntlet/memory/episodes.jsonl"
+    )
+    h_sym = js_repo.head()
+    sym_run = GateRun(BRANCH, 1, h_sym, 110.0, fast=False, base=base)
+    gate_runs.record_pass(js_repo.root, sym_run)
+    assert gate_runs.last_pass(js_repo.root, BRANCH, 1) == sym_run
+
+    # Rename README.md -> episodes.jsonl overwrites H1 pass (--no-renames).
+    js_repo.git("reset", "--hard", h1)
+    gate_runs.record_pass(js_repo.root, h1_pass)
+    ep_file.parent.mkdir(parents=True, exist_ok=True)
+    js_repo.git("mv", "README.md", ".gauntlet/memory/episodes.jsonl")
+    h_mv = js_repo.commit("Rename to episodes")
+    mv_run = GateRun(BRANCH, 1, h_mv, 120.0, fast=False, base=base)
+    gate_runs.record_pass(js_repo.root, mv_run)
+    assert gate_runs.last_pass(js_repo.root, BRANCH, 1) == mv_run
+
+    # Empty commit overwrites H1 pass.
+    js_repo.git("reset", "--hard", h1)
+    gate_runs.record_pass(js_repo.root, h1_pass)
+    js_repo.git("commit", "--allow-empty", "-m", "Empty tail")
+    h_empty = js_repo.head()
+    empty_run = GateRun(BRANCH, 1, h_empty, 130.0, fast=False, base=base)
+    gate_runs.record_pass(js_repo.root, empty_run)
+    assert gate_runs.last_pass(js_repo.root, BRANCH, 1) == empty_run
+
+
+def test_contracts_tail_base_stops_at_episodes_only_base_commit(js_repo: Repo) -> None:
+    # Make origin/main itself end in an episodes-only commit so base is episodes-only.
+    js_repo.write(".gauntlet/memory/episodes.jsonl", _ep_row(branch="feat/prev"))
+    ep_base = js_repo.commit("Seed episodes on main")
+    js_repo.git("push", "origin", "main")
+    js_repo.story_branch(BRANCH)
+
+    # _tail_base must stop at ep_base and never walk past base.
+    assert contracts.pushed_part(js_repo.root, ep_base) is None
+    ev = contracts.evidence(js_repo.root, 1, ep_base)
+    assert ev.code_head == ep_base
+    assert ev.tail_error is None

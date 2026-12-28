@@ -87,15 +87,14 @@ class RetroEntry:
     def to_dict(self) -> dict[str, object]:
         where = {"v": 1, "at": self.at, "branch": self.branch, "part": self.part, "head": self.head}
         counts = {name: self.metrics()[key] for key, name in _COUNTS}
-        row: dict[str, object] = {
+        extra = {"unmeasured": list(self.unmeasured)} if self.unmeasured else {}
+        return {
             **where,
             "durationS": self.duration_s,
             **counts,
             "anomalies": list(self.anomalies),
+            **extra,
         }
-        if self.unmeasured:
-            row["unmeasured"] = list(self.unmeasured)
-        return row
 
     @classmethod
     def from_dict(cls, value: object, w: str) -> Self:

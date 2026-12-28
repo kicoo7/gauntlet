@@ -159,7 +159,7 @@ def read_compacted(root: Path) -> list[CompactedEpisode]:
     return [_parse_line(ln, f"{path}:{i}") for i, ln in enumerate(lines, 1) if ln.strip()]
 
 
-_BRANCH_TYPES: tuple[tuple[tuple[str, ...], str], ...] = (
+_BRANCH_TYPES = (
     (("fix/", "bugfix/"), "bugfix"),
     (("refactor/",), "refactor"),
     (("docs/", "chore/"), "chore"),
@@ -167,10 +167,9 @@ _BRANCH_TYPES: tuple[tuple[tuple[str, ...], str], ...] = (
 
 
 def infer_task_type(branch: str) -> str:
-    for prefixes, kind in _BRANCH_TYPES:
-        if branch.startswith(prefixes):
-            return kind
-    return "feature"
+    return next(
+        (kind for prefixes, kind in _BRANCH_TYPES if branch.startswith(prefixes)), "feature"
+    )
 
 
 def _find_existing(
@@ -180,9 +179,7 @@ def _find_existing(
 
 
 def _stabilize_at(prev: CompactedEpisode | None, ep: CompactedEpisode) -> CompactedEpisode:
-    if prev is not None and replace(prev, at=None) == replace(ep, at=None):
-        return prev
-    return ep
+    return prev if prev is not None and replace(prev, at=None) == replace(ep, at=None) else ep
 
 
 def _replace_or_append(
