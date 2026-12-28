@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from gauntlet.core import config, git_ops
@@ -233,6 +235,8 @@ def test_is_gate_failure_and_log_gate_failure_edge_cases(
     logged = episodes.read_all(root)[-1]
     assert isinstance(logged, Episode)
     assert logged.reason == "line1 line2"
+    raw_line = episodes.store_file(root).read_text(encoding="utf-8").splitlines()[-1]
+    assert raw_line == json.dumps(logged.to_dict(), sort_keys=True)
 
     # Distinct part, branch, head, and check set each log separately; long fields truncate cleanly.
     long_names = tuple(f"check-{i:03d}" for i in range(60))
