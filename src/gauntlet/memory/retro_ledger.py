@@ -51,10 +51,6 @@ def _str_list(v: object, k: str, w: str) -> tuple[str, ...]:
     return tuple(cast(list[str], v))
 
 
-def _unmeasured(o: Mapping[str, object], w: str) -> tuple[str, ...]:
-    return _str_list(o["unmeasured"], "unmeasured", w) if "unmeasured" in o else ()
-
-
 @dataclass(frozen=True)
 class RetroEntry:
     """What one retro measured for one part at one commit, with the keys of its anomalies."""
@@ -81,13 +77,9 @@ class RetroEntry:
     def to_dict(self) -> dict[str, object]:
         where = {"v": 1, "at": self.at, "branch": self.branch, "part": self.part, "head": self.head}
         counts = {name: self.metrics()[key] for key, name in _COUNTS}
-        out: dict[str, object] = {
-            **where,
-            "durationS": self.duration_s,
-            **counts,
-            "anomalies": list(self.anomalies),
-        }
-        return {**out, "unmeasured": list(self.unmeasured)} if self.unmeasured else out
+        extra = {"unmeasured": list(self.unmeasured)} if self.unmeasured else {}
+        base = {**where, "durationS": self.duration_s, **counts}
+        return {**base, "anomalies": list(self.anomalies), **extra}
 
     @classmethod
     def from_dict(cls, value: object, w: str) -> Self:
@@ -100,7 +92,7 @@ class RetroEntry:
             head,
             seconds,
             anomalies=_str_list(o.get("anomalies"), "anomalies", w),
-            unmeasured=_unmeasured(o, w),
+            unmeasured=_str_list(o["unmeasured"], "unmeasured", w) if "unmeasured" in o else (),
             **counts,
         )
 

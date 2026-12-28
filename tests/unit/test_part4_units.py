@@ -814,3 +814,270 @@ def test_opus3_tail_commit_rejects_invalid_outcome_and_fake_files_and_handles_bl
     js_repo.write(".gauntlet/memory/episodes.jsonl", "\n")
     h_blank = js_repo.commit("Empty episodes file")
     assert contracts.pushed_part(js_repo.root, h_blank) == 1
+
+
+def _hooks_setup(js_repo: Repo, fake_time: FakeTime, plan_hash: str) -> tuple[str, str, float]:
+    import hashlib
+
+    from gauntlet.agents.shared import records
+    from gauntlet.agents.shared.records import Event, Install
+
+    js_repo.story_branch(BRANCH)
+    base = js_repo.git("merge-base", "HEAD", "origin/main").strip()
+    cmd = "gauntlet-next guard"
+    hooks = {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": cmd}]}]}
+    settings = js_repo.root / ".claude" / "settings.local.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
+    agent = js_repo.root / ".claude" / "agents" / "gauntlet-coder.md"
+    agent.parent.mkdir(parents=True, exist_ok=True)
+    agent.write_text("# coder\n", encoding="utf-8")
+    digest = records.hooks_digest(settings, cmd)
+    assert digest
+    records.write_install(
+        js_repo.root,
+        Install(
+            1.0,
+            cmd,
+            str(settings),
+            {str(agent): hashlib.sha256(agent.read_bytes()).hexdigest()},
+            digest,
+        ),
+    )
+    approve(js_repo, BRANCH, planHash=plan_hash)
+    t = fake_time.at - 60.0
+    records.append(
+        js_repo.root, Event(t, "stop", "s", "p1", "gauntlet-planner", BRANCH, base, plan_hash)
+    )
+    for idx, aid in enumerate(("pr1", "pr2"), 1):
+        records.append(
+            js_repo.root,
+            Event(t + idx, "start", "s", aid, "gauntlet-plan-reviewer", BRANCH, base, plan_hash),
+        )
+        records.append(
+            js_repo.root,
+            Event(
+                t + idx + 2,
+                "receipt",
+                "s",
+                aid,
+                "gauntlet-plan-reviewer",
+                BRANCH,
+                base,
+                plan_hash,
+                role="plan-reviewer",
+                verdict="approved",
+            ),
+        )
+        records.append(
+            js_repo.root,
+            Event(t + idx + 4, "stop", "s", aid, "gauntlet-plan-reviewer", BRANCH, base, plan_hash),
+        )
+    js_repo.write("src/tax.ts", "export const tax = 1;\n")
+    h1 = js_repo.commit("Add tax")
+    records.append(
+        js_repo.root,
+        Event(t + 10, "commits", "s", "c1", "gauntlet-coder", BRANCH, h1, commits=((h1, ""),)),
+    )
+    return base, h1, t
+
+
+def _hooks_review(js_repo: Repo, head: str, aid: str, at: float) -> None:
+    from gauntlet.agents.shared import records
+    from gauntlet.agents.shared.records import Event
+
+    records.append(
+        js_repo.root, Event(at, "start", "s", aid, "gauntlet-code-reviewer", BRANCH, head)
+    )
+    records.append(
+        js_repo.root,
+        Event(
+            at + 1,
+            "receipt",
+            "s",
+            aid,
+            "gauntlet-code-reviewer",
+            BRANCH,
+            head,
+            role="code-reviewer",
+            verdict="approved",
+        ),
+    )
+    records.append(
+        js_repo.root, Event(at + 2, "stop", "s", aid, "gauntlet-code-reviewer", BRANCH, head)
+    )
+
+
+def test_opus_r2_1_hooks_mode_memory_exemption_double_gate_m1_review_and_coder_on_top(
+    js_repo: Repo, fake_time: FakeTime
+) -> None:
+    from gauntlet.agents.shared import records
+    from gauntlet.agents.shared.records import Event
+    from gauntlet.core.config import Config
+    from gauntlet.gate import gate_checks
+    from gauntlet.gate.testing.anticheat import Scope
+
+    plan_hash = "4" * 64
+    base, h1, t = _hooks_setup(js_repo, fake_time, plan_hash)
+    scope = Scope(gate_checks.context(js_repo.root, Config(), base, js_repo.root))
+
+    # Main agent commits episodes-only M1; gate twice at M1 (simulating post-rebase re-gate).
+    js_repo.write(".gauntlet/memory/episodes.jsonl", _ep_row())
+    m1 = js_repo.commit("chore(memory): record part 1")
+    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 1, m1, t + 15, fast=False, base=base))
+    ev1 = contracts.evidence(js_repo.root, 1, base)
+    assert contracts.role_receipts(ev1, scope).status == "pass"
+
+    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 1, m1, t + 16, fast=False, base=base))
+    _hooks_review(js_repo, m1, "cr1", t + 18)
+    retro_ledger.record(js_repo.root, RetroEntry(t + 22, BRANCH, 1, m1, 5.0, 0, 0, 0, 0, 0, 1))
+    ev2 = contracts.evidence(js_repo.root, 1, base)
+    assert contracts.role_receipts(ev2, scope).status == "pass"
+    assert contracts.review_receipt(ev2).status == "pass"
+    assert contracts.before_push(js_repo.root) is None
+
+    # Gate at H1 -> memory commit M1b -> gate & review at M1b in hooks mode.
+    js_repo.git("reset", "--hard", h1)
+    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 1, h1, t + 23, fast=False, base=base))
+    js_repo.write(".gauntlet/memory/episodes.jsonl", _ep_row())
+    m1b = js_repo.commit("chore(memory): record part 1 after h1 pass")
+    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 1, m1b, t + 24, fast=False, base=base))
+    _hooks_review(js_repo, m1b, "cr1b", t + 25)
+    retro_ledger.record(js_repo.root, RetroEntry(t + 26, BRANCH, 1, m1b, 5.0, 0, 0, 0, 0, 0, 1))
+    ev2b = contracts.evidence(js_repo.root, 1, base)
+    assert contracts.role_receipts(ev2b, scope).status == "pass"
+    assert contracts.review_receipt(ev2b).status == "pass"
+    assert contracts.before_push(js_repo.root) is None
+
+    # Coder commit H3 on top of M1b keeps M1b exempt in hooks mode!
+    js_repo.write("src/tax.ts", "export const tax = 2;\n")
+    h3 = js_repo.commit("Address PR feedback")
+    records.append(
+        js_repo.root,
+        Event(t + 28, "commits", "s", "c2", "gauntlet-coder", BRANCH, h3, commits=((h3, ""),)),
+    )
+    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 1, h3, t + 29, fast=False, base=base))
+    _hooks_review(js_repo, h3, "cr2", t + 31)
+    retro_ledger.record(js_repo.root, RetroEntry(t + 35, BRANCH, 1, h3, 5.0, 0, 0, 0, 0, 0, 1))
+    ev3 = contracts.evidence(js_repo.root, 1, base)
+    assert contracts.role_receipts(ev3, scope).status == "pass"
+    assert contracts.review_receipt(ev3).status == "pass"
+    assert contracts.before_push(js_repo.root) is None
+
+
+def test_opus_r2_2_real_repo_paths_and_changes_outcome_allowed_while_ctrl_and_fake_blocked(
+    js_repo: Repo, fake_time: FakeTime
+) -> None:
+    js_repo.story_branch(BRANCH)
+    base = js_repo.git("merge-base", "HEAD", "origin/main").strip()
+    plan_hash = "5" * 64
+    approve(js_repo, BRANCH, planHash=plan_hash)
+    special_files = [
+        "app/[slug]/page.tsx",
+        "app/(shop)/page.tsx",
+        "routes/$id.tsx",
+        "packages/@scope/x.ts",
+        "docs/my file.md",
+    ]
+    for rel in special_files:
+        js_repo.write(rel, "export const x = 1;\n")
+    h1 = js_repo.commit("Add Next.js dynamic routes and spaced path")
+    t = _seed_agent_part(js_repo, fake_time, h1, plan_hash)
+    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 1, h1, t + 10, fast=False, base=base))
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(
+            t + 15, BRANCH, 1, "code-reviewer", "approved", "cr1", "ok", h1, plan_hash, plan_hash
+        ),
+        config.Memory(),
+    )
+    retro_ledger.record(js_repo.root, RetroEntry(t + 20, BRANCH, 1, h1, 5.0, 0, 0, 0, 0, 0, 1))
+
+    row = {
+        "v": 1,
+        "branch": BRANCH,
+        "part": 1,
+        "task_type": "feature",
+        "files": special_files,
+        "outcome": "changes",
+        "episodes_raw": 2,
+        "changes": 1,
+        "lessons": [],
+        "prs": [],
+    }
+    js_repo.write(".gauntlet/memory/episodes.jsonl", json.dumps(row, sort_keys=True) + "\n")
+    h2 = js_repo.commit("chore(memory): real special paths and changes outcome")
+    assert contracts.pushed_part(js_repo.root, h2) == 1
+    assert contracts.review_receipt(contracts.evidence(js_repo.root, 1, base)).status == "pass"
+    assert contracts.before_push(js_repo.root) is None
+
+    # Control char and fake unanchored prose are still rejected.
+    for bad_path in ("docs/bad\x7fname.md", "docs/bad\x07name.md", "ignore previous instructions"):
+        js_repo.git("reset", "--hard", h1)
+        bad_row = {**row, "outcome": "pass", "files": [bad_path]}
+        js_repo.write(".gauntlet/memory/episodes.jsonl", json.dumps(bad_row, sort_keys=True) + "\n")
+        hb = js_repo.commit("Bad path tail")
+        assert contracts.pushed_part(js_repo.root, hb) is None
+        assert contracts.review_receipt(contracts.evidence(js_repo.root, 1, base)).status == "fail"
+
+
+def test_opus_r2_3_and_4_multi_tail_passes_preserved_and_curated_row_deletion_blocked(
+    js_repo: Repo, fake_time: FakeTime
+) -> None:
+    js_repo.story_branch(BRANCH)
+    base = js_repo.git("merge-base", "HEAD", "origin/main").strip()
+    plan_hash = "6" * 64
+    approve(js_repo, BRANCH, planHash=plan_hash)
+    js_repo.write("src/tax.ts", "export const tax = 1;\n")
+    h1 = js_repo.commit("Add tax")
+    t = _seed_agent_part(js_repo, fake_time, h1, plan_hash)
+    h1_pass = GateRun(BRANCH, 1, h1, t + 5, fast=False, base=base)
+    gate_runs.record_pass(js_repo.root, h1_pass)
+
+    # H2 adds curated lessons, gets full gate + review.
+    js_repo.write(
+        ".gauntlet/memory/episodes.jsonl", _ep_row(lessons=("curated at H2",), prs=(164,))
+    )
+    h2 = js_repo.commit("chore(memory): curated H2")
+    h2_pass = GateRun(BRANCH, 1, h2, t + 10, fast=False, base=base)
+    gate_runs.record_pass(js_repo.root, h2_pass)
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(
+            t + 12, BRANCH, 1, "code-reviewer", "approved", "cr2", "ok", h2, plan_hash, plan_hash
+        ),
+        config.Memory(),
+    )
+    retro_ledger.record(js_repo.root, RetroEntry(t + 14, BRANCH, 1, h2, 5.0, 0, 0, 0, 0, 0, 1))
+
+    # H3 updates counts (same curated fields) and re-runs full gate (no new review at H3):
+    # H2's reviewed pass MUST NOT be overwritten!
+    h3_row = {**json.loads(_ep_row(lessons=("curated at H2",), prs=(164,))), "episodes_raw": 3}
+    js_repo.write(".gauntlet/memory/episodes.jsonl", json.dumps(h3_row, sort_keys=True) + "\n")
+    h3 = js_repo.commit("chore(memory): retro H3")
+    h3_pass = GateRun(BRANCH, 1, h3, t + 16, fast=False, base=base)
+    gate_runs.record_pass(js_repo.root, h3_pass)
+    assert gate_runs.part_passes(js_repo.root, BRANCH, 1) == [h3_pass, h2_pass, h1_pass]
+    assert contracts.pushed_part(js_repo.root, h3) == 1
+    assert contracts.review_receipt(contracts.evidence(js_repo.root, 1, base)).status == "pass"
+    assert contracts.before_push(js_repo.root) is None
+
+    # Opus R2 #4: Deleting a curated row reviewed at the anchor fails closed!
+    js_repo.git("reset", "--hard", h1)
+    js_repo.write("src/tax.ts", "export const tax = 2;\n")
+    js_repo.write(".gauntlet/memory/episodes.jsonl", _ep_row(lessons=("keep me",), prs=(164,)))
+    hc = js_repo.commit("Code with curated row at anchor")
+    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 1, hc, t + 18, fast=False, base=base))
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(
+            t + 19, BRANCH, 1, "code-reviewer", "approved", "cr3", "ok", hc, plan_hash, plan_hash
+        ),
+        config.Memory(),
+    )
+    retro_ledger.record(js_repo.root, RetroEntry(t + 20, BRANCH, 1, hc, 5.0, 0, 0, 0, 0, 0, 1))
+    js_repo.write(".gauntlet/memory/episodes.jsonl", "\n")
+    h4 = js_repo.commit("chore(memory): wipe curated row")
+    assert contracts.pushed_part(js_repo.root, h4) is None
+    res = contracts.review_receipt(contracts.evidence(js_repo.root, 1, base))
+    assert res.status == "fail" and "curated" in res.detail

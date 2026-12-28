@@ -104,6 +104,12 @@ def _write(path: Path, data: dict[str, dict[str, GateRun]]) -> None:
     atomic.write(path, json.dumps(out, indent=2) + "\n")
 
 
+def _reset_part(runs: dict[str, GateRun], run: GateRun) -> None:
+    for k in [k for k in runs if k.startswith(f"{run.part}:")]:
+        del runs[k]
+    runs[str(run.part)] = run
+
+
 def record_pass(root: Path, run: GateRun) -> None:
     path = git_ops.state_dir(root) / RUNS_FILE
     with atomic.exclusive(path.with_name(LOCK_FILE)):
@@ -112,11 +118,10 @@ def record_pass(root: Path, run: GateRun) -> None:
         prev = runs.get(str(run.part))
         if prev is not None and not prev.fast and _keeps_full(root, prev, run):
             if not run.fast:
-                runs[f"{run.part}:latest"] = run
+                runs[f"{run.part}:{run.head}"] = run
                 _write(path, data)
             return
-        runs[str(run.part)] = run
-        runs.pop(f"{run.part}:latest", None)
+        _reset_part(runs, run)
         _write(path, data)
 
 
@@ -154,9 +159,6 @@ def passes(root: Path, branch: str) -> list[GateRun]:
     return sorted(ps.values(), key=lambda r: r.part)
 
 
-def part_passes(root: Path, branch: str, part: int) -> list[GateRun]:
-    if not branch:
-        return []
-    return sorted(
-        (r for r in passes(root, branch) if r.part == part), key=lambda r: r.at, reverse=True
-    )
+def part_passes(root: Path, b: str, p: int) -> list[GateRun]:
+    rs = (r for r in passes(root, b) if r.part == p) if b else ()
+    return sorted(rs, key=lambda r: r.at, reverse=True)
