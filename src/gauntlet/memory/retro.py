@@ -682,7 +682,7 @@ def _base_next(issue: Issue | None, report: Report) -> str:
     return f"{ISSUE_NEXT}; {CANDIDATES_NEXT}" if issue else CANDIDATES_NEXT
 
 
-def _next(issue: Issue | None, report: Report, memory_dirty: bool = False) -> str:
+def _next(issue: Issue | None, report: Report, memory_dirty: bool) -> str:
     """What the orchestrator does next. Lint-rule candidates go to the user, never to a config."""
     base = _base_next(issue, report)
     return f"{base}; {MEMORY_NEXT}" if memory_dirty else base
@@ -712,5 +712,5 @@ def run(args: Namespace) -> tuple[int, str]:
     out = _json(report, trend, new, issue) if args.json else _text(report, trend, issue)
     print(out, flush=True)
     if warn is not None:
-        print(warn, file=sys.stderr, flush=True)
+        print(warn, file=sys.stderr)
     return EXIT_OK, _next(issue, report, warn is None and _episodes_dirty(root))

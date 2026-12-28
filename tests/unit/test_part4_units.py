@@ -543,3 +543,79 @@ def test_fable4_retro_still_prints_report_when_compaction_fails_on_corrupt_episo
     assert "PASS retro: no anomalies" in captured.out
     assert "warning: could not compact .gauntlet/memory/episodes.jsonl" in captured.err
     assert ".gauntlet/memory/episodes.jsonl" not in next_step
+
+
+def test_tail_secret_in_files_fails_secrets_check_even_when_curated_fields_unchanged(
+    js_repo: Repo,
+) -> None:
+    from gauntlet.core.config import Memory
+    from tests.stories import SAMPLES, approve
+
+    js_repo.story_branch(BRANCH)
+    base = js_repo.git("merge-base", "HEAD", "origin/main").strip()
+    js_repo.write("src/tax.ts", "export const tax = 1;\n")
+    h1 = js_repo.commit("Add tax")
+    plan_hash = "d" * 64
+    approve(js_repo, BRANCH, planHash=plan_hash)
+    mem = Memory()
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(10.0, BRANCH, 1, "planner", "done", "p1", "plan", h1, plan_hash, None),
+        mem,
+    )
+    for sid in ("r1", "r2"):
+        episodes.add_handoff(
+            js_repo.root,
+            Handoff(20.0, BRANCH, 1, "plan-reviewer", "approved", sid, "ok", h1, plan_hash, None),
+            mem,
+        )
+    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 1, h1, 30.0, fast=False, base=base))
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(
+            40.0, BRANCH, 1, "code-reviewer", "approved", "cr1", "ok", h1, plan_hash, plan_hash
+        ),
+        mem,
+    )
+
+    secret_row = json.dumps(
+        {
+            "v": 1,
+            "branch": BRANCH,
+            "part": 1,
+            "task_type": "feature",
+            "files": [SAMPLES["github-token"]],
+            "outcome": "pass",
+            "episodes_raw": 1,
+            "changes": 0,
+            "lessons": [],
+            "prs": [],
+        },
+        sort_keys=True,
+    )
+    js_repo.write(".gauntlet/memory/episodes.jsonl", secret_row + "\n")
+    js_repo.git("add", "--", ".gauntlet/memory/episodes.jsonl")
+    js_repo.git(
+        "commit", "--only", "-m", "chore: secret in files", "--", ".gauntlet/memory/episodes.jsonl"
+    )
+    ev = contracts.evidence(js_repo.root, 1, base)
+    res = contracts.review_receipt(ev)
+    assert res.status == "fail" and "secrets" in res.detail
+
+
+def test_repo_memory_compact_default_overwrites_curated_fields_unless_merge_existing(
+    python_repo: Repo,
+) -> None:
+    python_repo.story_branch(BRANCH)
+    repo_memory.compact(
+        python_repo.root,
+        branch=BRANCH,
+        part=1,
+        task_type="refactor",
+        lessons=("keep-me",),
+        prs=(99,),
+    )
+    overwritten = repo_memory.compact(python_repo.root, branch=BRANCH, part=1)
+    assert overwritten.lessons == ()
+    assert overwritten.prs == ()
+    assert overwritten.task_type == "feature"

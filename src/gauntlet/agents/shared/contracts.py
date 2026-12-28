@@ -120,7 +120,7 @@ def _tail_base(root: Path, base: str, head: str) -> str:
 def _tail_chain(root: Path, code_head: str, head: str) -> tuple[str, ...]:
     if not head:
         return ()
-    if not code_head or code_head == head:
+    if code_head == head:
         return (head,)
     out = git_ops.try_git("rev-list", f"{code_head}..{head}", cwd=root) or ""
     return (*out.splitlines(), code_head)
