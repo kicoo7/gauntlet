@@ -230,13 +230,17 @@ def _derive_outcome(items: Sequence[Entry]) -> str:
     return "pass" if (v := handoffs[-1].verdict) in ("approved", "done") else v
 
 
+def _is_ignored_episode(x: Entry) -> bool:
+    return (
+        isinstance(x, Episode) and (x.role, x.task) == ("orchestrator", "retro")
+    ) or episodes.is_gate_failure(x)
+
+
 def _story_entries(root: Path, b: str, p: int) -> list[Entry]:
-    skip = ("orchestrator", "retro")
     return [
         x
         for x in episodes.read_all(root)
-        if (x.branch, x.part) == (b, p)
-        and not (isinstance(x, Episode) and (x.role, x.task) == skip)
+        if (x.branch, x.part) == (b, p) and not _is_ignored_episode(x)
     ]
 
 
