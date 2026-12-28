@@ -3,11 +3,12 @@ import json
 import math
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Self, cast
+from typing import Self, TypeGuard, cast
 
-from gauntlet.core import atomic, git_ops, spike
+from gauntlet.core import atomic, git_ops, spike, state
 from gauntlet.core.config import Memory
 from gauntlet.core.errors import UsageError
 
@@ -227,6 +228,40 @@ def add_episode(root: Path, episode: Episode, max_repeats: int) -> None:
         _check_repeat(root, episode, max_repeats)
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(episode.to_dict(), sort_keys=True) + "\n")
+
+
+def is_gate_failure(entry: Entry) -> TypeGuard[Episode]:
+    return isinstance(entry, Episode) and (entry.role, entry.task, entry.outcome) == (
+        "coder",
+        "gate",
+        "fail",
+    )
+
+
+def _has_gate_failure(items: Sequence[Entry], key: tuple[str, int, str, str]) -> bool:
+    return any(is_gate_failure(x) and (x.branch, x.part, x.head, x.tried) == key for x in items)
+
+
+def log_gate_failure(
+    root: Path,
+    branch: str,
+    part: int,
+    head: str,
+    failed_names: Sequence[str],
+    reason: str,
+) -> None:
+    if not failed_names:
+        return
+    tried = f"gate failed: {', '.join(failed_names)}"[:MAX_FIELD]
+    why = " ".join(reason.split())[:MAX_FIELD]
+    ep = Episode(state.now(), branch, part, "coder", "gate", tried, "fail", why, head)
+    key = (branch, part, head, tried)
+    with suppress(UsageError, OSError):
+        path = store_file(root)
+        with atomic.exclusive(path.with_name(LOCK_FILE)):
+            if not _has_gate_failure(read_all(root), key):
+                with path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(ep.to_dict(), sort_keys=True) + "\n")
 
 
 def plan_rounds(entries: Iterable[Entry], branch: str, cycle: str | None) -> list[list[Handoff]]:

@@ -1,12 +1,14 @@
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Self, cast
 
 from gauntlet.core import atomic, git_ops, state
-from gauntlet.memory import repo_memory, story
+from gauntlet.core.errors import UsageError
+from gauntlet.memory import episodes, repo_memory, story
 from gauntlet.memory.episodes import bad, req_num, req_obj, req_part, req_str
 
 RUNS_FILE, LOCK_FILE = "gate-runs.json", "gate-runs.lock"
@@ -148,6 +150,28 @@ def maybe_record(
             base,
         )
         record_pass(root, run)
+
+
+def _skip_failure(only: str | None, ci: bool, failed_names: Sequence[str]) -> bool:
+    return bool(only or ci or not failed_names)
+
+
+def maybe_record_failure(
+    root: Path,
+    only: str | None,
+    part: int | None,
+    failed_names: Sequence[str],
+    reason: str,
+    *,
+    ci: bool = False,
+) -> None:
+    if _skip_failure(only, ci, failed_names) or not git_ops.current_branch(root):
+        return
+    if not (h := git_ops.try_git("rev-parse", "HEAD", cwd=root)):
+        return
+    with suppress(UsageError, OSError):
+        branch, number = story.key(root, part)
+        episodes.log_gate_failure(root, branch, number, h.strip(), failed_names, reason)
 
 
 def last_pass(root: Path, branch: str, part: int) -> GateRun | None:

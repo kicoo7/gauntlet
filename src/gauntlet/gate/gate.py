@@ -426,8 +426,8 @@ def _verdict(
 class Options(NamedTuple):
     """How one gate run was asked for. `base_ref` moves the comparison to where HEAD left that
     ref, `only` names the one check to run, `fresh_baseline` measures the base commit again
-    instead of reading its cached baseline, `part` names the part of the plan to check and
-    `fast` leaves out the slow checks."""
+    instead of reading its cached baseline, `part` names the part of the plan to check,
+    `fast` leaves out the slow checks and `ci` runs read-only without recording runs."""
 
     base_ref: str | None = None
     only: str | None = None
@@ -435,6 +435,7 @@ class Options(NamedTuple):
     fresh_baseline: bool = False
     part: int | None = None
     fast: bool = False
+    ci: bool = False
 
 
 def _reads_baseline(name: str, settings: Config) -> bool:
@@ -659,6 +660,32 @@ def _run_checks(run: _Run, options: Options) -> tuple[list[Result], float, dict[
     return done, time.monotonic() - started, timings
 
 
+def _record_failure(root: Path, options: Options, part: int, done: Sequence[Result]) -> None:
+    failed = [r for r in done if r.status == "fail"]
+    reason = f"{failed[0].name}: {failed[0].detail}"
+    gate_runs.maybe_record_failure(root, options.only, part, [r.name for r in failed], reason)
+
+
+def _record_run(
+    root: Path,
+    options: Options,
+    part: int,
+    verdict: Verdict,
+    done: Sequence[Result],
+    duration_s: float,
+    timings: dict[str, float],
+    base: str,
+) -> None:
+    if options.ci:
+        return
+    if verdict.ok:
+        gate_runs.maybe_record(
+            root, options.only, part, options.fast, True, duration_s, timings, base
+        )
+    else:
+        _record_failure(root, options, part, done)
+
+
 def run(root: Path, settings: Config, options: Options) -> Verdict:
     """Load the plan and the approvals of the branch and the baseline of the base commit, run
     the checks in order, print one line for the baseline, one for the risk tier, one per check
@@ -700,5 +727,5 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
     else:
         _show_end(shown)
     v = _verdict(done, options.only, shown.stop, part, _has_configured_command(settings))
-    gate_runs.maybe_record(root, options.only, part, options.fast, v.ok, duration_s, timings, base)
+    _record_run(root, options, part, v, done, duration_s, timings, base)
     return v
