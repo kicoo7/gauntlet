@@ -51,14 +51,8 @@ def _str_list(v: object, k: str, w: str) -> tuple[str, ...]:
     return tuple(cast(list[str], v))
 
 
-def _names(o: Mapping[str, object], w: str) -> tuple[str, ...]:
-    return _str_list(o.get("anomalies"), "anomalies", w)
-
-
 def _unmeasured(o: Mapping[str, object], w: str) -> tuple[str, ...]:
-    if "unmeasured" not in o:
-        return ()
-    return _str_list(o["unmeasured"], "unmeasured", w)
+    return _str_list(o["unmeasured"], "unmeasured", w) if "unmeasured" in o else ()
 
 
 @dataclass(frozen=True)
@@ -87,14 +81,13 @@ class RetroEntry:
     def to_dict(self) -> dict[str, object]:
         where = {"v": 1, "at": self.at, "branch": self.branch, "part": self.part, "head": self.head}
         counts = {name: self.metrics()[key] for key, name in _COUNTS}
-        extra = {"unmeasured": list(self.unmeasured)} if self.unmeasured else {}
-        return {
+        out: dict[str, object] = {
             **where,
             "durationS": self.duration_s,
             **counts,
             "anomalies": list(self.anomalies),
-            **extra,
         }
+        return {**out, "unmeasured": list(self.unmeasured)} if self.unmeasured else out
 
     @classmethod
     def from_dict(cls, value: object, w: str) -> Self:
@@ -103,7 +96,12 @@ class RetroEntry:
         counts = {key: _count(o, name, w) for key, name in _COUNTS}
         head, seconds = req_str(o, "head", w), _seconds(o, w)
         return cls(
-            *where, head, seconds, anomalies=_names(o, w), unmeasured=_unmeasured(o, w), **counts
+            *where,
+            head,
+            seconds,
+            anomalies=_str_list(o.get("anomalies"), "anomalies", w),
+            unmeasured=_unmeasured(o, w),
+            **counts,
         )
 
 
@@ -169,12 +167,10 @@ def _prior_mean(latest: Sequence[RetroEntry], key: str) -> float | None:
 
 
 def _trend_line(
-    current: RetroEntry, now: Mapping[str, float], latest: Sequence[RetroEntry], key: str
+    e: RetroEntry, now: Mapping[str, float], xs: Sequence[RetroEntry], k: str
 ) -> TrendLine:
-    cur = None if key in current.unmeasured else now[key]
-    mean = _prior_mean(latest, key)
-    delta = None if cur is None or mean is None else cur - mean
-    return TrendLine(cur, mean, delta)
+    cur, mean = (None if k in e.unmeasured else now[k]), _prior_mean(xs, k)
+    return TrendLine(cur, mean, None if cur is None or mean is None else cur - mean)
 
 
 def trend(current: RetroEntry, history: Sequence[RetroEntry]) -> Trend:
@@ -187,9 +183,7 @@ def trend(current: RetroEntry, history: Sequence[RetroEntry]) -> Trend:
 
 
 def _num(value: float | None, sign: str = "") -> str:
-    if value is None:
-        return "n/a"
-    return f"{value:{sign}.1f}".removesuffix(".0")
+    return "n/a" if value is None else f"{value:{sign}.1f}".removesuffix(".0")
 
 
 def lines(found: Trend) -> list[str]:

@@ -490,13 +490,9 @@ _CHECKS: tuple[Callable[[_Story], _Found], ...] = (
 )
 
 
-def _clock_unmeasured(clock: state.Clock) -> tuple[str, ...]:
-    missing: list[str] = []
-    if clock.seconds == 0 and not clock.running:
-        missing.append("duration_s")
-    if clock.token_counts == 0:
-        missing.append("tokens")
-    return tuple(missing)
+def _clock_unmeasured(c: state.Clock) -> tuple[str, ...]:
+    dur = ("duration_s",) if c.seconds == 0 and not c.running else ()
+    return (*dur, *(("tokens",) if c.token_counts == 0 else ()))
 
 
 def _unmeasured(s: _Story) -> tuple[str, ...]:
@@ -672,10 +668,6 @@ def _json(
     )
 
 
-def _episodes_dirty(root: Path) -> bool:
-    return EPISODES_REL in git_ops.uncommitted(root)
-
-
 def _base_next(issue: Issue | None, report: Report) -> str:
     if not report.candidates:
         return ISSUE_NEXT if issue else DONE_NEXT
@@ -713,4 +705,4 @@ def run(args: Namespace) -> tuple[int, str]:
     print(out, flush=True)
     if warn is not None:
         print(warn, file=sys.stderr)
-    return EXIT_OK, _next(issue, report, warn is None and _episodes_dirty(root))
+    return EXIT_OK, _next(issue, report, warn is None and EPISODES_REL in git_ops.uncommitted(root))

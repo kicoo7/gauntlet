@@ -150,10 +150,8 @@ def _parse_line(line: str, w: str) -> CompactedEpisode:
     return CompactedEpisode.from_dict(raw, w)
 
 
-def parse_compacted(text: str, where: str) -> list[CompactedEpisode]:
-    return [
-        _parse_line(ln, f"{where}:{i}") for i, ln in enumerate(text.splitlines(), 1) if ln.strip()
-    ]
+def parse_compacted(text: str, w: str) -> list[CompactedEpisode]:
+    return [_parse_line(ln, f"{w}:{i}") for i, ln in enumerate(text.splitlines(), 1) if ln.strip()]
 
 
 def read_compacted(root: Path) -> list[CompactedEpisode]:
@@ -164,27 +162,21 @@ def read_compacted(root: Path) -> list[CompactedEpisode]:
     return parse_compacted(text or "", str(path))
 
 
-_BRANCH_TYPES = (
-    (("fix/", "bugfix/"), "bugfix"),
-    (("refactor/",), "refactor"),
-    (("docs/", "chore/"), "chore"),
-)
+_KINDS = {
+    "fix": "bugfix",
+    "bugfix": "bugfix",
+    "refactor": "refactor",
+    "docs": "chore",
+    "chore": "chore",
+}
 
 
-def infer_task_type(branch: str) -> str:
-    return next(
-        (kind for prefixes, kind in _BRANCH_TYPES if branch.startswith(prefixes)), "feature"
-    )
+def infer_task_type(b: str) -> str:
+    return _KINDS.get(b.partition("/")[0], "feature") if "/" in b else "feature"
 
 
-def _find_existing(
-    items: Sequence[CompactedEpisode], branch: str, part: int
-) -> CompactedEpisode | None:
-    return next((x for x in items if (x.branch, x.part) == (branch, part)), None)
-
-
-def _stabilize_at(prev: CompactedEpisode | None, ep: CompactedEpisode) -> CompactedEpisode:
-    return prev if prev is not None and replace(prev, at=None) == replace(ep, at=None) else ep
+def _find_existing(xs: Sequence[CompactedEpisode], b: str, p: int) -> CompactedEpisode | None:
+    return next((x for x in xs if (x.branch, x.part) == (b, p)), None)
 
 
 def _replace_or_append(
@@ -200,7 +192,8 @@ def _replace_or_append(
 def upsert_compacted(root: Path, episode: CompactedEpisode) -> CompactedEpisode:
     with atomic.exclusive(git_ops.state_dir(root) / LOCK_FILE):
         items = read_compacted(root)
-        saved = _stabilize_at(_find_existing(items, episode.branch, episode.part), episode)
+        prev = _find_existing(items, episode.branch, episode.part)
+        saved = prev if prev and replace(prev, at=None) == replace(episode, at=None) else episode
         kept = _replace_or_append(items, saved)
         text = "".join(json.dumps(ep.to_dict(), sort_keys=True) + "\n" for ep in kept)
         atomic.write(episodes_file(root), text)
@@ -237,36 +230,66 @@ def _derive_outcome(items: Sequence[Entry]) -> str:
     return "pass" if (v := handoffs[-1].verdict) in ("approved", "done") else v
 
 
-def _is_retro_proposal(entry: Entry) -> bool:
-    return isinstance(entry, Episode) and (entry.role, entry.task) == ("orchestrator", "retro")
-
-
-def _story_entries(root: Path, branch: str, part: int) -> list[Entry]:
+def _story_entries(root: Path, b: str, p: int) -> list[Entry]:
+    skip = ("orchestrator", "retro")
     return [
         x
         for x in episodes.read_all(root)
-        if (x.branch, x.part) == (branch, part) and not _is_retro_proposal(x)
+        if (x.branch, x.part) == (b, p)
+        and not (isinstance(x, Episode) and (x.role, x.task) == skip)
     ]
 
 
-def _raw_stats(root: Path, branch: str, part: int) -> tuple[int, int, str]:
-    raw = _story_entries(root, branch, part)
+def _raw_stats(root: Path, b: str, p: int) -> tuple[int, int, str]:
+    raw = _story_entries(root, b, p)
     changes = sum(isinstance(x, Handoff) and x.verdict == "changes" for x in episodes.verified(raw))
     return len(raw), changes, _derive_outcome(raw)
 
 
-def _pick_task_type(prev: CompactedEpisode | None, branch: str, task_type: str | None) -> str:
-    if task_type is not None:
-        return task_type
-    return prev.task_type if prev is not None else infer_task_type(branch)
+def _pick_task_type(prev: CompactedEpisode | None, b: str, tt: str | None) -> str:
+    return (prev.task_type if prev else infer_task_type(b)) if tt is None else tt
 
 
 def _pick_curated(
-    prev: CompactedEpisode | None, lessons: Sequence[str], prs: Sequence[int]
+    prev: CompactedEpisode | None, ls: Sequence[str], ps: Sequence[int]
 ) -> tuple[tuple[str, ...], tuple[int, ...]]:
-    if prev is None:
-        return tuple(lessons), tuple(prs)
-    return tuple(lessons) or prev.lessons, tuple(prs) or prev.prs
+    lt, pt = tuple(ls), tuple(ps)
+    return (lt, pt) if prev is None else (lt or prev.lessons, pt or prev.prs)
+
+
+_EP_DIFF = ("diff-tree", "--root", "--no-commit-id", "--no-renames", "--ignore-submodules=none")
+_EP_MODES = (["100644"], ["100755"])
+_EP_PATH = ".gauntlet/memory/episodes.jsonl"
+
+
+def _is_ep_diff(out: str) -> bool:
+    p = out.rstrip("\0").split("\0")
+    return len(p) == 2 and p[1] == _EP_PATH and p[0].split()[1:2] in _EP_MODES
+
+
+def episodes_parent(root: Path, sha: str) -> str | None:
+    out = git_ops.try_git(*_EP_DIFF, "--raw", "-z", "-r", sha, cwd=root)
+    if not out or not _is_ep_diff(out):
+        return None
+    ps = (git_ops.try_git("rev-list", "--parents", "-n", "1", sha, cwd=root) or "").split()[1:]
+    return ps[0] if len(ps) == 1 else None
+
+
+def is_episodes_tail(root: Path, older: str, newer: str) -> bool:
+    cur = newer
+    while cur != older and (parent := episodes_parent(root, cur)) is not None:
+        cur = parent
+    return cur == older
+
+
+def tail_chain(root: Path, base: str, head: str) -> tuple[str, ...]:
+    if not head:
+        return ()
+    cur, chain = head, [head]
+    while base and cur != base and (parent := episodes_parent(root, cur)) is not None:
+        cur = parent
+        chain.append(cur)
+    return tuple(chain)
 
 
 def compact(
