@@ -25,6 +25,7 @@ CANDIDATES_NEXT = (
 )
 ISSUE_NEXT = "ask the user whether to open a GitHub issue with gh issue create"
 DONE_NEXT = "go on with the delivery; retro has no new issue to propose"
+MEMORY_NEXT = retro.MEMORY_NEXT
 SG_NOTE = "sgconfig.yml could not be read; ast-grep candidates left out"
 PLAN = (
     "# Plan: Audit the shop\n\n"
@@ -337,7 +338,7 @@ def test_s13_retro_cli_presents_ranked_candidates_for_approval_and_never_edits_l
     assert none_text.code == 0 and none_json.code == 0
     assert "Lint-rule candidates: none" in none_text.out
     assert HEADING not in none_text.out
-    assert none_text.next_lines == [f"next: {DONE_NEXT}"]
+    assert none_text.next_lines == [f"next: {DONE_NEXT}; {MEMORY_NEXT}"]
     found = json.loads(none_json.out)
     assert found["lintCandidates"] == [] and found["lintCandidateNotes"] == []
 
@@ -364,7 +365,7 @@ def test_s13_retro_cli_presents_ranked_candidates_for_approval_and_never_edits_l
     assert "checks lint)" in lines[at + 2]
     assert lines[at + 3].startswith("  3. [ast-grep] gauntlet-no-sleep-in-tests — ")
     assert "(score 2; 2 items; " in lines[at + 3]
-    assert text.next_lines == [f"next: {ISSUE_NEXT}; {CANDIDATES_NEXT}"]
+    assert text.next_lines == [f"next: {ISSUE_NEXT}; {CANDIDATES_NEXT}; {MEMORY_NEXT}"]
     issue = _issue_tail(text.out)
     assert "token-cap" in issue
     assert not [rule for rule in S13_IDS if rule in issue]
@@ -383,7 +384,7 @@ def test_s13_retro_cli_presents_ranked_candidates_for_approval_and_never_edits_l
     assert all(c["toolEnabled"] is False for c in found["lintCandidates"])
     assert found["lintCandidateNotes"] == []
     assert found["issue"] is None
-    assert as_json.next_lines == [f"next: {CANDIDATES_NEXT}"]
+    assert as_json.next_lines == [f"next: {CANDIDATES_NEXT}; {MEMORY_NEXT}"]
 
     logged = [
         x.tried + x.reason

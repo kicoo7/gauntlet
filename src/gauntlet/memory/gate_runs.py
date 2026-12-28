@@ -93,15 +93,47 @@ def _read(path: Path) -> dict[str, dict[str, GateRun]]:
     }
 
 
-def _keeps_full(prev: GateRun | None, run: GateRun) -> bool:
-    return bool(prev and prev.head == run.head and not prev.fast and run.fast)
+_EPISODES_PATH = ".gauntlet/memory/episodes.jsonl"
+_FILE_MODES = (["100644"], ["100755"])
+
+
+def _is_regular_episodes_diff(out: str) -> bool:
+    parts = out.rstrip("\0").split("\0")
+    return len(parts) == 2 and parts[1] == _EPISODES_PATH and parts[0].split()[1:2] in _FILE_MODES
+
+
+def _is_episodes_tail_advance(root: Path, older: str, newer: str) -> bool:
+    is_anc = git_ops.try_git("merge-base", "--is-ancestor", older, newer, cwd=root) is not None
+    out = (
+        git_ops.try_git(
+            "diff-tree",
+            "-r",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "--raw",
+            "-z",
+            older,
+            newer,
+            cwd=root,
+        )
+        if is_anc
+        else None
+    )
+    return bool(out) and _is_regular_episodes_diff(out)
+
+
+def _keeps_full(root: Path, prev: GateRun, run: GateRun) -> bool:
+    if prev.head == run.head:
+        return run.fast
+    return prev.base == run.base and _is_episodes_tail_advance(root, prev.head, run.head)
 
 
 def record_pass(root: Path, run: GateRun) -> None:
     path = git_ops.state_dir(root) / RUNS_FILE
     with atomic.exclusive(path.with_name(LOCK_FILE)):
         data = _read(path)
-        if _keeps_full(data.get(run.branch, {}).get(str(run.part)), run):
+        prev = data.get(run.branch, {}).get(str(run.part))
+        if prev is not None and not prev.fast and _keeps_full(root, prev, run):
             return
         data.setdefault(run.branch, {})[str(run.part)] = run
         out = {b: {p: r.to_dict() for p, r in sorted(ps.items())} for b, ps in data.items()}
