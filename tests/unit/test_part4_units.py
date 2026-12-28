@@ -968,6 +968,11 @@ def test_opus_r2_1_hooks_mode_memory_exemption_double_gate_m1_review_and_coder_o
 def test_opus_r2_2_real_repo_paths_and_changes_outcome_allowed_while_ctrl_and_fake_blocked(
     js_repo: Repo, fake_time: FakeTime
 ) -> None:
+    # Seed a pre-existing spaced file on main so it is ONLY in ls-tree (not changed_files).
+    js_repo.write("docs/pre existing.md", "# Pre-existing\n")
+    js_repo.commit("Seed pre-existing spaced file on main")
+    js_repo.git("push", "origin", "main")
+
     js_repo.story_branch(BRANCH)
     base = js_repo.git("merge-base", "HEAD", "origin/main").strip()
     plan_hash = "5" * 64
@@ -981,6 +986,7 @@ def test_opus_r2_2_real_repo_paths_and_changes_outcome_allowed_while_ctrl_and_fa
     ]
     for rel in special_files:
         js_repo.write(rel, "export const x = 1;\n")
+    special_files = [*special_files, "docs/pre existing.md"]
     h1 = js_repo.commit("Add Next.js dynamic routes and spaced path")
     t = _seed_agent_part(js_repo, fake_time, h1, plan_hash)
     gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 1, h1, t + 10, fast=False, base=base))
