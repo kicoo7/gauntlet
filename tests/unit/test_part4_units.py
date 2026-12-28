@@ -1,4 +1,5 @@
 import json
+from argparse import Namespace
 from dataclasses import replace
 from pathlib import Path
 
@@ -22,18 +23,25 @@ def home(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFacto
     return own_home(monkeypatch, tmp_path_factory)
 
 
-def _ep_row(branch: str = BRANCH, part: int = 1, lessons: tuple[str, ...] = ()) -> str:
+def _ep_row(
+    branch: str = BRANCH,
+    part: int = 1,
+    lessons: tuple[str, ...] = (),
+    prs: tuple[int, ...] = (),
+    task_type: str = "feature",
+    episodes_raw: int = 1,
+) -> str:
     row = {
         "v": 1,
         "branch": branch,
         "part": part,
-        "task_type": "feature",
+        "task_type": task_type,
         "files": ["src/tax.ts"],
         "outcome": "pass",
-        "episodes_raw": 1,
+        "episodes_raw": episodes_raw,
         "changes": 0,
         "lessons": list(lessons),
-        "prs": [],
+        "prs": list(prs),
     }
     return json.dumps(row, sort_keys=True) + "\n"
 
@@ -292,14 +300,14 @@ def test_contracts_agent_mode_multi_tail_merge_and_base_stop(
     retro_ledger.record(js_repo.root, RetroEntry(t + 20, BRANCH, 1, h1, 5.0, 0, 0, 0, 0, 0, 1))
 
     # Two consecutive episodes-only tail commits walk back cleanly to H1.
-    js_repo.write(".gauntlet/memory/episodes.jsonl", _ep_row(lessons=("first",)))
+    js_repo.write(".gauntlet/memory/episodes.jsonl", _ep_row(episodes_raw=1))
     h2 = js_repo.commit("chore(memory): first")
     assert contracts.pushed_part(js_repo.root, h2) == 1
-    js_repo.write(".gauntlet/memory/episodes.jsonl", _ep_row(lessons=("second",)))
+    js_repo.write(".gauntlet/memory/episodes.jsonl", _ep_row(episodes_raw=2))
     h3 = js_repo.commit("chore(memory): second")
     assert contracts.pushed_part(js_repo.root, h3) == 1
     ev_h3 = contracts.evidence(js_repo.root, 1, base)
-    assert ev_h3.code_head == h1
+    assert ev_h3.tail_heads == (h3, h2, h1)
     assert contracts.review_receipt(ev_h3).status == "pass"
     assert contracts.before_push(js_repo.root) is None
 
@@ -371,5 +379,167 @@ def test_contracts_tail_base_stops_at_episodes_only_base_commit(js_repo: Repo) -
     # _tail_base must stop at ep_base and never walk past base.
     assert contracts.pushed_part(js_repo.root, ep_base) is None
     ev = contracts.evidence(js_repo.root, 1, ep_base)
-    assert ev.code_head == ep_base
+    assert ev.tail_heads == (ep_base,)
     assert ev.tail_error is None
+
+
+def test_fable1_intermediate_memory_commit_full_pass_is_accepted_on_later_tail(
+    js_repo: Repo, fake_time: FakeTime
+) -> None:
+    js_repo.story_branch(BRANCH)
+    base = js_repo.git("merge-base", "HEAD", "origin/main").strip()
+    plan_hash = "f" * 64
+    approve(js_repo, BRANCH, planHash=plan_hash)
+    js_repo.write("src/tax.ts", "export const tax = 1;\n")
+    js_repo.commit("Add tax")
+    # M1: memory-only commit that receives a full gate pass + review + retro (e.g. after rebase)
+    js_repo.write(".gauntlet/memory/episodes.jsonl", _ep_row(lessons=("reviewed",), prs=(157,)))
+    m1 = js_repo.commit("chore(memory): reviewed memory")
+    mem = config.Memory()
+    t = fake_time.at - 40.0
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(t, BRANCH, 1, "planner", "done", "p1", "plan", m1, plan_hash, None),
+        mem,
+    )
+    for idx, rev in enumerate(("r1", "r2"), 1):
+        episodes.add_handoff(
+            js_repo.root,
+            Handoff(
+                t + idx, BRANCH, 1, "plan-reviewer", "approved", rev, "ok", m1, plan_hash, None
+            ),
+            mem,
+        )
+    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 1, m1, t + 10, fast=False, base=base))
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(
+            t + 15, BRANCH, 1, "code-reviewer", "approved", "cr1", "lgtm", m1, plan_hash, plan_hash
+        ),
+        mem,
+    )
+    retro_ledger.record(js_repo.root, RetroEntry(t + 20, BRANCH, 1, m1, 5.0, 0, 0, 0, 0, 0, 1))
+
+    # M2: second memory-only tail commit preserving M1's curated fields
+    js_repo.write(
+        ".gauntlet/memory/episodes.jsonl",
+        _ep_row(lessons=("reviewed",), prs=(157,), episodes_raw=2),
+    )
+    m2 = js_repo.commit("chore(memory): second retro")
+    assert contracts.pushed_part(js_repo.root, m2) == 1
+    assert contracts.review_receipt(contracts.evidence(js_repo.root, 1, base)).status == "pass"
+    assert contracts.before_push(js_repo.root) is None
+
+
+def test_fable2_tail_commit_rejects_unreviewed_curated_fields_and_ignores_standing_approvals(
+    js_repo: Repo, fake_time: FakeTime
+) -> None:
+    # Seed prior story row on main so standing memory-edit approval can be tested.
+    js_repo.write(".gauntlet/memory/episodes.jsonl", _ep_row(branch="feat/other", part=1))
+    js_repo.commit("Seed prior episodes on main")
+    js_repo.git("push", "origin", "main")
+
+    js_repo.story_branch(BRANCH)
+    base = js_repo.git("merge-base", "HEAD", "origin/main").strip()
+    plan_hash = "9" * 64
+    # Give a standing memory-edit approval — tail check MUST ignore it!
+    approve(
+        js_repo,
+        BRANCH,
+        planHash=plan_hash,
+        items=["memory-edit:.gauntlet/memory/episodes.jsonl"],
+    )
+    js_repo.write("src/tax.ts", "export const tax = 1;\n")
+    h1 = js_repo.commit("Add tax")
+    mem = config.Memory()
+    t = fake_time.at - 40.0
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(t, BRANCH, 1, "planner", "done", "p1", "plan", h1, plan_hash, None),
+        mem,
+    )
+    for idx, rev in enumerate(("r1", "r2"), 1):
+        episodes.add_handoff(
+            js_repo.root,
+            Handoff(
+                t + idx, BRANCH, 1, "plan-reviewer", "approved", rev, "ok", h1, plan_hash, None
+            ),
+            mem,
+        )
+    gate_runs.record_pass(js_repo.root, GateRun(BRANCH, 1, h1, t + 10, fast=False, base=base))
+    episodes.add_handoff(
+        js_repo.root,
+        Handoff(
+            t + 15, BRANCH, 1, "code-reviewer", "approved", "cr1", "lgtm", h1, plan_hash, plan_hash
+        ),
+        mem,
+    )
+    retro_ledger.record(js_repo.root, RetroEntry(t + 20, BRANCH, 1, h1, 5.0, 0, 0, 0, 0, 0, 1))
+
+    # Case A: Tail commit injects unreviewed lessons -> fails closed!
+    js_repo.write(
+        ".gauntlet/memory/episodes.jsonl",
+        _ep_row(branch="feat/other", part=1) + _ep_row(lessons=("sneaky",)),
+    )
+    h_sneak = js_repo.commit("Sneaky lesson in tail")
+    assert contracts.pushed_part(js_repo.root, h_sneak) is None
+    res_sneak = contracts.review_receipt(contracts.evidence(js_repo.root, 1, base))
+    assert res_sneak.status == "fail" and "curated" in res_sneak.detail
+
+    # Case B: Tail alters prior story row despite standing memory-edit approval -> fails closed.
+    js_repo.git("reset", "--hard", h1)
+    js_repo.write(
+        ".gauntlet/memory/episodes.jsonl",
+        _ep_row(branch="feat/other", part=1, lessons=("rewritten",)) + _ep_row(),
+    )
+    h_rewrite = js_repo.commit("Rewrite prior story row in tail")
+    assert contracts.pushed_part(js_repo.root, h_rewrite) is None
+    res_rew = contracts.review_receipt(contracts.evidence(js_repo.root, 1, base))
+    assert res_rew.status == "fail" and "repo-memory" in res_rew.detail
+
+    # Case C: Tail adds a row for a different part (part 2) -> fails closed (valid_parts=(1,)).
+    js_repo.git("reset", "--hard", h1)
+    js_repo.write(
+        ".gauntlet/memory/episodes.jsonl",
+        _ep_row(branch="feat/other", part=1) + _ep_row(part=2),
+    )
+    h_p2 = js_repo.commit("Add part 2 row on part 1 tail")
+    assert contracts.pushed_part(js_repo.root, h_p2) is None
+    assert contracts.review_receipt(contracts.evidence(js_repo.root, 1, base)).status == "fail"
+
+
+def test_fable4_retro_still_prints_report_when_compaction_fails_on_corrupt_episodes(
+    python_repo: Repo,
+    fake_time: FakeTime,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = python_repo.root
+    python_repo.story_branch(BRANCH)
+    python_repo.write("src/shop/tax.py", "RATE = 1\n")
+    python_repo.commit("Add tax")
+    monkeypatch.chdir(root)
+
+    # Corrupt episodes.jsonl right when compact runs (simulating merge conflict/concurrent write).
+    real_compact = repo_memory.compact
+
+    def _corrupt_and_compact(
+        root_arg: Path,
+        *,
+        branch: str | None = None,
+        part: int | None = None,
+        merge_existing: bool = False,
+    ) -> repo_memory.CompactedEpisode:
+        ep = repo_memory.episodes_file(root)
+        ep.parent.mkdir(parents=True, exist_ok=True)
+        ep.write_text("<<<<<<< HEAD\ncorrupt\n=======\n", encoding="utf-8")
+        return real_compact(root_arg, branch=branch, part=part, merge_existing=merge_existing)
+
+    monkeypatch.setattr(repo_memory, "compact", _corrupt_and_compact)
+    code, next_step = retro.run(Namespace(part=1, json=False))
+    captured = capsys.readouterr()
+
+    assert code == 0
+    assert "PASS retro: no anomalies" in captured.out
+    assert "warning: could not compact .gauntlet/memory/episodes.jsonl" in captured.err
+    assert ".gauntlet/memory/episodes.jsonl" not in next_step

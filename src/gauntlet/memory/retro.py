@@ -8,6 +8,7 @@ advises: it lists lint rules for the user to approve and is never an anomaly."""
 
 import json
 import re
+import sys
 from argparse import ArgumentParser, Namespace
 from bisect import bisect_left
 from collections import Counter
@@ -20,7 +21,7 @@ from typing import NamedTuple, TypeGuard
 from gauntlet.agents.shared import plan_loop, records, roles
 from gauntlet.core import approvals, caps, config, git_ops, state
 from gauntlet.core.config import Config
-from gauntlet.core.errors import EXIT_OK
+from gauntlet.core.errors import EXIT_OK, UsageError
 from gauntlet.gate.gate_checks import is_test_support, matches_any
 from gauntlet.gate.protocol import plan as plan_file
 from gauntlet.gate.static import secret_scan
@@ -687,6 +688,14 @@ def _next(issue: Issue | None, report: Report, memory_dirty: bool = False) -> st
     return f"{base}; {MEMORY_NEXT}" if memory_dirty else base
 
 
+def _safe_compact(root: Path, branch: str, part: int) -> str | None:
+    try:
+        repo_memory.compact(root, branch=branch, part=part, merge_existing=True)
+    except (UsageError, OSError) as err:
+        return f"warning: could not compact {EPISODES_REL}: {err}"
+    return None
+
+
 def run(args: Namespace) -> tuple[int, str]:
     """Audit the part, record it in the trend ledger and draft an issue for what is new. It
     exits 0 whatever it finds and never runs `gh` or a linter: only the user decides to file the
@@ -698,8 +707,10 @@ def run(args: Namespace) -> tuple[int, str]:
     trend = retro_ledger.trend(entry, retro_ledger.entries(root))
     retro_ledger.record(root, entry)
     new = _dedup_and_log(root, report, settings.memory.max_repeats)
-    repo_memory.compact(root, branch=report.branch, part=report.part, merge_existing=True)
+    warn = _safe_compact(root, report.branch, report.part)
     issue = format_issue(report, new, trend) if new else None
     out = _json(report, trend, new, issue) if args.json else _text(report, trend, issue)
     print(out, flush=True)
-    return EXIT_OK, _next(issue, report, _episodes_dirty(root))
+    if warn is not None:
+        print(warn, file=sys.stderr, flush=True)
+    return EXIT_OK, _next(issue, report, warn is None and _episodes_dirty(root))

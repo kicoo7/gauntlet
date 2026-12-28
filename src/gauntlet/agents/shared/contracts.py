@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from gauntlet.agents.shared import plan_loop, records
@@ -9,10 +9,9 @@ from gauntlet.core.errors import UsageError
 from gauntlet.gate import gate_checks
 from gauntlet.gate.gate_checks import Result
 from gauntlet.gate.protocol import memory_check
-from gauntlet.gate.protocol import plan as plan_file
 from gauntlet.gate.testing import anticheat
 from gauntlet.gate.testing.anticheat import Item, Scope, many
-from gauntlet.memory import episodes, gate_runs, retro_ledger, story
+from gauntlet.memory import episodes, gate_runs, repo_memory, retro_ledger, story
 from gauntlet.memory.episodes import Handoff
 from gauntlet.memory.gate_runs import GateRun
 from gauntlet.memory.retro_ledger import RetroEntry
@@ -44,7 +43,7 @@ class Evidence:
     retro: RetroEntry | None = None
     retro_error: str | None = None
     exempt_commits: frozenset[str] = frozenset()
-    code_head: str = ""
+    tail_heads: tuple[str, ...] = ()
     tail_error: str | None = None
 
 
@@ -118,26 +117,37 @@ def _tail_base(root: Path, base: str, head: str) -> str:
     return cur
 
 
-def _tail_scope(root: Path, base: str, branch: str) -> Scope:
-    ctx = gate_checks.context(root, caps.committed(root).settings, base, root)
-    app = approvals.load(root, branch or None)
-    return Scope(ctx, app.items, app.local_files, given={g.id: g.commit for g in app.given})
+def _tail_chain(root: Path, code_head: str, head: str) -> tuple[str, ...]:
+    if not code_head or code_head == head:
+        return (head,) if head else ()
+    out = git_ops.try_git("rev-list", f"{code_head}..{head}", cwd=root) or ""
+    return (*[ln for ln in out.splitlines() if ln], code_head)
 
 
-def _valid_parts(root: Path, branch: str, part: int) -> tuple[int, ...]:
-    found = plan_file.read(root, branch or None)
-    return tuple(plan_file.part_numbers(found)) if isinstance(found, plan_file.Plan) else (part,)
+def _curated(
+    rows: Sequence[repo_memory.CompactedEpisode], branch: str, part: int
+) -> tuple[str, tuple[str, ...], tuple[int, ...]]:
+    ep = next((r for r in rows if (r.branch, r.part) == (branch, part)), None)
+    return (
+        (repo_memory.infer_task_type(branch), (), ())
+        if ep is None
+        else (ep.task_type, ep.lessons, ep.prs)
+    )
 
 
-def _valid_episodes_tail(
-    root: Path, base: str, head: str, code_head: str, branch: str, part: int
-) -> str | None:
-    if code_head == head:
+def _curated_error(root: Path, anchor: str, branch: str, part: int) -> str | None:
+    head_rows = repo_memory.read_compacted(root)
+    if not any((r.branch, r.part) == (branch, part) for r in head_rows):
         return None
-    if any(p.startswith(memory_check.MEMORY_PREFIX) for p in git_ops.uncommitted(root)):
-        return f"uncommitted changes under {memory_check.MEMORY_PREFIX} on {head[:12]}"
-    scope = _tail_scope(root, base, branch)
-    mem = memory_check.check(scope, branch or None, part, _valid_parts(root, branch, part))
+    raw = git_ops.try_git("show", f"{anchor}:{memory_check.EPISODES}", cwd=root) or ""
+    prev_rows = repo_memory.parse_compacted(raw, anchor) if raw else []
+    if _curated(head_rows, branch, part) != _curated(prev_rows, branch, part):
+        return "episodes-only tail commit altered curated lessons, prs, or task_type"
+    return None
+
+
+def _tail_checks(scope: Scope, branch: str, part: int) -> str | None:
+    mem = memory_check.check(scope, branch or None, part, (part,))
     if mem.status == "fail":
         return f"episodes-only tail commit failed {memory_check.NAME}: {mem.detail}"
     sec = anticheat.check(anticheat.SECRETS, scope)
@@ -146,20 +156,26 @@ def _valid_episodes_tail(
     return None
 
 
-def _tail_commits(root: Path, code_head: str, head: str) -> frozenset[str]:
-    if not code_head or code_head == head:
-        return frozenset()
-    out = git_ops.try_git("rev-list", f"{code_head}..{head}", cwd=root)
-    return frozenset(line for line in (out or "").splitlines() if line)
+def _valid_episodes_tail(
+    root: Path, base: str, head: str, anchor: str, branch: str, part: int
+) -> str | None:
+    if anchor == head:
+        return None
+    if any(p.startswith(memory_check.MEMORY_PREFIX) for p in git_ops.uncommitted(root)):
+        return f"uncommitted changes under {memory_check.MEMORY_PREFIX} on {head[:12]}"
+    scope = Scope(gate_checks.context(root, caps.committed(root).settings, base, root))
+    return _tail_checks(scope, branch, part) or _curated_error(root, anchor, branch, part)
 
 
 def _resolve_tail(
-    root: Path, base: str, head: str, branch: str, part: int
-) -> tuple[str, str | None, frozenset[str]]:
-    raw_code = _tail_base(root, base, head)
-    if err := _valid_episodes_tail(root, base, head, raw_code, branch, part):
-        return head, err, frozenset()
-    return raw_code, None, _tail_commits(root, raw_code, head)
+    root: Path, base: str, head: str, branch: str, part: int, gp: GateRun | None
+) -> tuple[tuple[str, ...], str | None, frozenset[str]]:
+    code_head = _tail_base(root, base, head)
+    chain = _tail_chain(root, code_head, head)
+    anchor = gp.head if gp is not None and _is_pushable(gp, chain, base) else code_head
+    if err := _valid_episodes_tail(root, base, head, anchor, branch, part):
+        return (head,), err, frozenset()
+    return chain, None, frozenset(chain[:-1])
 
 
 def _story_ref(root: Path, part: int | None, head: str) -> tuple[str, str, int]:
@@ -194,52 +210,29 @@ def _matching_retro(
 
 
 def _load_retro(
-    root: Path, branch: str, part: int, head: str, code_head: str
+    root: Path, branch: str, part: int, heads: Sequence[str]
 ) -> tuple[RetroEntry | None, str | None]:
-    if not branch or not head:
+    if not branch or not heads:
         return None, None
     rows, err = _retro_rows(root)
     if err is not None:
         return None, err
-    return _matching_retro(rows, branch, part, (head, code_head)), None
-
-
-def _approved_pair(root: Path, cur: str, branch: str) -> tuple[str | None, frozenset[str]]:
-    a_cur, a_b = approvals.load(root, cur or None), approvals.load(root, branch or None)
-    return a_cur.plan_hash or a_b.plan_hash, a_cur.items | a_b.items
+    return _matching_retro(rows, branch, part, heads), None
 
 
 def evidence(root: Path, part: int | None, base: str) -> Evidence:
     head = (git_ops.try_git("rev-parse", "HEAD", cwd=root) or "").strip()
     b, cur, p = _story_ref(root, part, head)
-    ah, items = _approved_pair(root, cur, b)
+    a_cur, a_b = approvals.load(root, cur or None), approvals.load(root, b or None)
     inst, mode = records.read_install(root), plan_loop.receipts_mode(root)
     evs, hos, gp = _story_records(root, b, cur, p)
     sets, cmts = tuple(records.settings_files(root)), _branch_commits(root, base, head)
-    code_head, tail_err, tail_exempt = _resolve_tail(root, base, head, b, p)
-    re, re_err = _load_retro(root, b, p, head, code_head)
+    ah, items = a_cur.plan_hash or a_b.plan_hash, a_cur.items | a_b.items
+    heads, tail_err, tail_exempt = _resolve_tail(root, base, head, b, p, gp)
+    re, re_err = _load_retro(root, b, p, heads)
     exempt = _exempt_commits(root, cmts) | tail_exempt
-    return Evidence(
-        mode,
-        b,
-        cur,
-        p,
-        head,
-        base,
-        ah,
-        evs,
-        hos,
-        gp,
-        inst,
-        sets,
-        cmts,
-        items,
-        re,
-        re_err,
-        exempt,
-        code_head,
-        tail_err,
-    )
+    args = (mode, b, cur, p, head, base, ah, evs, hos, gp, inst, sets, cmts, items, re, re_err)
+    return Evidence(*args, exempt, heads, tail_err)
 
 
 def _plan_blocker(ev: Evidence) -> str | None:
@@ -397,28 +390,24 @@ def role_receipts(ev: Evidence, scope: Scope) -> Result:
     return _hooks_role_receipts(ev, ev.approved_hash, scope)
 
 
-def _valid_heads(ev: Evidence) -> tuple[str, ...]:
-    return (ev.head,) if ev.tail_error is not None or not ev.code_head else (ev.head, ev.code_head)
+def _review_handoffs(ev: Evidence, pass_at: float) -> list[Handoff]:
+    key = ("code-reviewer", "approved", ev.head)
+    return [h for h in ev.handoffs if (h.role, h.verdict, h.head) == key and h.at > pass_at]
 
 
-def _review_handoffs(ev: Evidence, gp: GateRun) -> list[Handoff]:
-    key = ("code-reviewer", "approved", gp.head)
-    return [h for h in ev.handoffs if (h.role, h.verdict, h.head) == key and h.at > gp.at]
-
-
-def _valid_agent_reviews(ev: Evidence, gp: GateRun) -> list[Handoff]:
+def _valid_agent_reviews(ev: Evidence, pass_at: float) -> list[Handoff]:
     coders = _sessions(ev, "coder")
-    return [h for h in _review_handoffs(ev, gp) if h.session not in coders]
+    return [h for h in _review_handoffs(ev, pass_at) if h.session not in coders]
 
 
-def _agent_review(ev: Evidence, gp: GateRun) -> Result:
-    if not _review_handoffs(ev, gp):
-        err = f"no code-reviewer approved receipt on {gp.head[:12]} after gate pass ({AGENT_NOTE})"
+def _agent_review(ev: Evidence, pass_at: float) -> Result:
+    if not _review_handoffs(ev, pass_at):
+        err = f"no code-reviewer approved receipt on {ev.head[:12]} after gate pass ({AGENT_NOTE})"
         return _fail(REVIEW_RECEIPT, err)
-    if not _valid_agent_reviews(ev, gp):
+    if not _valid_agent_reviews(ev, pass_at):
         err = f"code-reviewer receipt uses the same session as a coder ({AGENT_NOTE})"
         return _fail(REVIEW_RECEIPT, err)
-    msg = f"part {ev.part}: agent-written review receipt on {gp.head[:12]} (agent; {AGENT_NOTE})"
+    msg = f"part {ev.part}: agent-written review receipt on {ev.head[:12]} (agent; {AGENT_NOTE})"
     return Result(REVIEW_RECEIPT, "pass", msg)
 
 
@@ -434,57 +423,59 @@ def _reviewer_bounds(mine: Sequence[Event]) -> tuple[Event, Event] | None:
 
 
 def _check_reviewer_timing(
-    aid: str, mine: Sequence[Event], bounds: tuple[Event, Event], gp: GateRun
+    ev: Evidence, aid: str, mine: Sequence[Event], bounds: tuple[Event, Event], pass_at: float
 ) -> str | None:
     earliest, last_stop = bounds
-    if earliest.at <= gp.at:
-        return f"{_CODE_REV} {aid} first started before the passing gate on {gp.head[:12]}"
-    if (earliest.head, last_stop.head) != (gp.head, gp.head):
-        return f"{_CODE_REV} {aid} did not run cleanly on {gp.head[:12]}"
+    if earliest.at <= pass_at:
+        return f"{_CODE_REV} {aid} first started before the passing gate on {ev.head[:12]}"
+    if (earliest.head, last_stop.head) != (ev.head, ev.head):
+        return f"{_CODE_REV} {aid} did not run cleanly on {ev.head[:12]}"
     if not _approved_receipt(mine, aid, "code-reviewer", earliest.at):
         return f"{_CODE_REV} {aid} recorded no approved receipt after starting"
     return None
 
 
-def _check_reviewer_id(ev: Evidence, aid: str, gp: GateRun) -> str | None:
+def _check_reviewer_id(ev: Evidence, aid: str, pass_at: float) -> str | None:
     mine = [e for e in ev.events if e.agent_id == aid]
     bounds = _reviewer_bounds(mine)
     if bounds is None:
         return f"{_CODE_REV} {aid} has no start and stop record"
-    return _check_reviewer_timing(aid, mine, bounds, gp)
+    return _check_reviewer_timing(ev, aid, mine, bounds, pass_at)
 
 
 def _code_reviewer_ids(ev: Evidence) -> list[str]:
     return [aid for aid, ts in _types_by_id(ev.events).items() if ts == {_CODE_REV}]
 
 
-def _hooks_reviewer_at(ev: Evidence, aid: str, gp: GateRun) -> float | None:
+def _hooks_reviewer_at(ev: Evidence, aid: str, pass_at: float) -> float | None:
     mine = [e for e in ev.events if e.agent_id == aid]
     bounds = _reviewer_bounds(mine)
-    if bounds is None or _check_reviewer_timing(aid, mine, bounds, gp) is not None:
+    if bounds is None or _check_reviewer_timing(ev, aid, mine, bounds, pass_at) is not None:
         return None
     return _approved_receipt_at(mine, aid, "code-reviewer", bounds[0].at)
 
 
-def _latest_hooks_review_at(ev: Evidence, gp: GateRun) -> float | None:
+def _latest_hooks_review_at(ev: Evidence, pass_at: float) -> float | None:
     times = [
-        at for aid in _code_reviewer_ids(ev) if (at := _hooks_reviewer_at(ev, aid, gp)) is not None
+        at
+        for aid in _code_reviewer_ids(ev)
+        if (at := _hooks_reviewer_at(ev, aid, pass_at)) is not None
     ]
     return max(times) if times else None
 
 
-def _latest_review_at(ev: Evidence, gp: GateRun) -> float | None:
+def _latest_review_at(ev: Evidence, pass_at: float) -> float | None:
     if ev.mode == "agent":
-        revs = _valid_agent_reviews(ev, gp)
+        revs = _valid_agent_reviews(ev, pass_at)
         return max(h.at for h in revs) if revs else None
-    return _latest_hooks_review_at(ev, gp)
+    return _latest_hooks_review_at(ev, pass_at)
 
 
-def _hooks_review(ev: Evidence, gp: GateRun) -> Result:
-    last_err = f"no fresh {_CODE_REV} ran on {gp.head[:12]} after the passing gate"
+def _hooks_review(ev: Evidence, pass_at: float) -> Result:
+    last_err = f"no fresh {_CODE_REV} ran on {ev.head[:12]} after the passing gate"
     for aid in _code_reviewer_ids(ev):
-        if (err := _check_reviewer_id(ev, aid, gp)) is None:
-            msg = f"part {ev.part}: reviewed by {_CODE_REV} {aid} on {gp.head[:12]} (hooks)"
+        if (err := _check_reviewer_id(ev, aid, pass_at)) is None:
+            msg = f"part {ev.part}: reviewed by {_CODE_REV} {aid} on {ev.head[:12]} (hooks)"
             return Result(REVIEW_RECEIPT, "pass", msg)
         last_err = err
     return _fail(REVIEW_RECEIPT, last_err)
@@ -511,6 +502,10 @@ def default_base(root: Path) -> str | None:
     return out.strip() if out else None
 
 
+def _valid_heads(ev: Evidence) -> tuple[str, ...]:
+    return ev.tail_heads if ev.tail_heads and ev.tail_error is None else (ev.head,)
+
+
 def _is_pushable(run: GateRun, heads: Sequence[str], base: str) -> bool:
     return bool(base) and not run.fast and run.base == base and run.head in heads
 
@@ -521,7 +516,8 @@ def _valid_gate_pass(ev: Evidence) -> GateRun | None:
 
 
 def _dispatch_review(ev: Evidence, gp: GateRun) -> Result:
-    return _agent_review(ev, gp) if ev.mode == "agent" else _hooks_review(ev, gp)
+    reviewed = replace(ev, head=gp.head)
+    return _agent_review(reviewed, gp.at) if ev.mode == "agent" else _hooks_review(reviewed, gp.at)
 
 
 def review_receipt(ev: Evidence) -> Result:
@@ -554,28 +550,26 @@ def _pushable_runs(
     return [r for r in gate_runs.passes(root, branch) if _is_pushable(r, accepted, base)]
 
 
-def _tail_allows(
-    root: Path, base: str, head: str, code_head: str, branch: str, best: GateRun
-) -> bool:
+def _tail_allows(root: Path, base: str, head: str, branch: str, best: GateRun) -> bool:
     return best.head == head or (
-        _valid_episodes_tail(root, base, head, code_head, branch, best.part) is None
+        _valid_episodes_tail(root, base, head, best.head, branch, best.part) is None
     )
 
 
 def pushed_part(root: Path, head: str) -> int | None:
     if not (branch := _story_branch(root)) or not (base := default_base(root)):
         return None
-    code_head = _tail_base(root, base, head)
-    if not (full := _pushable_runs(root, branch, head, (head, code_head))):
+    chain = _tail_chain(root, _tail_base(root, base, head), head)
+    if not (full := _pushable_runs(root, branch, head, chain)):
         return None
     best = max(full, key=lambda r: r.at)
-    return best.part if _tail_allows(root, base, head, code_head, branch, best) else None
+    return best.part if _tail_allows(root, base, head, branch, best) else None
 
 
 def _retro_after(ev: Evidence) -> float | None:
     if (gp := _valid_gate_pass(ev)) is None:
         return None
-    if (review_at := _latest_review_at(ev, gp)) is None:
+    if (review_at := _latest_review_at(replace(ev, head=gp.head), gp.at)) is None:
         return None
     return max(gp.at, review_at)
 

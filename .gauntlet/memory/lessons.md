@@ -25,11 +25,11 @@
 - **Nested `pytest` env leakage:** `child_env` passes `PYTEST_ADDOPTS` into nested `pytest` runs inside `scenarios` base tests; clear it with `monkeypatch.delenv` in tests.
 - **TOML parsing:** Always handle UTF-8 BOM (`utf-8-sig`) and catch `RecursionError` alongside `tomllib.TOMLDecodeError`.
 - **CRAP ≤ 6:** Functions already > 6 (`locks.resolve` 11, `scenarios._prove` 13, `contracts.pushed_part` 6) fail gate if complexity grows by even +1 — extract helpers up front.
-- **Structural hash injectivity (Issue #157):** Never hash only a subset of parsed fields — pair whole-file normalized lines with parsed fields and test metamorphic injectivity across indented headings, fences, and whitespace.
-- **Git rename (`-M`) bypass in deletion guards:** `scope.changes` (`git diff -M`) lists renames only under the new path; deletion/protected-folder guards must inspect `scope.base_files` or `scope.old`, never only `scope.changes`.
-- **Heavy-module unit-test isolation (`test_mutation.py:1185`):** Never import `sabotage`/`linters`/`mutation_check` in `tests/unit/`; keep `tests/integration/test_sabotage_and_hook.py` first and put `sabotage` tests in `tests/integration/`.
-- **Equivalent-return mutants (`False -> None`, `[] -> None`):** Avoid helpers returning `False` or `[]` only checked in truthy `if helper():` branches — raise directly or guard at the call site to avoid equivalent mutants.
-- **Verify scenario fixtures before `lock tests`:** Parse plans with `plan.parse` (`<details>` blocks) and match `tests.stories.BRANCH` (`feat/cart`) before locking to avoid preventable `unlock-test` churn.
+- **Structural hash injectivity (Issue #157):** Pair normalized whole-file lines with parsed fields; test injectivity across headings, fences, and whitespace.
+- **Git rename (`-M`) guards:** `scope.changes` lists renames under the new path; deletion guards must inspect `scope.base_files` or `scope.old`.
+- **Unit-test isolation (`test_mutation.py:1185`):** Keep `sabotage` out of `tests/unit/`; put `sabotage` tests in `tests/integration/`.
+- **Equivalent mutants:** Avoid helpers returning `False`/`[]` only checked in truthy `if` branches; guard at the call site.
+- **Pre-lock fixtures:** Parse plans (`<details>` blocks) and match `tests.stories.BRANCH` before `lock tests`.
 
 ## [GRADUATED] Mechanical Ratchets (Removed from prose reminders once enforced)
 - `rules/gauntlet-no-argparse-abbrev.yml` (enforces `allow_abbrev=False` — closed `#89` Part 2)

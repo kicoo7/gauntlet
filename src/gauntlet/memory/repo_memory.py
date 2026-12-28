@@ -150,13 +150,18 @@ def _parse_line(line: str, w: str) -> CompactedEpisode:
     return CompactedEpisode.from_dict(raw, w)
 
 
+def parse_compacted(text: str, where: str) -> list[CompactedEpisode]:
+    return [
+        _parse_line(ln, f"{where}:{i}") for i, ln in enumerate(text.splitlines(), 1) if ln.strip()
+    ]
+
+
 def read_compacted(root: Path) -> list[CompactedEpisode]:
     path = episodes_file(root)
     text, err = _try_read(path)
     if err is not None:
         raise bad(str(path), err)
-    lines = (text or "").splitlines()
-    return [_parse_line(ln, f"{path}:{i}") for i, ln in enumerate(lines, 1) if ln.strip()]
+    return parse_compacted(text or "", str(path))
 
 
 _BRANCH_TYPES = (
