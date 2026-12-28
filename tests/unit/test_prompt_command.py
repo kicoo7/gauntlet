@@ -203,3 +203,16 @@ def test_s38_readme_documents_dual_cli_prompt_claude_only_install_and_inherit_de
     assert re.search(r"default.*`inherit`|`inherit`.*default", models_sec, re.IGNORECASE)
     assert "~/.gauntlet/models.toml" in models_sec
     assert "claude-code" in models_sec and "claude" in models_sec
+
+
+def test_s616_prompt_parser_defines_with_context_and_repeatable_path_without_abbrev() -> None:
+    parser = cli.build_parser()
+    parsed = parser.parse_args(
+        ["prompt", "coder", "--with-context", "--path", "src/a.py", "--path", "src/b.py"]
+    )
+    assert parsed.role == "coder"
+    assert parsed.with_context is True
+    assert parsed.paths == ["src/a.py", "src/b.py"]
+
+    by_prog = {sub.prog: sub for sub in _parsers(parser)}
+    assert by_prog[f"{cli.PROG} prompt"].allow_abbrev is False

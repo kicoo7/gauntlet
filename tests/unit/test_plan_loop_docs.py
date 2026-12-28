@@ -138,3 +138,28 @@ def test_s535_the_readme_documents_the_mechanical_plan_loop() -> None:
     assert re.search(r"`gauntlet-next memory recall [^`]*--context`", receipts)
     approvals = _section(readme, "### Approvals")
     assert "approve no-spike:<slug>" in approvals
+
+
+def test_s617_skills_document_with_context_and_memory_commit_within_line_caps() -> None:
+    run_skill = _skill("gauntlet-run")
+    plan_skill = _skill("gauntlet-plan")
+
+    assert len(run_skill.splitlines()) <= 60
+    assert len(plan_skill.splitlines()) <= 60
+
+    other_host = next(
+        line for line in run_skill.splitlines() if line.startswith("- On any other host")
+    )
+    assert "gauntlet prompt <role> --with-context" in other_host
+    assert "gauntlet-next prompt <role> --with-context" in other_host
+
+    each_part_steps = _steps(run_skill, "## Each part")
+    assert "gauntlet-next gate --only review-receipt" in each_part_steps[-2]
+    retro_step = each_part_steps[-1]
+    assert "gauntlet-next retro --part <n>" in retro_step
+    assert ".gauntlet/memory/episodes.jsonl" in retro_step
+    assert "commit" in retro_step.lower()
+
+    assert "gauntlet prompt <role> --with-context" in plan_skill
+    assert "commit `.gauntlet/plan.md`" not in plan_skill.lower()
+    assert "commit .gauntlet/plan.md" not in plan_skill.lower()
