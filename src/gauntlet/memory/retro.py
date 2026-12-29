@@ -314,10 +314,16 @@ def _repeated(eps: list[Episode], limit: int) -> Anomaly:
     return Anomaly(4, "repetition", said, lines, f"{where} {first.fingerprint()}")
 
 
+def _is_counted_fail(x: Entry, part: int) -> TypeGuard[Episode]:
+    return (
+        isinstance(x, Episode)
+        and (x.part, x.outcome) == (part, "fail")
+        and not episodes.is_gate_failure(x)
+    )
+
+
 def _failed(s: _Story) -> list[Episode]:
-    return [
-        x for x in s.items if isinstance(x, Episode) and (x.part, x.outcome) == (s.part, "fail")
-    ]
+    return [x for x in s.items if _is_counted_fail(x, s.part)]
 
 
 def _check_repetition(s: _Story) -> _Found:

@@ -7,7 +7,7 @@ description: Plan one story as Gherkin scenarios and small tasks before any code
 You write one file, `.gauntlet/plan.md`. You change no other file.
 
 ## Stage 0 — Context Ladder
-1. Run `gauntlet-next memory recall --role planner <files>` and `gauntlet-next episode list`.
+1. Run `gauntlet-next memory recall --role planner <files>` and `gauntlet-next episode list` (on non-Claude hosts, the orchestrator injects this via `gauntlet prompt <role> --with-context`).
 2. Read `.gauntlet/setup.md` (if present), `.gauntlet.json`, and every source file and unit test the story touches. Do not guess what code does.
 3. List remaining unknowns: business rules, edge cases, error states, permissions, runtime/tool/OS assumptions, and what must stay unchanged. If 0 unknowns remain, skip Stage 1.
 

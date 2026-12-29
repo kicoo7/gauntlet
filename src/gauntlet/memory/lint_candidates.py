@@ -15,7 +15,7 @@ from typing import NamedTuple, cast
 from gauntlet.core.config import Config
 from gauntlet.core.errors import UsageError
 from gauntlet.gate.static import rules
-from gauntlet.memory.episodes import Entry, Episode, Handoff, verified
+from gauntlet.memory.episodes import Entry, Episode, Handoff, is_gate_failure, verified
 
 TOOL_ORDER = ("ruff", "oxlint", "ast-grep")
 MIN_EVIDENCE, MAX_CANDIDATES = 2, 10
@@ -130,12 +130,18 @@ def _weight(text: str) -> int:
     return CHECK_WEIGHT if _CHECK.search(text) else FAIL_WEIGHT
 
 
+def _episode_evidence(x: Episode) -> tuple[str, int] | None:
+    if x.outcome not in ("fail", "blocked") or is_gate_failure(x):
+        return None
+    text = f"{x.tried}\n{x.reason}"
+    return text, _weight(text)
+
+
 def _evidence(x: Entry) -> tuple[str, int] | None:
     if isinstance(x, Handoff) and (x.role, x.verdict) == ("code-reviewer", "changes"):
         return x.summary, REVIEW_WEIGHT
-    if isinstance(x, Episode) and x.outcome in ("fail", "blocked"):
-        text = f"{x.tried}\n{x.reason}"
-        return text, _weight(text)
+    if isinstance(x, Episode):
+        return _episode_evidence(x)
     return None
 
 

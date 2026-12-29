@@ -23,7 +23,7 @@ from gauntlet.gate.static import rules
 from gauntlet.gate.testing import anticheat
 from gauntlet.gate.testing.anticheat import many
 from gauntlet.memory import commands as memory_commands
-from gauntlet.memory import retro
+from gauntlet.memory import recall, retro
 from gauntlet.setup import freshness, scan_probe, setup_scan
 
 PROG = "gauntlet-next"
@@ -304,8 +304,21 @@ def _ci(args: argparse.Namespace) -> Outcome:
     return Outcome(code, step)
 
 
+def _prompt_text(args: argparse.Namespace) -> str:
+    if not args.with_context:
+        if args.paths:
+            raise UsageError(
+                "--path requires --with-context",
+                f"run {PROG} prompt {args.role} --with-context --path ...",
+            )
+        return roles.read_prompt(args.role)
+    body = roles.read_prompt(args.role)
+    ctx = recall.for_role(config.repo_root(), args.role, args.paths)
+    return f"{body}\n\n---\n\n{ctx}" if ctx else body
+
+
 def _prompt(args: argparse.Namespace) -> Outcome:
-    sys.stdout.write(roles.read_prompt(args.role))
+    sys.stdout.write(_prompt_text(args))
     return Outcome(
         EXIT_OK, f"pass this prompt to a fresh {args.role} subagent with its own session label"
     )
@@ -498,6 +511,19 @@ def _add_prompt(prompt: argparse.ArgumentParser) -> None:
         "role",
         choices=roles.ROLE_KEYS,
         help="the role whose packaged prompt to print",
+    )
+    prompt.add_argument(
+        "--with-context",
+        action="store_true",
+        help="append recalled repo lessons, churn alerts, and branch episodes",
+    )
+    prompt.add_argument(
+        "--path",
+        dest="paths",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="repo path to match episodes against (requires --with-context; repeatable)",
     )
 
 
