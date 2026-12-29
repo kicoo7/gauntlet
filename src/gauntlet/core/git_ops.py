@@ -105,11 +105,12 @@ def common_dir(root: Path) -> Path:
     return (root / git("rev-parse", "--git-common-dir", cwd=root).rstrip("\n")).resolve()
 
 
-def state_dir(root: Path) -> Path:
+def state_dir(root: Path, *, create: bool = True) -> Path:
     """The clone's local state folder, shared by every worktree of the clone and created on
     first use."""
     path = common_dir(root) / "gauntlet"
-    path.mkdir(parents=True, exist_ok=True)
+    if create:
+        path.mkdir(parents=True, exist_ok=True)
     return path
 
 

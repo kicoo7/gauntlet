@@ -1054,7 +1054,19 @@ def _run_all_probes(
     return proved, unproved, failed
 
 
-def prove(root: Path, settings: Config, *, force: bool = False, include_slow: bool = True) -> Proof:
+def _maybe_save_cache(root: Path, cfg_hash: str, proof: Proof, save: bool) -> None:
+    if proof.ok and save:
+        save_cache(root, __version__, cfg_hash, proof)
+
+
+def prove(
+    root: Path,
+    settings: Config,
+    *,
+    force: bool = False,
+    include_slow: bool = True,
+    save: bool = True,
+) -> Proof:
     """Prove that the gate's covered checks catch planted violations in a throwaway worktree of
     HEAD. Uses the cached proof under `<git-common-dir>/gauntlet/sabotage.json` unless `force` is
     set or the version/configuration changed."""
@@ -1094,8 +1106,7 @@ def prove(root: Path, settings: Config, *, force: bool = False, include_slow: bo
         test_coverage=layout.test_coverage,
         failed_reasons=failed_reasons,
     )
-    if proof.ok:
-        save_cache(root, __version__, cfg_hash, proof)
+    _maybe_save_cache(root, cfg_hash, proof, save)
     return proof
 
 
