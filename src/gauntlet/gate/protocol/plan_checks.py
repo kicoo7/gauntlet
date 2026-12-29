@@ -8,6 +8,7 @@ missing or changed. Where a finding carries an approval id in square brackets, t
 the approved items of the branch lets the finding through."""
 
 import json
+import os
 import re
 from collections.abc import Callable, Sequence
 from contextlib import suppress
@@ -36,6 +37,7 @@ PLAN_UNCHANGED = "plan-unchanged"
 PLAN_NOT_APPROVED = "plan not approved yet"
 PLAN_DRIFT = "plan-drift"
 PART_SIZE = "part-size"
+CI_BOT_ACTORS = frozenset({"dependabot[bot]", "renovate[bot]"})
 
 _LOCK_MANIFESTS: dict[str, tuple[str, ...]] = {
     "package-lock.json": ("package.json",),
@@ -78,6 +80,9 @@ class Story:
     branch: str | None = None
     part: int | None = None
     plan_hash: str | None = None
+    ci: bool = False
+    tier_level: int = 0
+    waived: frozenset[str] = frozenset()
 
 
 def part_note(story: Story, plan: Plan) -> str:
@@ -211,6 +216,14 @@ def _plan_file_problem(root: Path) -> str | None:
     return None
 
 
+def _ci_absent(story: Story, plan: Absent) -> Result:
+    actor = os.environ.get("GAUNTLET_CI_ACTOR", "")
+    if story.ci and story.tier_level >= 1 and actor not in CI_BOT_ACTORS:
+        msg = f"{plan.reason} (required in CI for tier {story.tier_level} PRs)"
+        return Result(PLAN, "fail", msg)
+    return Result(PLAN, "skip", plan.reason)
+
+
 def _plan(story: Story) -> Result:
     """The plan is a regular non-ignored file with its three sections, every scenario has an id
     of its own, every task stands in a part and names scenarios and files, no part has more
@@ -221,7 +234,7 @@ def _plan(story: Story) -> Result:
     if file_err := _plan_file_problem(context.root):
         return Result(PLAN, "fail", file_err)
     if isinstance(plan, Absent):
-        return Result(PLAN, "skip", plan.reason)
+        return _ci_absent(story, plan)
     found = problems(plan, context.settings)
     if found:
         return Result(PLAN, "fail", "; ".join(found))
@@ -272,20 +285,19 @@ def _entry_commit(entries: object) -> str | None:
     return commit if isinstance(commit, str) else None
 
 
+def _parse_lock_commits(raw: object) -> dict[str, str]:
+    items = cast(dict[object, object], raw).items() if isinstance(raw, dict) else ()
+    return {b: sha for b, e in items if isinstance(b, str) and (sha := _entry_commit(e))}
+
+
 def _lock_branch_commits(root: Path) -> dict[str, str]:
     """Read `{branch: commit_sha}` from `<git-common-dir>/gauntlet/locks.json` without failing
     on malformed or missing files."""
-    path = git_ops.state_dir(root) / "locks.json"
+    path = git_ops.state_dir(root, create=False) / "locks.json"
     if not path.is_file():
         return {}
     with suppress(OSError, ValueError):
-        raw = cast(object, json.loads(path.read_text(encoding="utf-8")))
-        if isinstance(raw, dict):
-            return {
-                branch: sha
-                for branch, entries in cast(dict[object, object], raw).items()
-                if isinstance(branch, str) and (sha := _entry_commit(entries)) is not None
-            }
+        return _parse_lock_commits(cast(object, json.loads(path.read_text(encoding="utf-8"))))
     return {}
 
 

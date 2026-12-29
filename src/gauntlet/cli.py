@@ -44,8 +44,34 @@ def _not_built(command: str) -> Outcome:
     return Outcome(EXIT_USAGE, f"skip '{PROG} {command}' and tell the user this version lacks it")
 
 
+def _validate_waive(waive: Sequence[str], ci: bool) -> frozenset[str]:
+    if not waive:
+        return frozenset()
+    if not ci:
+        raise UsageError("--waive requires --ci", f"pass --ci with --waive, or run {PROG} approve")
+    if bad := sorted(set(waive) - gate.CI_WAIVABLE):
+        raise UsageError(
+            f"--waive does not allow: {', '.join(bad)}",
+            f"allowed: {', '.join(sorted(gate.CI_WAIVABLE))}",
+        )
+    return frozenset(waive)
+
+
+def _validate_gate(root: Path, args: argparse.Namespace) -> frozenset[str]:
+    ci = bool(getattr(args, "ci", False))
+    if ci and any((args.hook, args.fast, args.only)):
+        raise UsageError(
+            "--ci cannot be combined with --hook, --fast, or --only", f"run {PROG} gate --ci"
+        )
+    waived = _validate_waive(getattr(args, "waive", ()), ci)
+    if ci and args.base:
+        git_ops.resolve_commit(root, args.base)
+    return waived
+
+
 def _gate(args: argparse.Namespace) -> Outcome:
     root = config.repo_root()
+    waived = _validate_gate(root, args)
     if args.hook:
         if any((args.only, args.part, args.base, args.fast, args.no_baseline_cache)):
             raise UsageError(
@@ -68,7 +94,14 @@ def _gate(args: argparse.Namespace) -> Outcome:
             f"run {PROG} gate again",
         )
     options = gate.Options(
-        args.base, args.only, args.json, args.no_baseline_cache, args.part, args.fast
+        args.base,
+        args.only,
+        args.json,
+        args.no_baseline_cache,
+        args.part,
+        args.fast,
+        bool(getattr(args, "ci", False)),
+        waived,
     )
     verdict = gate.run(root, settings, options)
     if verdict.stop:
@@ -492,6 +525,16 @@ def _add_gate_options(parser: argparse.ArgumentParser) -> None:
         "--hook",
         action="store_true",
         help="fast pre-commit check of staged files against HEAD",
+    )
+    parser.add_argument(
+        "--ci", action="store_true", help="read-only CI mode (writes no .git/gauntlet state)"
+    )
+    parser.add_argument(
+        "--waive",
+        action="append",
+        default=[],
+        metavar="CHECK",
+        help="waive an approvable check in --ci mode",
     )
 
 

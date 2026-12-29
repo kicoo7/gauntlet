@@ -102,10 +102,10 @@ class Verdict(NamedTuple):
     next_step: str
 
 
-def locks_file(root: Path) -> Path:
+def locks_file(root: Path, *, create: bool = True) -> Path:
     """The file that holds the lock records of every branch of the clone. It lies in the git
     directory, so every worktree of the clone shares it and no checkout shows it."""
-    return git_ops.state_dir(root) / LOCKS_FILE
+    return git_ops.state_dir(root, create=create) / LOCKS_FILE
 
 
 def _malformed(path: Path, problem: str) -> UsageError:
@@ -144,7 +144,7 @@ def recorded(root: Path, branch: str | None) -> tuple[Locked, ...]:
     """The scenario tests `gauntlet-next lock tests` recorded for the branch. A missing file, a
     branch without a record and a detached HEAD give none. A file that cannot be read as lock
     records stops the command."""
-    path = locks_file(root)
+    path = locks_file(root, create=False)
     records = _records(path)
     if branch not in records:
         return ()
@@ -613,12 +613,12 @@ def _new_point(
     return _Found(found.commit, None)
 
 
-def _mirror_file(root: Path) -> Path:
-    return git_ops.state_dir(root) / CORRECTIONS_FILE
+def _mirror_file(root: Path, *, create: bool = True) -> Path:
+    return git_ops.state_dir(root, create=create) / CORRECTIONS_FILE
 
 
 def _mirror(root: Path) -> dict[str, object]:
-    path = _mirror_file(root)
+    path = _mirror_file(root, create=False)
     try:
         raw = cast(object, json.loads(path.read_text(encoding="utf-8")))
     except FileNotFoundError:
@@ -821,25 +821,69 @@ def _settle_locked(
     return invalid, unlocked, by_scenario
 
 
+def _test_files(root: Path, cfg: Config, base: str) -> list[str]:
+    return [
+        p
+        for p in git_ops.changed_files(root, base)[0]
+        if _is_test_file(cfg, p) and (root / p).is_file()
+    ]
+
+
+def _base_keys(
+    root: Path, base: str, files: Sequence[str], ids: Sequence[str]
+) -> set[tuple[str, str]]:
+    old = [o for o, n in git_ops.renamed(root, base).items() if n in files]
+    return {
+        (t.scenario, t.full_name)
+        for n, s in _read_at(root, base, sorted({*files, *old}))
+        for t in _in_source_quiet(n, s, ids, base)
+    }
+
+
+def new_scenario_ids(root: Path, cfg: Config, base: str, plan: Plan) -> set[str]:
+    files, ids = _test_files(root, cfg, base), _scenario_ids(plan)
+    seen = _base_keys(root, base, files, ids)
+    return {
+        t.scenario
+        for n in files
+        for t in _in_source_quiet(n, (root / n).read_text("utf-8", "replace"), ids, "HEAD")
+        if (t.scenario, t.full_name) not in seen
+    }
+
+
+def _active_rec(story: Story, ph: str, ids: Sequence[str], prom: frozenset[str]) -> list[Locked]:
+    c = story.scope.context
+    return (
+        []
+        if story.ci
+        else [
+            t
+            for t in recorded(c.root, story.branch)
+            if t.scenario in ids and not _is_stale_record(c.root, c.settings, c.base, t, ph, prom)
+        ]
+    )
+
+
 def resolve(story: Story, *, persist: bool = False) -> Resolved:
     """Resolve every scenario test lock point of the part `story` looks at (`story` must have a
     valid `Plan`)."""
     plan = story.plan
     assert isinstance(plan, Plan)
+    if "scenarios-lock" in story.waived:
+        return Resolved((), (), (), (), {})
     scope = story.scope
     root, settings, base = scope.context.root, scope.context.settings, scope.context.base
     promoted = promoted_support(scope.context)
     ids = _part_scenario_ids(plan, story.part)
-    record = [
-        test
-        for test in recorded(root, story.branch)
-        if test.scenario in ids
-        and not _is_stale_record(root, settings, base, test, plan.content_hash, promoted)
-    ]
+    record = _active_rec(story, plan.content_hash, ids, promoted)
     firsts = _first_commits(scope, ids, record, promoted)
     mixed = tuple(first for first in firsts if first.product)
     pure_firsts = [first.test for first in firsts if not first.product]
-    relocked = _relocked(scope, story.branch, [*record, *pure_firsts], promoted)
+    relocked = (
+        _Relocked({}, {}, [])
+        if story.ci
+        else _relocked(scope, story.branch, [*record, *pure_firsts], promoted)
+    )
     invalid, unlocked, by_scenario = _settle_locked(scope, record, pure_firsts, promoted, relocked)
     if persist:
         _sync_records(
@@ -886,7 +930,7 @@ def _lock_sha(root: Path, branch: str) -> str | None:
 
 def _has_continued_other(story: Story, app_records: dict[str, tuple[str, str | None]]) -> bool:
     root, base = story.scope.context.root, story.scope.context.base
-    for other in sorted(_records(locks_file(root))):
+    for other in sorted(_records(locks_file(root, create=False))):
         if other != story.branch and continues_record(root, base, other, _lock_sha(root, other)):
             return True
     return any(
