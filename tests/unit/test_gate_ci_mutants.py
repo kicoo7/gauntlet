@@ -32,9 +32,9 @@ _LOCKS = vars(locks)
 _mirror_file: Callable[[Path], Path] = _LOCKS["_mirror_file"]
 _mirror: Callable[[Path], dict[str, object]] = _LOCKS["_mirror"]
 _test_files: Callable[[Path, Config, str], list[str]] = _LOCKS["_test_files"]
-_has_continued_other: Callable[
-    [plan_checks.Story, dict[str, tuple[str, str | None]]], bool
-] = _LOCKS["_has_continued_other"]
+_has_continued_other: Callable[[plan_checks.Story, dict[str, tuple[str, str | None]]], bool] = (
+    _LOCKS["_has_continued_other"]
+)
 
 
 def _const_path(path: Path) -> Callable[[Path], Path]:
