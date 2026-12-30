@@ -346,9 +346,11 @@ def _notice(root: Path, branch: str) -> str | None:
     return NOTICE if state.claim_token_notice(root, branch) else None
 
 
-def for_gate(root: Path, branch: str | None, part: int | None) -> GateCaps:
+def for_gate(
+    root: Path, branch: str | None, part: int | None, *, read_only: bool = False
+) -> GateCaps:
     """The caps of the part a gate run checks."""
-    if branch is None:
+    if branch is None or read_only:
         return GateCaps(source=committed(root).line)
     # The gate checks a story without a plan whatever part it names, and counts it as part 1.
     # A copy of a story branch is refused by the plan checks, so here it counts as itself.

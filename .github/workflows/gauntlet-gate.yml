@@ -1,0 +1,45 @@
+name: Gauntlet Gate
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+permissions:
+  contents: read
+concurrency:
+  group: gauntlet-gate-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  gauntlet-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: Check out PR head
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - name: Install from the lock file
+        run: uv sync --frozen
+      - name: Run gauntlet gate
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          GAUNTLET_CI_ACTOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          EXTRA_ARGS=()
+          while IFS= read -r label; do
+            case "$label" in
+              gauntlet:waive-*)
+                check="${label#gauntlet:waive-}"
+                if [[ "$check" =~ ^[a-z0-9-]+$ ]]; then EXTRA_ARGS+=(--waive "$check"); fi
+                ;;
+              gauntlet:part-*)
+                part="${label#gauntlet:part-}"
+                if [[ "$part" =~ ^[1-9][0-9]*$ ]]; then EXTRA_ARGS+=(--part "$part"); fi
+                ;;
+            esac
+          done < <(jq -r '.[]' <<< "$PR_LABELS")
+          uv run --no-sync gauntlet-next gate --ci --base "$BASE_SHA" "${EXTRA_ARGS[@]}"

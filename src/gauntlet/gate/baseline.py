@@ -129,15 +129,17 @@ class Baseline:
     imports: BaseImports
 
 
-def cache_dir(root: Path) -> Path:
+def cache_dir(root: Path, *, create: bool = True) -> Path:
     """Where baseline cache files live: inside the clone's git state folder, outside the
     checkout so linters and formatters never see them and linked worktrees share them."""
-    return git_ops.state_dir(root) / "cache"
+    return git_ops.state_dir(root, create=create) / "cache"
 
 
-def cache_file(root: Path, base_sha: str, config: str | None = None) -> Path:
+def cache_file(
+    root: Path, base_sha: str, config: str | None = None, *, create: bool = True
+) -> Path:
     suffix = f"-{config[:12]}" if config else ""
-    return cache_dir(root) / f"baseline-{base_sha}{suffix}.json"
+    return cache_dir(root, create=create) / f"baseline-{base_sha}{suffix}.json"
 
 
 def _file_digest(path: Path) -> str | None:
@@ -570,12 +572,21 @@ def _usable(
     )
 
 
+def _maybe_persist(root: Path, path: Path, measured: Baseline, config: str, save: bool) -> None:
+    if save:
+        _save(root, path, measured, config)
+        _write_seal(path, measured, config)
+        _prune(path, root)
+
+
 def load(
     root: Path,
     settings: Config,
     base_sha: str,
     fresh: bool = False,
     touched: Sequence[str] | None = None,
+    *,
+    save: bool = True,
 ) -> Baseline:
     """The baseline of the commit `base_sha`: the one in the cache when it was measured from
     this commit with these settings and dependency state by this version, else one measured
@@ -585,17 +596,16 @@ def load(
     `unmeasured` and never stops the others. The cache keeps the `KEPT` baselines used last,
     and one more for each further worktree of the clone."""
     config = config_hash(settings, root)
-    path = cache_file(root, base_sha, config)
+    path = cache_file(root, base_sha, config, create=save)
     found = None if fresh else _read(path, base_sha, config)
     if _usable(root, path, settings, found, config, touched) and found is not None:
-        with suppress(OSError):
-            os.utime(path)
+        if save:
+            with suppress(OSError):
+                os.utime(path)
         return found
     started = time.monotonic()
     tests, types, imports = _measure(root, settings, base_sha)
     seconds = round(time.monotonic() - started, 3)
     measured = Baseline(base_sha, False, seconds, tests, types, imports)
-    _save(root, path, measured, config)
-    _write_seal(path, measured, config)
-    _prune(path, root)
+    _maybe_persist(root, path, measured, config, save)
     return measured

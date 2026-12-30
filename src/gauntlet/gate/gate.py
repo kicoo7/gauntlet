@@ -15,6 +15,7 @@ from gauntlet.core import approvals, brand, caps, git_ops, live_card, workers
 from gauntlet.core.approvals import Approvals, Given
 from gauntlet.core.caps import GateCaps
 from gauntlet.core.config import Config
+from gauntlet.core.errors import UsageError
 from gauntlet.gate import baseline, gate_checks, harden, sabotage, tiers
 from gauntlet.gate.baseline import Baseline
 from gauntlet.gate.gate_checks import Context, Result
@@ -45,6 +46,28 @@ CHECKS = (
     *harden.NAMES,
 )
 ONLY = (*CHECKS, review_quotes.NAME, contracts.REVIEW_RECEIPT)
+CI_LOCAL_ONLY = (
+    plan_checks.PLAN_UNCHANGED,
+    locks.NAME,
+    contracts.ROLE_RECEIPTS,
+    conventions.BRANCH_NAME,
+    conventions.PR_TEMPLATE,
+)
+CI_WAIVABLE = frozenset(
+    {
+        anticheat.CHECKS_UNCHANGED,
+        memory_check.NAME,
+        plan_checks.PLAN_DRIFT,
+        plan_checks.PART_SIZE,
+        quality.DEPS_AUDIT,
+        harden.MUTATION,
+        anticheat.TEST_COUNT,
+        anticheat.ASSERTIONS_KEPT,
+        anticheat.TEST_ISOLATION,
+        "scenarios-lock",
+    }
+)
+_CI_SKIP_REASON = "ci mode (local-only check)"
 # A broken convention or role check says nothing about whether the code works, so it skips nothing.
 _NON_BLOCKING = (*conventions.NAMES, contracts.ROLE_RECEIPTS)
 _STOP_SCENARIOS = tuple(
@@ -80,6 +103,8 @@ class _Run(NamedTuple):
     session: Session
     fast: bool = False
     tier: Tier | None = None
+    ci: bool = False
+    waived: frozenset[str] = frozenset()
 
 
 def _scenarios(story: Story, done: Sequence[Result]) -> Result:
@@ -105,7 +130,13 @@ def _memory(name: str, run: _Run) -> Result:
     plan = run.story.plan
     part = plan_file.select_part(plan, run.story.part) if isinstance(plan, Plan) else 1
     valid = plan_file.part_numbers(plan) if isinstance(plan, Plan) else (part,)
-    return memory_check.check(run.story.scope, run.story.branch, part, valid)
+    return memory_check.check(
+        run.story.scope,
+        run.story.branch,
+        part,
+        valid,
+        waive_edits=memory_check.NAME in run.story.waived,
+    )
 
 
 def _role_receipts(name: str, run: _Run) -> Result:
@@ -140,13 +171,24 @@ _RUNNERS: tuple[tuple[tuple[str, ...], Callable[[str, _Run], Result]], ...] = (
 )
 
 
-def _check(name: str, run: _Run, done: Sequence[Result]) -> Result:
+def _dispatch(name: str, run: _Run, done: Sequence[Result]) -> Result:
     if name == scenarios.NAME:
         return _scenarios(run.story, done)
     if name in harden.NAMES:
         return _slow(name, run, done)
-    runner = next(runner for names, runner in _RUNNERS if name in names)
-    return runner(name, run)
+    return next(r for names, r in _RUNNERS if name in names)(name, run)
+
+
+def _waive(r: Result, waived: frozenset[str]) -> Result:
+    if r.status == "fail" and r.name in waived and r.name != memory_check.NAME:
+        return Result(r.name, "pass", f"{r.detail} (waived in CI)", r.output, r.approvals, r.facts)
+    return r
+
+
+def _check(name: str, run: _Run, done: Sequence[Result]) -> Result:
+    if run.ci and name in CI_LOCAL_ONLY:
+        return Result(name, "skip", _CI_SKIP_REASON)
+    return _waive(_dispatch(name, run, done), run.waived)
 
 
 _STATUS_COLOURS = {"pass": brand.GREEN, "fail": brand.RED, "skip": brand.DIM_YELLOW}
@@ -436,6 +478,7 @@ class Options(NamedTuple):
     part: int | None = None
     fast: bool = False
     ci: bool = False
+    waived: frozenset[str] = frozenset()
 
 
 def _reads_baseline(name: str, settings: Config) -> bool:
@@ -453,7 +496,8 @@ def _baseline(root: Path, settings: Config, base: str, options: Options) -> Base
     if options.only and not _reads_baseline(options.only, settings):
         return None
     live_card.update("Measuring baseline")
-    found = baseline.load(root, settings, base, options.fresh_baseline, _touched(root, base))
+    args = (root, settings, base, options.fresh_baseline, _touched(root, base))
+    found = baseline.load(*args, save=False) if options.ci else baseline.load(*args)
     if not options.as_json:
         live_card.emit(_measured(found))
     return found
@@ -466,13 +510,31 @@ def _scope(context: Context, approved: Approvals, measured: Baseline | None) -> 
     return Scope(context, approved.items, approved.local_files, measured.tests, given)
 
 
-def _planned(root: Path, branch: str | None, part: int | None) -> tuple[Plan | Absent, int]:
-    """(the plan of the branch, the part the run checks). The part the run names must be one of
-    the plan's parts, and a run without a plan or without --part checks part 1."""
-    plan = plan_file.read(root, branch)
-    if isinstance(plan, Plan):
-        return plan, plan_file.select_part(plan, part)
-    return plan, 1
+def _ci_branch(root: Path, ci: bool) -> str | None:
+    br = git_ops.current_branch(root)
+    return os.environ.get("GITHUB_HEAD_REF", "").strip() or None if br is None and ci else br
+
+
+def _ci_part(root: Path, cfg: Config, base: str, plan: Plan) -> int:
+    new = locks.new_scenario_ids(root, cfg, base, plan)
+    hit = [n for n in plan_file.part_numbers(plan) if new & set(plan_file.scenario_ids_of(plan, n))]
+    if len(hit) == 1:
+        return hit[0]
+    hint = "pass --part <n> (or add the gauntlet:part-<n> label on the PR)"
+    if not hit:
+        raise UsageError(f"could not determine plan part in --ci mode: {plan_file.PLAN_FILE}", hint)
+    raise UsageError(f"ambiguous plan part in --ci mode: parts {', '.join(map(str, hit))}", hint)
+
+
+def _planned(
+    root: Path, cfg: Config, base: str, br: str | None, opt: Options
+) -> tuple[Plan | Absent, int]:
+    plan = plan_file.read(root, br)
+    if not isinstance(plan, Plan):
+        return plan, 1
+    if opt.ci and opt.part is None and len(plan_file.part_numbers(plan)) > 1:
+        return plan, _ci_part(root, cfg, base, plan)
+    return plan, plan_file.select_part(plan, opt.part)
 
 
 def _tier(scope: Scope, options: Options) -> Tier | None:
@@ -486,7 +548,11 @@ def _tier(scope: Scope, options: Options) -> Tier | None:
 
 
 def _limits(root: Path, branch: str | None, options: Options) -> GateCaps:
-    found = caps.for_gate(root, branch, options.part)
+    found = (
+        caps.for_gate(root, branch, options.part, read_only=True)
+        if options.ci
+        else caps.for_gate(root, branch, options.part)
+    )
     # Like the risk tier, where the caps came from is said for the change as a whole only.
     if not (options.as_json or options.only):
         live_card.emit(found.source)
@@ -523,7 +589,11 @@ def _ensure_sabotage(root: Path, settings: Config, options: Options) -> sabotage
     if options.only:
         return None
     live_card.update("Running sabotage proofs")
-    proof = sabotage.prove(root, settings, include_slow=False)
+    proof = (
+        sabotage.prove(root, settings, include_slow=False, save=False)
+        if options.ci
+        else sabotage.prove(root, settings, include_slow=False)
+    )
     if not options.as_json:
         live_card.emit(sabotage.summary_line(proof))
     return proof
@@ -686,23 +756,46 @@ def _record_run(
         _record_failure(root, options, part, done)
 
 
+def _prepare(root: Path, settings: Config, ci: bool) -> None:
+    if not ci:
+        git_ops.exclude_local_paths(root)
+    git_ops.sweep_stale_trees(root, settings.dep_dirs)
+
+
+def _load_approvals(root: Path, br: str | None, ci: bool) -> Approvals:
+    return Approvals() if ci else approvals.load(root, br)
+
+
+def _make_story(
+    sc: Scope,
+    pl: Plan | Absent,
+    br: str | None,
+    pt: int,
+    app: Approvals,
+    tr: Tier | None,
+    o: Options,
+) -> Story:
+    return Story(
+        sc, pl, br, pt if o.ci else o.part, app.plan_hash, o.ci, tr.level if tr else 0, o.waived
+    )
+
+
 def run(root: Path, settings: Config, options: Options) -> Verdict:
     """Load the plan and the approvals of the branch and the baseline of the base commit, run
     the checks in order, print one line for the baseline, one for the risk tier, one per check
     and the approvals that were used (or one JSON object) on stdout and say whether any
     failed."""
-    git_ops.exclude_local_paths(root)
-    git_ops.sweep_stale_trees(root, settings.dep_dirs)
+    _prepare(root, settings, options.ci)
     base = git_ops.base_commit(root, settings.default_branch, options.base_ref)
-    branch = git_ops.current_branch(root)
-    approved = approvals.load(root, branch)
-    plan, part = _planned(root, branch, options.part)
+    branch = _ci_branch(root, options.ci)
+    approved = _load_approvals(root, branch, options.ci)
+    plan, part = _planned(root, settings, base, branch, options)
     measured = _baseline(root, settings, base, options)
     with tempfile.TemporaryDirectory(prefix="gauntlet-gate-") as scratch:
         context = gate_checks.context(root, settings, base, Path(scratch).resolve())
         scope = _scope(context, approved, measured)
-        story = Story(scope, plan, branch, options.part, approved.plan_hash)
         tier = _tier(scope, options)
+        story = _make_story(scope, plan, branch, part, approved, tier, options)
         limits = _limits(root, branch, options)
         proof = _ensure_sabotage(root, settings, options)
         if proof is not None and not proof.ok:
@@ -717,10 +810,11 @@ def run(root: Path, settings: Config, options: Options) -> Verdict:
                 f"then run {_AGAIN} again",
             )
         done, duration_s, timings = _run_checks(
-            _Run(story, Session(scope, measured), options.fast, tier), options
+            _Run(story, Session(scope, measured), options.fast, tier, options.ci, options.waived),
+            options,
         )
     # A check can record a test correction on an approval, so the approvals are read again.
-    used = _approvals_used(done, approvals.load(root, branch), limits.extensions)
+    used = _approvals_used(done, _load_approvals(root, branch, options.ci), limits.extensions)
     shown = _shown(done, measured, tier, used, limits, proof)
     if options.as_json:
         print(json.dumps(_as_json(context, shown, done)))
